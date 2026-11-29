@@ -7,18 +7,15 @@ afterEach(() => vi.useRealTimers())
 describe('native pending permission recovery', () => {
   it('recovers owned child permissions and questions while excluding another conversation', async () => {
     vi.useFakeTimers()
-    const request = vi.fn(async (path: string) =>
-      path === '/permission'
-        ? [
-            { id: 'child-permission', sessionID: 'child' },
-            { id: 'foreign', sessionID: 'other' }
-          ]
-        : [{ id: 'child-question', sessionID: 'child' }]
-    )
+    const permissions = vi.fn(async () => [
+      { id: 'child-permission', sessionID: 'child' },
+      { id: 'foreign', sessionID: 'other' }
+    ])
+    const forms = vi.fn(async () => [{ id: 'child-question', sessionID: 'child' }])
     const onPermission = vi.fn()
     const onQuestion = vi.fn()
     const dispose = watchOpenCodePermissions({
-      client: { request } as any,
+      client: { permissions, forms } as any,
       sessionId: 'root',
       signal: new AbortController().signal,
       hasUnfinishedTools: () => true,
@@ -40,7 +37,7 @@ describe('native pending permission recovery', () => {
     const controller = new AbortController()
     let unfinished = false
     const dispose = watchOpenCodePermissions({
-      client: { request },
+      client: { permissions: request, forms: vi.fn() },
       sessionId: 'native',
       signal: controller.signal,
       hasUnfinishedTools: () => unfinished,
@@ -66,7 +63,7 @@ describe('native pending permission recovery', () => {
     const permission = { id: 'per-write', sessionID: 'native', permission: 'edit', tool: { callID: 'write' } }
     f.request.mockResolvedValue([permission, { ...permission, sessionID: 'another' }])
     await vi.advanceTimersByTimeAsync(3_000)
-    expect(f.request).toHaveBeenCalledWith('/permission', 'GET', undefined, expect.any(AbortSignal))
+    expect(f.request).toHaveBeenCalledWith(expect.any(AbortSignal))
     expect(f.onPermission).toHaveBeenCalledExactlyOnceWith(permission)
     f.dispose()
   })
@@ -99,7 +96,7 @@ describe('native pending permission recovery', () => {
         })
     )
     await vi.advanceTimersByTimeAsync(3_000)
-    const signal = f.request.mock.calls[0][3] as AbortSignal
+    const signal = f.request.mock.calls[0][0] as AbortSignal
     f.dispose()
     expect(signal.aborted).toBe(true)
     resolve([{ id: 'per-write', sessionID: 'native' }])

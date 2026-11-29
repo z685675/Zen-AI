@@ -1,4 +1,4 @@
-import type { OpenCodeEvent } from './client'
+import type { OpenCodeEvent } from './protocol'
 
 // A 20 MiB native media read becomes ~27 MiB of Base64. This is a per-event
 // transport budget, NOT a file-upload or conversation-size limit. Leave room
@@ -100,9 +100,11 @@ export class OpenCodeEventParser {
       if (
         !event ||
         typeof event.type !== 'string' ||
-        !event.properties ||
-        typeof event.properties !== 'object' ||
-        Array.isArray(event.properties)
+        typeof event.id !== 'string' ||
+        (event.type !== 'server.connected' && typeof event.created !== 'number') ||
+        !event.data ||
+        typeof event.data !== 'object' ||
+        Array.isArray(event.data)
       )
         throw new Error('Invalid event shape')
       return event as OpenCodeEvent

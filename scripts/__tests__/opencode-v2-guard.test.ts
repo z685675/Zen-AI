@@ -54,6 +54,32 @@ describe('OpenCode v2 native permission hooks', () => {
     }
   })
 
+  it('asks for mixed-case deletion commands and preserves an explicit deny', async () => {
+    const { handlers, setup } = await loadGuard()
+    try {
+      const evaluate = handlers.get('permission:evaluate')!
+      for (const command of [
+        'DEL fixture.txt',
+        'RD scratch',
+        'remove-item fixture.txt',
+        'RM fixture.txt',
+        'cmd /c DeL fixture.txt'
+      ]) {
+        const event = { agent: 'build', action: 'shell', resources: [command], effect: 'allow' }
+        await evaluate(event)
+        expect(event.effect).toBe('ask')
+      }
+      const denied = { agent: 'build', action: 'shell', resources: ['DEL fixture.txt'], effect: 'deny' }
+      await evaluate(denied)
+      expect(denied.effect).toBe('deny')
+      const harmless = { agent: 'build', action: 'shell', resources: ['echo DEL'], effect: 'allow' }
+      await evaluate(harmless)
+      expect(harmless.effect).toBe('allow')
+    } finally {
+      setup()
+    }
+  })
+
   it('rejects external HTTP fetch, the internal API pseudo URL and a cross-parent child', async () => {
     const { handlers, setup } = await loadGuard()
     try {
@@ -108,6 +134,27 @@ describe('OpenCode v2 native permission hooks', () => {
       await expect(before({ ...call, id: 'third' })).rejects.toThrow('Subagent limit')
       await after({ ...call, id: 'second', status: 'error' })
       await expect(before({ ...call, id: 'third' })).resolves.toBeUndefined()
+    } finally {
+      setup()
+    }
+  })
+
+  it('keeps the turn admission cap when the user steers the running execution', async () => {
+    const { handlers, setup } = await loadGuard('parent')
+    try {
+      const before = handlers.get('tool:execute.before')!
+      const after = handlers.get('tool:execute.after')!
+      const prompt = handlers.get('session:prompt')!
+      const call = { tool: 'subagent', agent: 'build', sessionID: 'parent', input: { agent: 'explore' } }
+      for (let i = 0; i < 16; i++) {
+        const attempt = { ...call, id: String(i) }
+        await before(attempt)
+        await after({ ...attempt, status: 'error' })
+      }
+      await prompt({ sessionID: 'parent', metadata: { zenSteered: true } })
+      await expect(before({ ...call, id: 'steered' })).rejects.toThrow('Subagent limit')
+      await prompt({ sessionID: 'parent' })
+      await expect(before({ ...call, id: 'new-turn' })).resolves.toBeUndefined()
     } finally {
       setup()
     }

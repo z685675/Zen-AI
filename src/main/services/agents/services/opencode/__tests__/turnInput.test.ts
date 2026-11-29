@@ -1,6 +1,7 @@
 import type { AgentRunInput } from '@shared/agents/sessionInput'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { OpenCodeClient } from '../client'
 import { checkAgentRunInput, getAgentRunInputStatus, OpenCodeTurnInput, submitAgentRunInput } from '../turnInput'
 
 let sequence = 0
@@ -9,20 +10,20 @@ function fixture(prepareText?: (text: string) => Promise<string>) {
   const sessionId = `input-test-${++sequence}`
   const request = vi.fn().mockResolvedValue(undefined)
   const abort = new AbortController()
-  const body = { agent: 'zen', model: { providerID: 'selected', modelID: 'model' }, system: 'instructions' }
+  const client = new OpenCodeClient('http://127.0.0.1', '', '')
+  client.request = request
   const controller = new OpenCodeTurnInput(
     sessionId,
     'msg_000000000000initial',
-    { request },
+    client,
     'native',
-    body,
     abort.signal,
     undefined,
     prepareText
   )
   controllers.push(controller)
   const input: AgentRunInput = { sessionId, turnId: controller.turnId, id: 'addition', text: '改为中文回答' }
-  return { sessionId, request, abort, body, controller, input }
+  return { sessionId, request, abort, controller, input }
 }
 afterEach(() => controllers.splice(0).forEach((controller) => controller.close()))
 
@@ -35,7 +36,7 @@ describe('native active-task input', () => {
     expect(await controller.submit(input)).toEqual(first)
     expect(prepare).toHaveBeenCalledExactlyOnceWith(input.text)
     expect(request).toHaveBeenCalledTimes(1)
-    expect(request.mock.calls[0][2].parts[0].text).toBe('read retained input material')
+    expect(request.mock.calls[0][2].text).toBe('read retained input material')
   })
 
   it('never dispatches a failed or cancelled preparation and does not mark it delivered', async () => {
@@ -85,20 +86,20 @@ describe('native active-task input', () => {
   })
 
   it('submits once into the same session, retaining the active model and attachments', async () => {
-    const { request, controller, input, body } = fixture()
+    const { request, controller, input } = fixture()
     controller.ready(true)
     const receipt = await submitAgentRunInput({ ...input, images: [{ data: 'aW1hZ2U=', media_type: 'image/png' }] })
     expect(receipt.state).toBe('accepted')
     expect(request).toHaveBeenCalledExactlyOnceWith(
-      '/session/native/prompt_async',
+      '/api/session/native/prompt',
       'POST',
       {
-        ...body,
-        messageID: receipt.nativeMessageId,
-        parts: [
-          { type: 'text', text: input.text },
-          { type: 'file', mime: 'image/png', url: 'data:image/png;base64,aW1hZ2U=' }
-        ]
+        id: receipt.nativeMessageId,
+        text: input.text,
+        files: [{ uri: 'data:image/png;base64,aW1hZ2U=' }],
+        delivery: 'steer',
+        resume: false,
+        metadata: { zenSteered: true }
       },
       expect.any(AbortSignal)
     )
@@ -122,15 +123,15 @@ describe('native active-task input', () => {
     const { request, controller, input, sessionId } = fixture()
     controller.ready(true)
     request.mockImplementation(async (route) => {
-      if (route.endsWith('/prompt_async')) throw new Error('response lost')
-      return []
+      if (route.endsWith('/prompt')) throw new Error('response lost')
+      return { data: [], cursor: {} }
     })
     const receipt = await submitAgentRunInput(input)
     expect(receipt.state).toBe('uncertain')
     expect(await submitAgentRunInput(input)).toEqual(receipt)
-    request.mockResolvedValue([{ info: { id: receipt.nativeMessageId, role: 'user' } }])
+    request.mockResolvedValue({ data: [{ id: receipt.nativeMessageId, type: 'user' }], cursor: {} })
     expect(await checkAgentRunInput(sessionId, input.id)).toMatchObject({ state: 'accepted' })
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt'))).toHaveLength(1)
   })
 
   it('separates accepted, consumed, and deferred additions at the native idle boundary', async () => {

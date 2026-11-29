@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { OpenCodeClient } from '../client'
 import {
   isInvalidReadToolLoop,
   isNativePermissionRejection,
@@ -26,20 +27,19 @@ const failed = (id = 'failed') => ({
 function setup() {
   let history: any[] = [failed()]
   const request = vi.fn(async (route: string, _method?: string, body?: any): Promise<any> => {
-    if (route.endsWith('/message')) return history
-    if (route.endsWith('/prompt_async')) history.push({ info: { id: body.messageID, role: 'user' }, parts: body.parts })
+    if (route.endsWith('/active')) return { data: { native: { type: 'running' } } }
+    if (route.includes('/message?'))
+      return { data: history.map((item) => ({ type: item.info.role, id: item.info.id })), cursor: {} }
+    if (route.endsWith('/synthetic')) history.push({ info: { id: body.id, role: 'synthetic' }, parts: [] })
   })
+  const client = new OpenCodeClient('http://127.0.0.1', '', '')
+  client.request = request
   const recovery = new OpenCodeLoopRecovery()
   const input = {
-    client: { request },
+    client,
     sessionId: 'native',
     previousMessages: new Set<string>(),
-    body: {
-      agent: 'build',
-      model: { modelID: 'local' },
-      system: 'workspace rules',
-      parts: [{ type: 'text', text: 'ORIGINAL_USER_TASK' }]
-    },
+    history,
     signal: new AbortController().signal,
     onSubmitted: vi.fn()
   }
@@ -48,7 +48,7 @@ function setup() {
     input,
     request,
     setHistory: (value: any[]) => {
-      history = value
+      input.history = history = value
     }
   }
 }
@@ -74,13 +74,13 @@ describe('rejected repeated-operation continuation', () => {
     const { recovery, input, request, setHistory } = setup()
     recovery.reject('invalid-1', 'mcp__assistant__web_search', {}, 'invalid-arguments')
     expect(await recovery.resume(input)).toMatchObject({ attempt: 1, finalizing: false, reason: 'invalid-arguments' })
-    expect(request.mock.calls.at(-1)![2].parts[0].text).toContain('ONE corrected tool call')
-    expect(request.mock.calls.at(-1)![2].parts[0].text).not.toContain('The user chose to skip')
+    expect(request.mock.calls.at(-1)![2].text).toContain('ONE corrected tool call')
+    expect(request.mock.calls.at(-1)![2].text).not.toContain('The user chose to skip')
     setHistory([failed('invalid-again')])
     recovery.reject('invalid-2', 'mcp__browser__open', {}, 'invalid-arguments')
     expect(await recovery.resume(input)).toMatchObject({ attempt: 2, finalizing: true })
-    expect(request.mock.calls.at(-1)![2]).toMatchObject({ agent: LOOP_SUMMARY_AGENT })
-    expect(request.mock.calls.at(-1)![2].parts[0].text).toContain('https://example.org/paper DOI:123')
+    expect(request.mock.calls.find(([route]) => route.endsWith('/agent'))?.[2]).toEqual({ agent: LOOP_SUMMARY_AGENT })
+    expect(request.mock.calls.at(-1)![2].text).toContain('https://example.org/paper DOI:123')
   })
   it('rejects the repetition then continues the same history without replaying original input or attachments', async () => {
     const { recovery, input, request } = setup()
@@ -91,20 +91,21 @@ describe('rejected repeated-operation continuation', () => {
     const result = await recovery.resume(input)
     expect(result).toMatchObject({ attempt: 1, finalizing: false })
     expect(request.mock.calls.map(([route]) => route)).toEqual([
-      '/session/native/abort',
-      '/session/native/message',
-      '/session/native/prompt_async'
+      '/api/session/active',
+      '/api/experimental/session/native/wait',
+      '/api/session/native/synthetic'
     ])
     const body = request.mock.calls.at(-1)![2]
-    expect(body).toMatchObject({ agent: 'build', system: 'workspace rules', parts: [{ synthetic: true }] })
-    expect(body.parts[0].text).toContain('https://example.org/paper DOI:123')
-    expect(body.parts[0].text).toContain('NOT to stop the task')
-    expect(body.parts[0].text).toContain('REJECTED_QUERY')
+    expect(body).toMatchObject({ description: 'Zen repeated-operation recovery' })
+    expect(body).not.toHaveProperty('system')
+    expect(body.text).toContain('https://example.org/paper DOI:123')
+    expect(body.text).toContain('NOT to stop the task')
+    expect(body.text).toContain('REJECTED_QUERY')
     expect(JSON.stringify(body)).not.toMatch(/ORIGINAL_USER_TASK|PRIVATE_ATTACHMENT|missing query/)
     expect(recovery.recoveredMessage('failed')).toBe(true)
     expect(recovery.waiting).toBe(false)
     expect(await recovery.resume(input)).toBeUndefined()
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.endsWith('/synthetic'))).toHaveLength(1)
   })
   it('does not recover unrelated provider errors or failures from an earlier turn', async () => {
     const { recovery, input, request, setHistory } = setup()
@@ -119,7 +120,7 @@ describe('rejected repeated-operation continuation', () => {
     input.previousMessages.add('failed')
     setHistory([failed()])
     expect(await recovery.resume(input)).toBeUndefined()
-    expect(request.mock.calls.some(([route]) => route.endsWith('/prompt_async'))).toBe(false)
+    expect(request.mock.calls.some(([route]) => route.endsWith('/synthetic'))).toBe(false)
     expect(isNativePermissionRejection({ name: 'APIError', data: { message: 'Permission denied' } })).toBe(false)
   })
   it('settles native cleanup before reading successful evidence and never replays an ambiguous admission', async () => {
@@ -128,22 +129,22 @@ describe('rejected repeated-operation continuation', () => {
     const original = request.getMockImplementation()!
     request.mockImplementation(async (...args) => {
       const result = await original(...args)
-      if (args[0].endsWith('/prompt_async')) throw new Error('connection lost after admission')
+      if (args[0].endsWith('/synthetic')) throw new Error('connection lost after admission')
       return result
     })
     expect(await recovery.resume(input)).toMatchObject({ attempt: 1 })
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.endsWith('/synthetic'))).toHaveLength(1)
   })
   it('fails honestly if the synthetic continuation cannot be confirmed, without resubmitting', async () => {
     const { recovery, input, request } = setup()
     recovery.reject('per-loop')
     const original = request.getMockImplementation()!
     request.mockImplementation(async (...args) => {
-      if (args[0].endsWith('/prompt_async')) throw new Error('admission unknown')
+      if (args[0].endsWith('/synthetic')) throw new Error('admission unknown')
       return original(...args)
     })
     await expect(recovery.resume(input)).rejects.toThrow('admission unknown')
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.endsWith('/synthetic'))).toHaveLength(1)
   })
   it('bounds attempts and switches only the fallback to a tool-free agent without changing session permissions', async () => {
     const { recovery, input, request, setHistory } = setup()
@@ -152,12 +153,14 @@ describe('rejected repeated-operation continuation', () => {
       recovery.reject(`per-${i}`)
       expect(await recovery.resume(input)).toMatchObject({ attempt: i, finalizing: i === 3 })
     }
-    const posts = request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))
-    expect(posts.map((call) => call[2].agent)).toEqual(['build', 'build', LOOP_SUMMARY_AGENT])
+    const posts = request.mock.calls.filter(([route]) => route.endsWith('/synthetic'))
+    expect(request.mock.calls.filter(([route]) => route.endsWith('/agent')).map((call) => call[2])).toEqual([
+      { agent: LOOP_SUMMARY_AGENT }
+    ])
     expect(posts.every((call) => !('tools' in call[2]))).toBe(true)
     recovery.reject('per-4')
     await expect(recovery.resume(input)).rejects.toMatchObject({ code: 'agent_loop_recovery_exhausted' })
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(3)
+    expect(request.mock.calls.filter(([route]) => route.endsWith('/synthetic'))).toHaveLength(3)
   })
   it('obeys an explicit task stop and limits copied evidence', async () => {
     const { recovery, input, request, setHistory } = setup()
@@ -170,11 +173,11 @@ describe('rejected repeated-operation continuation', () => {
     setHistory([entry])
     recovery.reject('per-loop')
     await recovery.resume(input)
-    expect(request.mock.calls.at(-1)![2].parts[0].text.length).toBeLessThan(52_000)
+    expect(request.mock.calls.at(-1)![2].text.length).toBeLessThan(52_000)
     const controller = new AbortController()
     controller.abort('user stopped')
     recovery.reject('per-2')
     await expect(recovery.resume({ ...input, signal: controller.signal })).rejects.toBe('user stopped')
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.endsWith('/synthetic'))).toHaveLength(1)
   })
 })

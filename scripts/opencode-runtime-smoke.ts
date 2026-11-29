@@ -546,7 +546,7 @@ async function main() {
       await client.request(`/session/${session.id}/prompt_async`, 'POST', body, controller.signal)
       try {
         for await (const event of events) {
-          const props = event.properties
+          const props = event.data
           if (props.sessionID && props.sessionID !== session.id) continue
           if (event.type === 'permission.asked' && !recovery.waiting) {
             if (props.permission !== 'doom_loop') throw new Error(`Unexpected permission: ${props.permission}`)
@@ -574,7 +574,7 @@ async function main() {
               client,
               sessionId: session.id,
               previousMessages,
-              body,
+              history: await client.messages(session.id, controller.signal),
               signal: controller.signal,
               onSubmitted: () => {
                 waitingGeneration = true
@@ -703,7 +703,7 @@ async function main() {
         let approvals = 0
         let output = false
         for await (const event of events) {
-          const props = event.properties
+          const props = event.data
           if (
             props.sessionID !== session.id &&
             props.info?.sessionID !== session.id &&
@@ -842,23 +842,23 @@ async function main() {
       try {
         for await (const event of iterator) {
           if (
-            event.properties.sessionID !== targetSession &&
-            event.properties.info?.sessionID !== targetSession &&
-            event.properties.part?.sessionID !== targetSession
+            event.data.sessionID !== targetSession &&
+            event.data.info?.sessionID !== targetSession &&
+            event.data.part?.sessionID !== targetSession
           )
             continue
           if (event.type === 'session.error') {
-            if (contextRecoveryMode && event.properties.error?.name === 'ContextOverflowError') nativeContextErrors++
-            else throw new Error(`Native turn error: ${JSON.stringify(event.properties.error)}`)
+            if (contextRecoveryMode && event.data.error?.name === 'ContextOverflowError') nativeContextErrors++
+            else throw new Error(`Native turn error: ${JSON.stringify(event.data.error)}`)
           }
-          if (event.type === 'session.status' && event.properties.status.type === 'busy') busy = true
+          if (event.type === 'session.status' && event.data.status.type === 'busy') busy = true
           if (
             event.type === 'message.part.updated' &&
-            event.properties.part.type === 'text' &&
-            event.properties.part.text.includes('local mock reply')
+            event.data.part.type === 'text' &&
+            event.data.part.text.includes('local mock reply')
           )
             output = true
-          if (busy && event.type === 'session.status' && event.properties.status.type === 'idle') break
+          if (busy && event.type === 'session.status' && event.data.status.type === 'idle') break
         }
         await submit
         if (!output && contextStage !== 'failure') throw new Error('Missing native model output')
@@ -1017,11 +1017,7 @@ async function main() {
       controller.signal
     )
     for await (const event of cancelIterator) {
-      if (
-        event.type === 'session.status' &&
-        event.properties.sessionID === session.id &&
-        event.properties.status.type === 'busy'
-      ) {
+      if (event.type === 'session.status' && event.data.sessionID === session.id && event.data.status.type === 'busy') {
         await client.request(`/session/${session.id}/abort`, 'POST', undefined, controller.signal)
         cancelEvents.abort()
         break

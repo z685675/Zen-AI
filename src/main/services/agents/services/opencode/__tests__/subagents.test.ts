@@ -1,181 +1,187 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { type NativeHistoryRow, projectHistory, type SubagentJob, subagentJob } from '../protocol'
 import { OpenCodeSubagents } from '../subagents'
 
 function fixture() {
-  const controller = new AbortController()
   const publish = vi.fn()
-  const request = vi.fn(async (route: string) =>
-    route === '/session/child' ? { id: 'child', parentID: 'root' } : { id: 'stranger', parentID: 'another-root' }
-  )
-  const tree = new OpenCodeSubagents({ request } as any, 'root', 'zen', controller.signal, publish)
-  return { tree, controller, publish, request }
+  const signal = new AbortController().signal
+  const client = {
+    getSession: vi.fn(async (id: string) => ({ id, parentID: id === 'foreign' ? 'other' : 'root' })),
+    messages: vi.fn(async (_id: string) => projectHistory([])),
+    subagentJobs: vi.fn(async (_id: string): Promise<SubagentJob[]> => []),
+    cancelJob: vi.fn(async () => {})
+  }
+  const tree = new OpenCodeSubagents(client, 'root', 'zen', signal, publish)
+  const job = (child = 'child', status: SubagentJob['status'] = 'running', start = Date.now()): SubagentJob => ({
+    id: 'job-' + child,
+    sessionID: 'root',
+    childSessionID: child,
+    agent: 'Explore',
+    description: 'Search fixture',
+    status,
+    time: { started: start }
+  })
+  return { tree, publish, client, job, signal }
 }
 
-describe('native subagent turn ownership and admission', () => {
-  it('does not create a free slot when a queued native task fails before admission', async () => {
-    const { tree } = fixture()
-    await tree.admit('one', 'one', 'general')
-    await tree.admit('two', 'two', 'general')
-    const third = tree.admit('three', 'three', 'general')
-    tree.finish('three', 'failed')
-    expect(await third).toBe(false)
-    const fourth = tree.admit('four', 'four', 'general')
-    tree.finish('one', 'completed')
-    expect(await fourth).toBe(true)
-    tree.close()
+describe('native background job ownership and progress', () => {
+  it('ignores unstructured and unrelated job events', async () => {
+    const { job, tree, publish } = fixture()
+    const event = { id: 'event', type: 'experimental.job.updated', data: { info: { ...job(), kind: 'shell' } } }
+    expect(subagentJob(event)).toBeUndefined()
+    const native = subagentJob({ ...event, data: { info: { ...job(), kind: 'subagent' } } })
+    expect(native?.childSessionID).toBe('child')
+    await tree.observe({ ...native!, sessionID: 'unrelated' })
+    expect(publish).not.toHaveBeenCalled()
   })
-  it('clears queued work at an interrupted native run barrier and permits a later continuation', async () => {
-    const { tree } = fixture()
-    await tree.admit('one', 'one', 'general')
-    await tree.admit('two', 'two', 'general')
-    const queued = tree.admit('three', 'three', 'general')
-    tree.cancelCurrent()
-    expect(await queued).toBe(false)
+  it('updates parallel background Explore jobs as they finish independently', async () => {
+    const { job, tree, publish } = fixture()
+    await tree.observe(job('one'))
+    await tree.observe(job('two'))
+    expect(tree.unfinished).toBe(true)
+    await tree.observe(job('one', 'completed'))
+    expect(publish.mock.lastCall?.[0].map((item: any) => item.status)).toEqual(['completed', 'running'])
+    expect(tree.unfinished).toBe(true)
+    await tree.observe(job('two', 'error'))
     expect(tree.unfinished).toBe(false)
-    expect(await tree.admit('new-continuation', 'Continue missing work', 'general')).toBe(true)
-    tree.close()
   })
-  it('queues the third delegation and reserves a released slot before admitting new work', async () => {
-    const { tree, publish } = fixture()
-    expect(await tree.admit('one', 'Research A', 'general')).toBe(true)
-    expect(await tree.admit('two', 'Research B', 'explore')).toBe(true)
-    const third = tree.admit('three', 'Research C', 'general')
-    expect(publish.mock.calls.at(-1)?.[0].at(-1).status).toBe('queued')
-    tree.finish('one', 'completed')
-    const fourth = tree.admit('four', 'Research D', 'general')
-    expect(await third).toBe(true)
-    expect(publish.mock.calls.at(-1)?.[0].find((item: any) => item.id === 'four').status).toBe('queued')
-    tree.finish('two', 'completed')
-    expect(await fourth).toBe(true)
-    tree.close()
+  it('waits for the parent result after a job completion', async () => {
+    const { job, tree } = fixture()
+    await tree.observe(job('child', 'completed'))
+    expect(tree.pendingResult([])).toBe(true)
+    const row: NativeHistoryRow = {
+      id: 'report',
+      type: 'synthetic',
+      time: { created: Date.now() },
+      metadata: { source: 'subagent', childID: 'child', state: 'completed' }
+    }
+    expect(tree.pendingResult(projectHistory([row]))).toBe(false)
   })
-
-  it('cancels queued admissions and never grants unsupported agents or unlimited launches', async () => {
-    const { tree, controller, publish } = fixture()
-    expect(await tree.admit('custom', 'unknown', 'unknown')).toBe(false)
-    await tree.admit('one', 'one', 'general')
-    await tree.admit('two', 'two', 'general')
-    const third = tree.admit('three', 'three', 'general')
-    controller.abort('user cancelled')
-    expect(await third).toBe(false)
-    tree.close()
-    expect(publish.mock.calls.at(-1)?.[0].every((item: any) => item.status === 'cancelled')).toBe(true)
-    expect(await tree.admit('four', 'four', 'general')).toBe(false)
+  it('reconciles a missed terminal job event from the structured parent notice', async () => {
+    const { job, tree } = fixture()
+    await tree.observe(job())
+    tree.reconcileNotifications(
+      projectHistory([
+        {
+          id: 'notice',
+          type: 'synthetic',
+          time: { created: Date.now() },
+          metadata: { source: 'subagent', childID: 'child', state: 'error' }
+        }
+      ])
+    )
+    expect(tree.unfinished).toBe(false)
   })
-
-  it('accepts only authenticated direct children of this parent and namespaces their permissions', async () => {
-    const { tree } = fixture()
-    expect(await tree.owns('root')).toBe(true)
-    expect(await tree.owns('child')).toBe(true)
-    expect(await tree.owns('stranger')).toBe(false)
+  it('restores running jobs on reconnect and ignores jobs predating this turn', async () => {
+    const { job, tree, client, signal } = fixture()
+    client.subagentJobs.mockResolvedValue([job('previous', 'running', 0), job()])
+    await tree.refresh()
+    expect(client.subagentJobs).toHaveBeenCalledWith('root', signal)
+    expect(tree.owns('previous')).toBe(false)
+    expect(tree.owns('child')).toBe(true)
+    expect(tree.unfinished).toBe(true)
+  })
+  it('accepts only native direct children and namespaces their permissions', async () => {
+    const { job, tree } = fixture()
+    expect(tree.owns('child')).toBe(false)
+    await tree.observe(job('foreign'))
+    expect(tree.owns('foreign')).toBe(false)
+    await tree.observe(job())
+    expect(tree.owns('child')).toBe(true)
     expect(tree.toolCallPrefix('child')).toBe('zen:child:child')
-    tree.close()
   })
-
-  it('links parent task state, child progress and a failed result without confusing the parent answer', async () => {
-    const { tree, publish } = fixture()
-    await tree.admit('zen:call', 'Read sources', 'general')
-    await tree.observeParent({
-      type: 'tool',
-      tool: 'task',
-      callID: 'call',
-      state: { status: 'running', metadata: { sessionId: 'child' } }
-    })
-    tree.child({ type: 'message.updated', properties: { info: { id: 'message', role: 'assistant' } } }, 'child')
-    const chunks = tree.child(
+  it('shows child approval waits, tool progress and a failed result', async () => {
+    const { job, tree, publish } = fixture()
+    await tree.observe(job())
+    tree.waitingFor('child', 'waiting_permission')
+    expect(publish.mock.lastCall?.[0][0].status).toBe('waiting_permission')
+    tree.child(
       {
-        type: 'message.part.updated',
-        properties: {
-          part: {
-            type: 'tool',
-            id: 'read-part',
-            messageID: 'message',
-            tool: 'read',
-            callID: 'read-call',
-            state: { status: 'running', input: {} }
-          }
+        id: 'evt-1',
+        type: 'session.tool.input.started',
+        data: {
+          sessionID: 'child',
+          assistantMessageID: 'msg-one',
+          id: 'call',
+          name: 'read'
         }
       },
       'child'
     )
-    expect(chunks[0]).toMatchObject({ type: 'tool-call', toolCallId: 'zen:child:child:read-call' })
-    expect(publish.mock.calls.at(-1)?.[0][0]).toMatchObject({ toolCalls: 1, lastTool: 'read' })
-    tree.waitingFor('child', 'waiting_permission')
-    expect(publish.mock.calls.at(-1)?.[0][0].status).toBe('waiting_permission')
-    await tree.observeParent({ type: 'tool', tool: 'task', callID: 'call', state: { status: 'error' } })
-    expect(tree.unfinished).toBe(false)
-    expect(publish.mock.calls.at(-1)?.[0][0].status).toBe('failed')
-    tree.close()
-  })
-
-  it('bounds the total delegation count even when every child finishes immediately', async () => {
-    const { tree } = fixture()
-    for (let index = 0; index < 16; index++) {
-      expect(await tree.admit(String(index), 'Work', 'general')).toBe(true)
-      tree.finish(String(index), 'completed')
-    }
-    expect(await tree.admit('extra', 'Work', 'general')).toBe(false)
-    tree.close()
-  })
-
-  it("recovers missed child results and usage once without exposing prose or a resumed child's older work", async () => {
-    const { tree, request, publish } = fixture()
-    await tree.admit('zen:call', 'Read sources', 'general')
-    await tree.observeParent({
-      type: 'tool',
-      tool: 'task',
-      callID: 'call',
-      state: { status: 'completed', metadata: { sessionId: 'child' } }
-    })
-    request.mockImplementation(
-      async () =>
-        [
-          {
-            info: {
-              id: 'old-message',
-              role: 'assistant',
-              time: { created: 1 },
-              tokens: { input: 999, output: 999 }
-            },
-            parts: []
-          },
-          {
-            info: {
-              id: 'message',
-              role: 'assistant',
-              time: { created: Date.now() },
-              tokens: { input: 20, output: 8 }
-            },
-            parts: [
-              { id: 'prose', type: 'text', messageID: 'message', text: 'Private findings', time: { end: 1 } },
-              {
-                id: 'question-part',
-                type: 'tool',
-                messageID: 'message',
-                tool: 'question',
-                callID: 'question-call',
-                state: { status: 'completed', input: { questions: [] }, output: 'User chose PDF' }
-              }
-            ]
-          }
-        ] as any
+    tree.child(
+      {
+        id: 'evt-2',
+        type: 'session.tool.called',
+        data: {
+          sessionID: 'child',
+          assistantMessageID: 'msg-one',
+          id: 'call',
+          input: {}
+        }
+      },
+      'child'
     )
-    expect(await tree.reconcile()).toEqual([
-      expect.objectContaining({ type: 'tool-call', toolCallId: 'zen:child:child:question-call' }),
-      expect.objectContaining({ type: 'tool-result', output: 'User chose PDF' })
-    ])
-    expect(await tree.reconcile()).toEqual([])
-    expect(tree.usages()[0]).toMatchObject({ inputTokens: 20, outputTokens: 8 })
-    expect(publish.mock.calls.at(-1)?.[0][0]).toMatchObject({ toolCalls: 1, lastTool: 'question' })
-    tree.close()
+    await tree.observe(job('child', 'error'))
+    expect(publish.mock.lastCall?.[0][0]).toMatchObject({ status: 'failed', toolCalls: 1, lastTool: 'read' })
   })
-
-  it('does not fail an otherwise complete parent when optional child history cannot be read', async () => {
-    const { tree, request } = fixture()
-    await tree.owns('child')
-    request.mockRejectedValue(new Error('local history unavailable'))
+  it('does not attach more children than the native per-turn admission limit', async () => {
+    const { job, tree, client } = fixture()
+    for (let i = 0; i < 18; i++) await tree.observe(job('child-' + i))
+    expect(client.getSession).toHaveBeenCalledTimes(16)
+    expect(tree.owns('child-16')).toBe(false)
+  })
+  it("recovers missed child results and usage once without exposing prose or a resumed child's older work", async () => {
+    const { job, tree, client } = fixture()
+    await tree.observe(job())
+    client.messages.mockResolvedValue(
+      projectHistory([
+        {
+          id: 'msg-old',
+          type: 'assistant',
+          time: { created: 1, completed: 2 },
+          content: [{ type: 'text', text: 'old' }]
+        },
+        {
+          id: 'msg-current',
+          type: 'assistant',
+          time: { created: Date.now(), completed: Date.now() },
+          content: [
+            { type: 'text', text: 'private answer' },
+            {
+              type: 'tool',
+              id: 'call',
+              name: 'read',
+              state: { status: 'completed', input: {}, content: [{ type: 'text', text: 'new' }] }
+            }
+          ],
+          tokens: { input: 5, output: 2, reasoning: 0, cache: { read: 3, write: 0 } }
+        }
+      ])
+    )
+    expect((await tree.reconcile()).map((chunk) => chunk.type)).toEqual(['tool-call', 'tool-result'])
     expect(await tree.reconcile()).toEqual([])
-    tree.close()
+    expect(tree.usages()[0]).toMatchObject({ inputTokens: 8, outputTokens: 2 })
+  })
+  it('ignores a cancelled generation and can observe a new job in the same recovered turn', async () => {
+    const { job, tree } = fixture()
+    const running = job()
+    await tree.observe(running)
+    await tree.cancelBackground()
+    await tree.observe({ ...running, status: 'completed' })
+    expect(tree.unfinished).toBe(false)
+    expect(tree.pendingResult([])).toBe(false)
+    await tree.observe(job('child', 'running', running.time.started + 1))
+    expect(tree.unfinished).toBe(true)
+  })
+  it('cancels only running jobs and tolerates optional child history failures', async () => {
+    const { job, tree, client, signal } = fixture()
+    await tree.observe(job('running'))
+    await tree.observe(job('finished', 'completed'))
+    client.messages.mockRejectedValue(new Error('offline'))
+    expect(await tree.reconcile()).toEqual([])
+    await tree.cancelBackground()
+    expect(client.cancelJob).toHaveBeenCalledExactlyOnceWith('job-running', signal)
+    expect(tree.unfinished).toBe(false)
   })
 })

@@ -1,12 +1,16 @@
+import { randomUUID } from 'node:crypto'
+
 import type { AgentPersistedMessage, GetAgentSessionResponse } from '@types'
 
 import { invalidateAutomationSession, prepareAutomationSession } from '../automation/bridge'
 import { prepareOpenCodeRuntime } from './prepare'
 import type { OpenCodeProcess } from './process'
+import { newOpenCodeMessageId } from './turnInput'
 
 export type HistoryAction = 'retry' | 'delete' | 'fork'
 type NativeEntry = {
-  info: { id: string; role: string; parentID?: string; summary?: boolean }
+  info: { id: string; role: string; parentID?: string; summary?: boolean; time?: { completed?: number } }
+  row?: { status?: string; metadata?: Record<string, unknown> }
   parts: Array<{ type: string; synthetic?: boolean; [key: string]: unknown }>
 }
 
@@ -31,6 +35,7 @@ export function planNativeHistory(
   const nativeUsers = entries.filter(
     (item) =>
       item.info.role === 'user' &&
+      item.row?.metadata?.zenSteered !== true &&
       item.parts.some((part) => part.type === 'text' && !part.synthetic) &&
       !item.parts.some((part) => part.type === 'compaction')
   )
@@ -60,15 +65,28 @@ export function planNativeHistory(
   if (!nativeUser || nativeUser.info.role !== 'user') throw new Error('Native user message not found')
   const nextUser = entries.findIndex((item, i) => i > nativeIndex && nativeUsers.includes(item))
   const end = nextUser < 0 ? entries.length : nextUser
-  const cutoff = action === 'retry' ? nativeIndex : action === 'fork' ? end : entries.length
+  const cutoff =
+    action === 'retry'
+      ? nativeIndex
+      : action === 'fork'
+        ? selected.role === 'user'
+          ? nativeIndex + 1
+          : end
+        : entries.length
   const remove =
     action === 'delete'
       ? entries.flatMap((item, i) => {
-          const inTurn = i >= nativeIndex && i < end && (selected.role === 'user' || item.info.role === 'assistant')
+          const inTurn =
+            i >= nativeIndex &&
+            i < end &&
+            (selected.role === 'user' || item.info.role === 'assistant' || item.info.role === 'synthetic')
           // Later summaries may remember deleted text; remove summaries and their
           // compaction markers, retaining the original ordinary messages.
           const staleSummary =
-            i >= nativeIndex && (item.info.summary || item.parts.some((part) => part.type === 'compaction'))
+            i >= nativeIndex &&
+            (item.info.role === 'compaction' ||
+              item.info.summary ||
+              item.parts.some((part) => part.type === 'compaction'))
           return inTurn || staleSummary ? [item.info.id] : []
         })
       : []
@@ -100,36 +118,61 @@ export async function editNativeHistory(
     if (action === 'delete') await invalidateAutomationSession(session.id)
     runtime = await prepareOpenCodeRuntime(session, signal)
     const previous = await runtime.session(signal)
-    const entries = await runtime.client.request<NativeEntry[]>(
-      `/session/${previous}/message`,
-      'GET',
-      undefined,
-      signal
-    )
+    const entries = await runtime.client.messages(previous, signal)
     const plan = planNativeHistory(entries, display, messageId, action)
-    const fork = await runtime.client.request<{ id: string }>(
-      `/session/${previous}/fork`,
-      'POST',
-      {
-        ...(plan.cutoff < entries.length ? { messageID: entries[plan.cutoff].info.id } : {})
-      },
-      signal
-    )
-    const cloned = await runtime.client.request<NativeEntry[]>(`/session/${fork.id}/message`, 'GET', undefined, signal)
-    if (cloned.length !== plan.cutoff) throw new Error('Native history copy is incomplete')
-    const ids = new Map(entries.slice(0, plan.cutoff).map((entry, i) => [entry.info.id, cloned[i].info.id]))
-    for (const id of plan.remove) {
-      const newId = ids.get(id)
-      if (newId) await runtime.client.request(`/session/${fork.id}/message/${newId}`, 'DELETE', undefined, signal)
+    const removed = new Set(plan.remove)
+    const copies = entries
+      .slice(0, plan.cutoff)
+      .filter(
+        ({ row }) =>
+          !(row.type === 'assistant' && !row.time.completed) &&
+          !(row.type === 'compaction' && row.status === 'running') &&
+          !(row.type === 'shell' && row.status === 'running')
+      )
+    const expected = copies.filter(({ info }) => !removed.has(info.id))
+    const firstRemoved = copies.findIndex(({ info }) => removed.has(info.id))
+    const removesSuffix = firstRemoved >= 0 && copies.slice(firstRemoved).every(({ info }) => removed.has(info.id))
+    let fork
+    if (!entries.length) {
+      // OpenCode 2.4.2 has no fork boundary for a completely empty session.
+      fork = await runtime.client.createSession('Zen AI New Assistant', signal)
+    } else if (firstRemoved >= 0 && !removesSuffix) {
+      // Revert can truncate a suffix. Import a filtered copy for a middle deletion.
+      const exported = await runtime.client.exportSession(previous, signal)
+      const rows = new Map(exported.messages.map((row) => [row.id, row]))
+      const messages = expected.map(({ info }) => {
+        const row = rows.get(info.id)
+        if (!row) throw new Error('Native history export is incomplete')
+        return { ...row, id: newOpenCodeMessageId() }
+      })
+      fork = await runtime.client.importSession({ ...exported.info, id: 'ses_' + randomUUID() }, messages, signal)
+    } else {
+      fork = await runtime.client.fork(previous, entries[plan.cutoff]?.info.id, signal)
+      if (removesSuffix) {
+        const cloned = await runtime.client.messages(fork.id, signal)
+        if (cloned.length !== copies.length) throw new Error('Native history copy is incomplete')
+        await runtime.client.revert(fork.id, cloned[firstRemoved].info.id, signal)
+      }
     }
+    const cloned = await runtime.client.messages(fork.id, signal)
+    if (
+      cloned.length !== expected.length ||
+      cloned.some(
+        (entry, index) =>
+          entry.row.type !== expected[index].row.type || entry.row.time.created !== expected[index].row.time.created
+      )
+    )
+      throw new Error('Native history copy is incomplete')
+    const ids = new Map(expected.map((entry, i) => [entry.info.id, cloned[i].info.id]))
     const items = structuredClone(plan.keepDisplay)
     for (const item of items) {
       const metadata = item.message.providerMetadata?.opencode
       const oldId = metadata?.user_message_id
-      if (typeof oldId === 'string' && ids.has(oldId)) {
+      if (metadata) {
+        const mapped = typeof oldId === 'string' ? ids.get(oldId) : undefined
         item.message.providerMetadata = {
           ...item.message.providerMetadata,
-          opencode: { ...metadata, user_message_id: ids.get(oldId)!, session_id: fork.id }
+          opencode: { ...metadata, user_message_id: mapped, session_id: fork.id }
         }
       }
       item.message.agentSessionId = fork.id

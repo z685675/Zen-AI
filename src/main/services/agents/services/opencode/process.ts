@@ -110,6 +110,7 @@ export class OpenCodeProcess {
   }
   skillsStale = false
   nativeSessionId?: string
+  private turnModel?: OpenCodeConfig['model']
 
   constructor(
     readonly key: string,
@@ -151,6 +152,7 @@ export class OpenCodeProcess {
     dailyModel?: string,
     integrationIds: string[] = []
   ): Promise<void> {
+    this.turnModel = (config as OpenCodeConfig).model
     const startupSignal = AbortSignal.any([signal, this.startupController.signal])
     const startup = this.startNative(config, allowedRoots, startupSignal, dailyModel, integrationIds)
     this.startup = startup
@@ -545,17 +547,20 @@ export class OpenCodeProcess {
     }
   }
 
+  async configureTurn(id: string, agent: string, signal: AbortSignal) {
+    await this.client.switchAgent(id, agent, signal)
+    if (this.turnModel) {
+      const { model, providerID, variant } = this.turnModel
+      await this.client.switchModel(id, { providerID, id: model, variant }, signal)
+    }
+  }
+
   async session(signal: AbortSignal): Promise<string> {
     if (this.nativeSessionId) {
       await this.client.request(`/api/session/${encodeURIComponent(this.nativeSessionId)}`, 'GET', undefined, signal)
       return this.nativeSessionId
     }
-    const { data: native } = await this.client.request<{ data: { id: string } }>(
-      '/api/session',
-      'POST',
-      { title: 'Zen AI New Assistant', location: { directory: this.directory } },
-      signal
-    )
+    const native = await this.client.createSession('Zen AI New Assistant', signal)
     await this.bindSession(native.id)
     return native.id
   }
@@ -609,12 +614,16 @@ export class OpenCodeProcess {
     this.progressListener = listener
   }
 
-  observeToolArguments(toolCallId: string, toolName: string, input: unknown) {
+  observeToolArguments(toolCallId: string, toolName: string, input: unknown, nativeToolCallId?: string) {
     try {
-      this.gateway?.observeNativeToolArguments(toolCallId, toolName, input)
+      this.gateway?.observeNativeToolArguments(toolCallId, toolName, input, nativeToolCallId)
     } catch {
       /* Audit failure must not interrupt the native task. */
     }
+  }
+
+  observeNestedToolArguments(callId: string, index: number, toolName: string, input: unknown) {
+    this.gateway?.observeNestedToolArguments(callId, index, toolName, input)
   }
 
   stop(reason = 'requested-stop'): void {

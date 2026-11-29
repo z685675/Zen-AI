@@ -1,230 +1,181 @@
-import {
-  OPENCODE_SUBAGENT_CONCURRENCY,
-  OPENCODE_SUBAGENT_TURN_LIMIT,
-  type OpenCodeSubagentProgress
-} from '@shared/agents/opencodeSubagents'
+import { OPENCODE_SUBAGENT_TURN_LIMIT, type OpenCodeSubagentProgress } from '@shared/agents/opencodeSubagents'
 
-import type { OpenCodeClient, OpenCodeEvent } from './client'
+import type { OpenCodeClient } from './client'
+import { type HistoryEntry, type OpenCodeEvent, type SubagentJob } from './protocol'
 import { OpenCodeStreamState } from './transform'
 
-/** Per-turn admission and observations; the native Task tool still executes children. */
+/** The native plugin owns admission. This is a view of jobs belonging to this turn. */
 export class OpenCodeSubagents {
-  private entries = new Map<string, OpenCodeSubagentProgress>()
-  private children = new Map<string, { call: string; state: OpenCodeStreamState }>()
-  private active = new Set<string>()
-  private waiting = new Map<string, () => void>()
-  private backgroundCalls = new Map<string, Set<string>>()
-  private seenBackgroundResults = new Set<string>()
-  private backgroundResult?: string
-  private closed = false
+  private jobs = new Map<string, OpenCodeSubagentProgress & { childID: string; started: number }>()
+  private children = new Map<string, OpenCodeStreamState>()
   private startedAt = Date.now()
+  private closed = false
 
   constructor(
-    private client: Pick<OpenCodeClient, 'request'>,
+    private client: Pick<OpenCodeClient, 'getSession' | 'messages' | 'cancelJob' | 'subagentJobs'>,
     readonly root: string,
     private zenId: string,
     private signal: AbortSignal,
-    private publish: (items: OpenCodeSubagentProgress[]) => void
+    private publish: (items: OpenCodeSubagentProgress[]) => void,
+    private observeNested?: (id: string, index: number, tool: string, input: unknown) => void
   ) {}
 
   private changed() {
-    this.publish([...this.entries.values()].map((item) => ({ ...item })))
-  }
-
-  async admit(call: string, description: string, agent: string): Promise<boolean> {
-    if (this.closed || this.signal.aborted || !['general', 'explore'].includes(agent)) return false
-    if (this.entries.has(call)) return this.active.has(call)
-    if (this.entries.size >= OPENCODE_SUBAGENT_TURN_LIMIT) return false
-    this.entries.set(call, { id: call, description: description.slice(0, 500), agent, status: 'queued', toolCalls: 0 })
-    this.changed()
-    if (this.active.size >= OPENCODE_SUBAGENT_CONCURRENCY) {
-      await new Promise<void>((resolve) => {
-        const finish = () => {
-          this.signal.removeEventListener('abort', finish)
-          this.waiting.delete(call)
-          resolve()
-        }
-        this.waiting.set(call, finish)
-        this.signal.addEventListener('abort', finish, { once: true })
-        if (this.signal.aborted || this.closed) finish()
-      })
-    }
-    if (
-      this.closed ||
-      this.signal.aborted ||
-      ['completed', 'failed', 'cancelled'].includes(this.entries.get(call)?.status ?? '')
-    )
-      return false
-    this.active.add(call)
-    this.entries.get(call)!.status = 'running'
-    this.changed()
-    return true
+    this.publish([...this.jobs.values()].map(({ childID: _, started: __, ...item }) => item))
   }
 
   toolCallPrefix(nativeSession: string) {
-    return nativeSession === this.root ? this.zenId : `${this.zenId}:child:${nativeSession}`
+    return nativeSession === this.root ? this.zenId : this.zenId + ':child:' + nativeSession
   }
 
-  async owns(id: string): Promise<boolean> {
-    if (id === this.root) return true
-    if (this.children.has(id)) return true
-    if (this.closed || this.signal.aborted || typeof id !== 'string' || !id || id.length > 256) return false
-    const info = await this.client
-      .request<{ id: string; parentID?: string; time?: { created?: number } }>(
-        `/session/${encodeURIComponent(id)}`,
-        'GET',
-        undefined,
-        this.signal
-      )
-      .catch(() => undefined)
-    // Only direct children of this run, never another conversation or arbitrary descendants.
-    if (info?.id !== id || info.parentID !== this.root || this.children.size >= OPENCODE_SUBAGENT_TURN_LIMIT)
-      return false
-    this.children.set(id, { call: '', state: new OpenCodeStreamState(id, this.toolCallPrefix(id), new Set()) })
-    return true
+  owns(id: string) {
+    return id === this.root || this.children.has(id)
   }
 
-  async observeParent(part: any) {
-    if (part?.type === 'text' && part.synthetic === true && typeof part.messageID === 'string') {
-      const match =
-        /^<task id="(ses_[\w-]+)" state="(completed|error)">\s*<summary>Background task (?:completed|failed):/.exec(
-          typeof part.text === 'string' ? part.text : ''
-        )
-      const calls = match && this.backgroundCalls.get(match[1])
-      if (match && calls?.size && !this.seenBackgroundResults.has(part.messageID)) {
-        this.seenBackgroundResults.add(part.messageID)
-        if (!this.backgroundResult || this.backgroundResult < part.messageID) this.backgroundResult = part.messageID
-        this.backgroundCalls.delete(match[1])
-        for (const call of calls) {
-          this.finish(call, match[2] === 'error' ? 'failed' : 'completed')
-        }
-      }
-      return
-    }
-    if (part?.type !== 'tool' || part.tool !== 'task' || typeof part.callID !== 'string') return
-    const call = `${this.zenId}:${part.callID}`
-    const entry = this.entries.get(call)
-    const child = part.state?.metadata?.sessionId
-    if (entry && typeof child === 'string' && (await this.owns(child))) {
-      this.children.get(child)!.call = call
-      if (part.state.metadata.background === true && part.state.status !== 'error') {
-        if (!this.active.has(call)) return
-        const calls = this.backgroundCalls.get(child) ?? new Set<string>()
-        calls.add(call)
-        this.backgroundCalls.set(child, calls)
-        if (!entry.background) {
-          entry.background = true
-          this.changed()
-        }
-        // The Task tool returns "started" before the child actually finishes.
-        return
-      }
-    }
-    if (['completed', 'error'].includes(part.state?.status))
-      this.finish(call, part.state.status === 'error' ? 'failed' : 'completed')
-  }
-
-  get latestBackgroundResult() {
-    return this.backgroundResult
-  }
-
-  async cancelBackground() {
-    const pending = [...this.backgroundCalls].filter(([, calls]) => [...calls].some((call) => this.active.has(call)))
-    await Promise.all(
-      pending.map(([id]) =>
-        this.client.request(`/session/${encodeURIComponent(id)}/abort`, 'POST', {}, this.signal).catch(() => undefined)
-      )
+  async observe(job: SubagentJob) {
+    if (job.sessionID !== this.root || this.closed || this.signal.aborted || job.time.started < this.startedAt) return
+    const entry = this.jobs.get(job.id)
+    if (
+      entry &&
+      (entry.childID !== job.childSessionID ||
+        entry.started > job.time.started ||
+        (entry.started === job.time.started && entry.status === 'cancelled'))
     )
-  }
-
-  finish(call: string, status: 'completed' | 'failed' | 'cancelled') {
-    const entry = this.entries.get(call)
-    if (!entry || ['completed', 'failed', 'cancelled'].includes(entry.status)) return
-    entry.status = status
-    const released = this.active.delete(call)
-    this.waiting.get(call)?.()
-    // Wake one queued admission. Its continuation reserves the free slot.
-    const next = this.waiting.entries().next().value
-    if (released && next && !this.closed) {
-      this.active.add(next[0])
-      next[1]()
+      return
+    if (!this.children.has(job.childSessionID)) {
+      if (this.children.size >= OPENCODE_SUBAGENT_TURN_LIMIT) return
+      const session = await this.client.getSession(job.childSessionID, this.signal)
+      if (session.parentID !== this.root) return
+      this.children.set(
+        job.childSessionID,
+        new OpenCodeStreamState(
+          job.childSessionID,
+          this.toolCallPrefix(job.childSessionID),
+          new Set(),
+          this.observeNested
+        )
+      )
     }
+    const status = job.status === 'error' ? 'failed' : job.status
+    if (entry && status === 'running' && ['running', 'waiting_permission', 'waiting_answer'].includes(entry.status))
+      return
+    this.jobs.set(job.id, {
+      id: job.id,
+      childID: job.childSessionID,
+      started: job.time.started,
+      description: job.description.slice(0, 500),
+      agent: job.agent.toLowerCase(),
+      background: true,
+      toolCalls: entry?.toolCalls ?? 0,
+      lastTool: entry?.lastTool,
+      status
+    })
     this.changed()
   }
 
+  async refresh() {
+    for (const job of await this.client.subagentJobs(this.root, this.signal)) await this.observe(job)
+  }
+
   waitingFor(session: string, status: 'waiting_permission' | 'waiting_answer' | 'running') {
-    const child = this.children.get(session)
-    const entry = child && this.entries.get(child.call)
-    if (entry && !['completed', 'failed', 'cancelled'].includes(entry.status)) {
-      entry.status = status
-      this.changed()
+    for (const entry of this.jobs.values()) {
+      if (entry.childID === session && ['running', 'waiting_permission', 'waiting_answer'].includes(entry.status)) {
+        entry.status = status
+        this.changed()
+      }
     }
   }
 
-  child(event: OpenCodeEvent, id: string) {
-    const child = this.children.get(id)
-    if (!child) return []
-    const chunks = child.state.consume(event)
-    const entry = this.entries.get(child.call)
-    for (const chunk of chunks)
+  private activity(id: string, chunks: ReturnType<OpenCodeStreamState['consume']>) {
+    const entry = [...this.jobs.values()].findLast((item) => item.childID === id)
+    for (const chunk of chunks) {
       if (entry && chunk.type === 'tool-call') {
         entry.toolCalls++
         entry.lastTool = chunk.toolName.slice(0, 256)
         this.changed()
       }
-    // Child prose remains in native history; only its tools enter the activity log.
+    }
     return chunks
+  }
+
+  child(event: OpenCodeEvent, id: string) {
+    return this.activity(id, this.children.get(id)?.consume(event) ?? [])
   }
 
   async reconcile() {
     const signal = AbortSignal.any([this.signal, AbortSignal.timeout(3000)])
-    const recovered = await Promise.all(
-      [...this.children.keys()].map(async (id) => {
-        const history = await this.client
-          .request<Array<{ info: any; parts: any[] }>>(
-            `/session/${encodeURIComponent(id)}/message`,
-            'GET',
-            undefined,
-            signal
-          )
-          .catch(() => [])
-        const chunks: ReturnType<OpenCodeStreamState['consume']> = []
-        if (!Array.isArray(history)) return chunks
-        for (const entry of history) {
-          // A resumed child can retain old history. Only this turn's messages count.
-          if (entry.info.time?.created !== undefined && entry.info.time.created < this.startedAt) continue
-          this.child({ type: 'message.updated', properties: { info: entry.info } }, id)
-          for (const part of entry.parts)
-            chunks.push(...this.child({ type: 'message.part.updated', properties: { part } }, id))
-        }
-        // Restore missed activity/results and question answers without appending
-        // the child's private prose to the parent's final answer.
-        return chunks.filter((chunk) => ['tool-call', 'tool-result', 'tool-error'].includes(chunk.type))
-      })
-    )
-    return recovered.flat()
+    return (
+      await Promise.all(
+        [...this.children].map(async ([id, state]) => {
+          const history = await this.client.messages(id, signal).catch(() => [])
+          return history
+            .flatMap((entry) =>
+              entry.row.time.created >= this.startedAt ? this.activity(id, state.restore(entry)) : []
+            )
+            .filter((chunk) => ['tool-call', 'tool-result', 'tool-error'].includes(chunk.type))
+        })
+      )
+    ).flat()
   }
 
   usages() {
-    return [...this.children.values()].map((child) => child.state.usage())
+    return [...this.children.values()].map((child) => child.usage())
   }
+
   get unfinished() {
-    return [...this.entries.values()].some((entry) =>
-      ['queued', 'running', 'waiting_permission', 'waiting_answer'].includes(entry.status)
+    return [...this.jobs.values()].some((entry) =>
+      ['running', 'waiting_permission', 'waiting_answer'].includes(entry.status)
     )
   }
-  cancelCurrent() {
-    this.backgroundCalls.clear()
-    for (const entry of this.entries.values()) {
-      if (!['completed', 'failed', 'cancelled'].includes(entry.status)) entry.status = 'cancelled'
-    }
-    this.active.clear()
-    for (const wake of [...this.waiting.values()]) wake()
-    this.changed()
+
+  private notifications(history: HistoryEntry[]) {
+    return history.filter(({ row }) => row.type === 'synthetic' && row.metadata?.source === 'subagent')
   }
+
+  reconcileNotifications(history: HistoryEntry[]) {
+    const notices = this.notifications(history)
+    let changed = false
+    for (const entry of this.jobs.values()) {
+      if (!['running', 'waiting_permission', 'waiting_answer'].includes(entry.status)) continue
+      const notice = notices.findLast(
+        ({ row }) => row.metadata?.childID === entry.childID && row.time.created >= entry.started
+      )
+      if (!notice) continue
+      entry.status = notice.row.metadata?.state === 'error' ? 'failed' : 'completed'
+      changed = true
+    }
+    if (changed) this.changed()
+  }
+
+  /** Native job completion can precede the durable parent notification. */
+  pendingResult(history: HistoryEntry[]) {
+    const notices = this.notifications(history)
+    return [...this.jobs.values()].some(
+      (entry) =>
+        ['completed', 'failed'].includes(entry.status) &&
+        !notices.some(({ row }) => row.metadata?.childID === entry.childID && row.time.created >= entry.started)
+    )
+  }
+
+  async cancelBackground() {
+    const running = this.markUnfinished('cancelled')
+    await Promise.all(running.map((id) => this.client.cancelJob(id, this.signal).catch(() => undefined)))
+  }
+
   close(status: 'failed' | 'cancelled' = 'cancelled') {
     this.closed = true
-    for (const call of this.entries.keys()) this.finish(call, status)
-    for (const wake of [...this.waiting.values()]) wake()
+    this.markUnfinished(status)
+  }
+
+  private markUnfinished(status: 'failed' | 'cancelled') {
+    const changed: string[] = []
+    for (const entry of this.jobs.values()) {
+      if (['running', 'waiting_permission', 'waiting_answer'].includes(entry.status)) {
+        entry.status = status
+        changed.push(entry.id)
+      }
+    }
+    if (changed.length) this.changed()
+    return changed
   }
 }

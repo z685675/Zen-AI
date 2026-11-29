@@ -1,22 +1,31 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { answerOpenCodeQuestion, type OpenCodeQuestion } from '../questions'
+import { OpenCodeClient } from '../client'
+import type { NativeForm } from '../protocol'
+import { answerOpenCodeQuestion } from '../questions'
 
-const question: OpenCodeQuestion = {
+const question: NativeForm = {
   id: 'question-one',
   sessionID: 'child',
-  tool: { callID: 'ask' },
-  questions: [
+  metadata: { kind: 'question', tool: { id: 'ask' } },
+  fields: [
     {
-      question: 'Choose a format',
-      header: 'Format',
-      options: [{ label: 'Word, PDF' }, { label: 'PPT' }],
-      multiple: true
+      key: 'q0',
+      description: 'Choose a format',
+      title: 'Format',
+      type: 'multiselect',
+      custom: true,
+      options: [
+        { label: 'Word, PDF', value: 'word-pdf' },
+        { label: 'PPT', value: 'ppt' }
+      ]
     }
   ]
 }
 function fixture(updatedInput?: Record<string, unknown>) {
   const request = vi.fn().mockResolvedValue(undefined)
+  const client = new OpenCodeClient('http://127.0.0.1', '', '')
+  client.request = request
   const ask = vi
     .fn()
     .mockResolvedValue(updatedInput ? { behavior: 'allow', updatedInput } : { behavior: 'deny', message: 'cancelled' })
@@ -28,7 +37,7 @@ function fixture(updatedInput?: Record<string, unknown>) {
     run: (value = question) =>
       answerOpenCodeQuestion({
         question: value,
-        client: { request },
+        client,
         toolCallId: 'zen:child:child:ask',
         signal: controller.signal,
         ask
@@ -46,9 +55,9 @@ describe('native clarification reply bridge', () => {
       expect.objectContaining({ toolCallId: 'zen:child:child:ask' })
     )
     expect(f.request).toHaveBeenCalledWith(
-      '/question/question-one/reply',
+      '/api/session/child/form/question-one/reply',
       'POST',
-      { answers: [['Word, PDF', 'Custom format']] },
+      { answer: { q0: ['word-pdf', 'Custom format'] } },
       expect.any(AbortSignal)
     )
   })
@@ -57,9 +66,9 @@ describe('native clarification reply bridge', () => {
     await f.run()
     expect(f.controller.signal.aborted).toBe(false)
     expect(f.request).toHaveBeenCalledWith(
-      '/question/question-one/reply',
+      '/api/session/child/form/question-one/reply',
       'POST',
-      { answers: [[]] },
+      { answer: {} },
       expect.any(AbortSignal)
     )
   })
@@ -67,14 +76,14 @@ describe('native clarification reply bridge', () => {
     'rejects missing or malformed single-choice answers: %j',
     async (input) => {
       const f = fixture(input)
-      await f.run({ ...question, questions: [{ ...question.questions[0], multiple: false }] })
-      expect(f.request.mock.calls[0][0]).toBe('/question/question-one/reject')
+      await f.run({ ...question, fields: [{ ...question.fields[0], type: 'string' }] })
+      expect(f.request.mock.calls[0][0]).toBe('/api/session/child/form/question-one')
     }
   )
   it('enforces a question that disables custom answers', async () => {
     const f = fixture({ nativeAnswers: [['Unlisted answer']] })
-    await f.run({ ...question, questions: [{ ...question.questions[0], custom: false }] })
-    expect(f.request.mock.calls[0][0]).toBe('/question/question-one/reject')
+    await f.run({ ...question, fields: [{ ...question.fields[0], custom: false }] })
+    expect(f.request.mock.calls[0][0]).toBe('/api/session/child/form/question-one')
   })
   it('does not submit a stale answer after task cancellation', async () => {
     const f = fixture({ nativeAnswers: [['PPT']] })

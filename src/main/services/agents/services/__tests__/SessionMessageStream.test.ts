@@ -370,23 +370,14 @@ describe('SessionMessageService runtime stream lifecycle', () => {
     )
     const chunks = collect(result.stream)
     const native = new OpenCodeStreamState('native', 'zen', new Set())
-    native.consume({
-      type: 'message.updated',
-      properties: { info: { id: 'summary', role: 'assistant', summary: true } }
-    })
     agentStream.emit('data', { type: 'chunk', chunk: { type: 'start' } })
     for (let step = 1; step <= 4; step++) {
       await vi.advanceTimersByTimeAsync(120_000)
       for (const chunk of native.consume({
-        type: 'message.part.updated',
-        properties: {
-          part: {
-            id: 'summary-part',
-            messageID: 'summary',
-            type: 'text',
-            text: 'PRIVATE_SUMMARY'.repeat(step)
-          }
-        }
+        id: 'compaction-delta-' + step,
+        type: 'session.compaction.delta',
+        created: Date.now(),
+        data: { sessionID: 'native', text: 'PRIVATE_SUMMARY' }
       }))
         agentStream.emit('data', { type: 'chunk', chunk })
       expect(invokeMock.mock.calls[0][2].signal.aborted).toBe(false)

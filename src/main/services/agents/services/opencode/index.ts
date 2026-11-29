@@ -18,18 +18,18 @@ import type { AgentServiceInterface, AgentStream, AgentThinkingOptions } from '.
 import { automationInstructions, getAutomationProfile } from '../automation/profile'
 import { failAgentStreamBeforeStart } from '../claudecode/preflight'
 import { promptForToolApproval } from '../claudecode/tool-permissions'
-import type { OpenCodeEvent } from './client'
-import { type CompactionEntry, discardEmptyNativeCompaction } from './compactionGuard'
-import { OPENCODE_PROVIDER_ID, OPENCODE_VERSION } from './config'
+import { openCodeCompactionFailure } from './compactionGuard'
+import { OPENCODE_VERSION } from './config'
 import { resolveOpenCodeContext } from './context'
 import { prepareOpenCodeInput } from './inputMaterial'
 import { getOpenCodeSharedInstructions } from './instructions'
-import { isInvalidReadToolLoop, isNativePermissionRejection, OpenCodeLoopRecovery } from './loopRecovery'
+import { isNativePermissionRejection, OpenCodeLoopRecovery } from './loopRecovery'
 import { OpenCodePerformance } from './performance'
-import { watchOpenCodePermissions } from './permissions'
+import { permissionTool, watchOpenCodePermissions } from './permissions'
 import { prepareOpenCodeRuntime } from './prepare'
 import { type OpenCodeProcess } from './process'
-import { answerOpenCodeQuestion, type OpenCodeQuestion } from './questions'
+import { nativeError, type NativeForm, type NativePermission, type OpenCodeEvent, subagentJob } from './protocol'
+import { answerOpenCodeQuestion, questionCall } from './questions'
 import { OpenCodeSubagents } from './subagents'
 import { createTaskDeadline } from './taskDeadline'
 import { type NativeMessage, OpenCodeStreamState } from './transform'
@@ -103,12 +103,10 @@ export default class OpenCodeService implements AgentServiceInterface {
     const unfinishedTools = new Set<string>()
     let currentStatus: string | undefined
     let compacting = false
-    let pendingOverflow: NativeMessage['error']
-    let overflowMessages = new Set<string>()
-    let consecutiveOverflows = 0
+    let compactionFailure: NativeMessage['error']
+    let steps = 0
     let lastContextProgressLog: number | undefined
     let contextProgressCharacters = 0
-    const completedCompactions = new Set<string>()
     const pendingPermissions = new Set<string>()
     const pendingQuestions = new Set<string>()
     const approvalControllers = new Map<string, AbortController>()
@@ -134,11 +132,23 @@ export default class OpenCodeService implements AgentServiceInterface {
     )
     const browserWaits = new Set<string>()
     const emit = (chunk: Chunk) => {
-      if (chunk.type === 'tool-call') runtime?.observeToolArguments?.(chunk.toolCallId, chunk.toolName, chunk.input)
       if (chunk.type === 'tool-call' || chunk.type === 'tool-result' || chunk.type === 'tool-error') {
         const metadata = chunk.providerMetadata?.opencode as
-          | { toolStartedAt?: number; toolFinishedAt?: number; toolExitCode?: number | null }
+          | {
+              toolStartedAt?: number
+              toolFinishedAt?: number
+              toolExitCode?: number | null
+              nativeToolName?: string
+              nativeToolCallId?: string
+            }
           | undefined
+        if (chunk.type === 'tool-call')
+          runtime?.observeToolArguments?.(
+            chunk.toolCallId,
+            metadata?.nativeToolName ?? chunk.toolName,
+            chunk.input,
+            metadata?.nativeToolCallId
+          )
         if (metadata?.toolStartedAt !== undefined)
           recordMainDiagnostic(options?.diagnosticId, 'runtime', 'native-tool-timing', {
             runtime: 'opencode',
@@ -287,37 +297,32 @@ export default class OpenCodeService implements AgentServiceInterface {
       })
       status('restoring')
       nativeId = await runtime.session(signal)
-      subagents = new OpenCodeSubagents(runtime.client, nativeId, session.id, signal, (tasks) =>
-        emit({ type: 'raw', rawValue: { type: 'opencode_subagents', tasks } })
+      const observeNested = (id: string, index: number, tool: string, input: unknown) =>
+        runtime?.observeNestedToolArguments?.(id, index, tool, input)
+      subagents = new OpenCodeSubagents(
+        runtime.client,
+        nativeId,
+        session.id,
+        signal,
+        (tasks) => emit({ type: 'raw', rawValue: { type: 'opencode_subagents', tasks } }),
+        observeNested
       )
       deadline.progress()
       stream.sdkSessionId = nativeId
       emit({ type: 'start' })
       emit({ type: 'raw', rawValue: { type: 'init', session_id: nativeId, runtime_id: 'opencode' } })
-      const verifyCompaction = async (history: CompactionEntry[], phase: string, running = false) => {
-        if (!(await discardEmptyNativeCompaction(runtime!.client, nativeId!, history, signal, running))) return
-        recordMainDiagnostic(options?.diagnosticId, 'runtime', 'empty-native-summary-discarded', {
-          runtime: 'opencode',
-          phase
-        })
-        if (running)
-          throw Object.assign(
-            new Error('OpenCode returned an empty context summary. Original conversation was preserved; please retry.'),
-            {
-              name: 'OpenCodeEmptyCompactionError',
-              zenFailureStage: 'agent-runtime',
-              zenRuntimeId: 'opencode'
-            }
-          )
-      }
-      const existing = await runtime.client.request<Array<CompactionEntry & { info: NativeMessage }>>(
-        `/session/${nativeId}/message`,
-        'GET',
-        undefined,
-        signal
+      const [existing, nativeSession] = await Promise.all([
+        runtime.client.messages(nativeId, signal),
+        runtime.client.getSession(nativeId, signal)
+      ])
+      const state = new OpenCodeStreamState(
+        nativeId,
+        session.id,
+        new Set(existing.map((item) => item.info.id)),
+        observeNested,
+        nativeSession.tokens
       )
-      await verifyCompaction(existing, 'before-submission')
-      const state = new OpenCodeStreamState(nativeId, session.id, new Set(existing.map((item) => item.info.id)))
+
       let iterator = runtime.client.events(AbortSignal.any([signal, eventController.signal]))
       // Do not submit a task until the event channel is ready.
       const first = await iterator.next()
@@ -348,27 +353,22 @@ export default class OpenCodeService implements AgentServiceInterface {
           })
         return prepared.text
       }
-      status('submitting')
-      const body = {
-        messageID: messageId,
-        agent: getOpenCodeAgentMode(session.configuration?.permission_mode),
-        model: { providerID: OPENCODE_PROVIDER_ID, modelID: modelId },
-        system,
-        parts: [
-          { type: 'text', text: await prepareText(prompt) },
-          ...(images || []).map((img) => ({
-            type: 'file',
-            mime: img.media_type,
-            url: `data:${img.media_type};base64,${img.data}`
-          }))
-        ]
-      }
-      // Submit the original task exactly once. A user-directed continuation
-      // after a rejected loop gets a separate synthetic message in this history.
-      // Ambiguous transport errors never replay either submission.
+      const agent = getAutomationProfile(session)
+        ? 'zen-lightweight'
+        : getOpenCodeAgentMode(session.configuration?.permission_mode)
+      await runtime.configureTurn(nativeId, agent, signal)
+      await runtime.client.setInstructions(nativeId, 'zen-session', system, signal)
       status('submitting')
       const submission = runtime.client
-        .request(`/session/${nativeId}/prompt_async`, 'POST', body, signal)
+        .prompt(
+          nativeId,
+          {
+            id: messageId,
+            text: await prepareText(prompt),
+            files: (images ?? []).map((image) => ({ uri: 'data:' + image.media_type + ';base64,' + image.data }))
+          },
+          signal
+        )
         .catch((error) => {
           admissionError = error
           eventController.abort('submission status uncertain')
@@ -378,7 +378,6 @@ export default class OpenCodeService implements AgentServiceInterface {
         messageId,
         runtime.client,
         nativeId,
-        body,
         signal,
         (receipt) => {
           recordMainDiagnostic(options?.diagnosticId, 'runtime', 'user-input-received', {
@@ -403,157 +402,79 @@ export default class OpenCodeService implements AgentServiceInterface {
       const reconcile = async (atIdle = false) => {
         awaitingNativeRun = false
         await turnInput?.settle()
-        let messages = await runtime!.client.request<Array<CompactionEntry & { info: NativeMessage }>>(
-          `/session/${nativeId}/message`,
-          'GET',
-          undefined,
-          signal
-        )
+        const messages = await runtime!.client.messages(nativeId!, signal)
         if (atIdle && loopRecovery.waiting) {
-          turnInput?.ready(false)
           if (permissionError) throw permissionError
           const recovery = await loopRecovery.resume({
             client: runtime!.client,
             sessionId: nativeId!,
+            history: messages,
             previousMessages: state.previousMessages,
-            body,
             signal,
             onSubmitted: (id) => turnInput?.continued(id)
           })
           if (recovery) {
-            messages = recovery.history as typeof messages
+            awaitingNativeRun = true
             transportFailure = undefined
             status('busy')
             recordMainDiagnostic(options?.diagnosticId, 'runtime', 'doom-loop-continued', {
               runtime: 'opencode',
-              requestId: recovery.requestId,
-              nativeMessageId: recovery.messageId,
-              attempt: recovery.attempt,
-              reason: recovery.reason,
-              finalizing: recovery.finalizing,
-              evidenceCharacters: recovery.evidenceCharacters
+              ...recovery
             })
-          }
-        }
-        await verifyCompaction(messages, 'reconciliation', true)
-        turnInput?.reconcile(messages)
-        if (messages.some((item) => item.info.id === messageId)) admitted = true
-        for (const message of messages) {
-          for (const chunk of state.consume({ type: 'message.updated', properties: { info: message.info } }))
-            emit(chunk)
-          for (const part of message.parts) {
-            if (!state.previousMessages.has(message.info.id)) await subagents?.observeParent(part)
-            const chunks = state.consume({ type: 'message.part.updated', properties: { part } })
-            timing.chunks(chunks)
-            for (const chunk of chunks) emit(chunk)
-          }
-        }
-        const failure = [...state.messages.values()].find(
-          (info) => info.error && !loopRecovery.recoveredMessage(info.id) && !loopRecovery.expects(info.error)
-        )
-        if (failure) throw this.nativeError(failure.error)
-        // Durable history is ordered. Reconnection can insert an older summary
-        // into the stream-state map after a newer answer was already observed.
-        const latest = messages.findLast(
-          (entry) => entry.info.role === 'assistant' && !state.previousMessages.has(entry.info.id)
-        )?.info
-        if (atIdle && pendingOverflow) {
-          const answer = messages.find((entry) => entry.info.id === latest?.id)
-          if (
-            !latest?.time?.completed ||
-            latest.summary ||
-            overflowMessages.has(latest.id) ||
-            !answer?.parts.some((part) => part.type === 'text' && part.text?.trim())
-          )
-            throw this.nativeError(pendingOverflow)
-          pendingOverflow = undefined
-        }
-        if (loopRecovery.waiting) {
-          awaitingNativeRun = true
-          return false
-        }
-        const backgroundResult = subagents?.latestBackgroundResult
-        if (subagents?.unfinished || (backgroundResult && (!latest?.parentID || latest.parentID < backgroundResult))) {
-          awaitingNativeRun = true
-          return false
-        }
-        if (loopRecovery.latestMessageId && (!latest?.parentID || latest.parentID < loopRecovery.latestMessageId)) {
-          // The old processor and abort barrier both emit idle. Neither is the
-          // completion of the newly admitted continuation; wait for its output.
-          awaitingNativeRun = true
-          return false
-        }
-        if (atIdle && (loopRecovery.latestMessageId || backgroundResult)) {
-          const answer = messages.find((entry) => entry.info.id === latest?.id)
-          if (
-            !latest?.time?.completed ||
-            latest.summary ||
-            !answer?.parts.some((part) => part.type === 'text' && part.text?.trim())
-          ) {
-            const nativeStatus = await runtime!.client.request<Record<string, { type: string }>>(
-              '/session/status',
-              'GET',
-              undefined,
-              signal
-            )
-            if (['busy', 'retry'].includes(nativeStatus[nativeId!]?.type)) {
-              // A continuation can persist its empty assistant placeholder
-              // before an old cleanup idle is consumed. It is still running,
-              // not an empty terminal answer; keep observing the same task.
-              awaitingNativeRun = true
-              return false
-            }
-            // A tool result or preliminary response may already be visible.
-            // Completion still needs an answer from this continuation.
-            throw Object.assign(
-              new Error(
-                backgroundResult
-                  ? 'The assistant did not provide a final answer after receiving the background results; existing results were preserved'
-                  : 'The assistant did not provide a final answer after skipping the repeated operation; existing results were preserved'
-              ),
-              {
-                code: 'agent_missing_final_answer',
-                zenFailureStage: 'agent-runtime'
-              }
-            )
-          }
-        }
-        const followedByBackgroundResult = Boolean(
-          backgroundResult &&
-            latest?.parentID &&
-            latest.parentID >= backgroundResult &&
-            turnInput?.latestMessageId &&
-            backgroundResult > turnInput.latestMessageId
-        )
-        if (
-          atIdle &&
-          turnInput?.hasAdditions &&
-          latest?.parentID !== turnInput.latestMessageId &&
-          !followedByBackgroundResult
-        ) {
-          const nativeStatus = await runtime!.client.request<Record<string, { type: string }>>(
-            '/session/status',
-            'GET',
-            undefined,
-            signal
-          )
-          if (nativeStatus[nativeId!]?.type === 'busy' || nativeStatus[nativeId!]?.type === 'retry') {
-            awaitingNativeRun = true
-            turnInput.ready(admitted)
             return false
           }
-          // Native 1.x has a narrow final-read/idle race. Keep the addition in
-          // history and surface it as awaiting continuation, never pretend it
-          // was processed or replay it automatically.
-          turnInput.reconcile(messages, true)
-          return admitted && Boolean(latest?.time?.completed) && state.hasVisibleOutput
         }
-        return (
-          admitted &&
-          Boolean(latest?.time?.completed) &&
-          state.hasVisibleOutput &&
-          (!turnInput?.hasAdditions || latest?.parentID === turnInput.latestMessageId || followedByBackgroundResult)
-        )
+        turnInput?.reconcile(messages)
+        const turnStart = messages.findIndex((item) => item.info.id === messageId)
+        if (turnStart >= 0) admitted = true
+        for (const entry of messages) {
+          const chunks = state.restore(entry)
+          timing.chunks(chunks)
+          for (const chunk of chunks) emit(chunk)
+        }
+        if (!atIdle || !admitted) return false
+        subagents?.reconcileNotifications(messages)
+        if (subagents?.unfinished || subagents?.pendingResult(messages)) {
+          awaitingNativeRun = true
+          return false
+        }
+        const current = messages.slice(Math.max(0, turnStart))
+        const lastIdle = current.findLast(({ row }) => row.type === 'idle')?.row
+        if (lastIdle?.outcome === 'failed') throw this.nativeError(nativeError(lastIdle.error))
+        if (lastIdle?.outcome === 'interrupted' && !loopRecovery.latestMessageId)
+          throw this.nativeError(
+            nativeError(lastIdle.error ?? { type: 'interrupted', message: 'OpenCode execution was interrupted' })
+          )
+        const lastInput = current.findLastIndex(({ row }) => row.type === 'user' || row.type === 'synthetic')
+        const lastAssistant = current.findLastIndex(({ info }) => info.role === 'assistant' && !!info.time?.completed)
+        const latest = current[lastAssistant]
+        const last = current[lastInput]
+        const needsFinalAnswer =
+          last?.row.type === 'synthetic' &&
+          (last.row.metadata?.source === 'subagent' || last.info.id === loopRecovery.latestMessageId)
+        if (
+          lastAssistant < lastInput ||
+          !latest ||
+          (needsFinalAnswer && !latest.parts.some((part) => part.type === 'text' && part.text?.trim()))
+        ) {
+          const running = await runtime!.client.activeSessions(signal)
+          if (running[nativeId!]) {
+            awaitingNativeRun = true
+            turnInput?.ready(true)
+            return false
+          }
+          if (needsFinalAnswer)
+            throw Object.assign(new Error('OpenCode did not provide a final answer after the continuation'), {
+              code: 'agent_missing_final_answer',
+              zenFailureStage: 'agent-runtime'
+            })
+        }
+        if (latest?.info.error && !loopRecovery.recoveredMessage(latest.info.id))
+          throw this.nativeError(latest.info.error)
+        const failedCompaction = openCodeCompactionFailure(current, compactionFailure)
+        if (failedCompaction) throw this.nativeError(failedCompaction)
+        turnInput?.reconcile(messages, true)
+        return Boolean(latest && state.hasVisibleOutput)
       }
       const noteIdle = () => {
         idlePending = true
@@ -569,133 +490,75 @@ export default class OpenCodeService implements AgentServiceInterface {
         if (permissionTasks.size) idlePending = true
         else completed = reconciled
       }
-      const permission = async (props: OpenCodeEvent['properties']) => {
+      const permission = async (props: NativePermission) => {
         if (permissionSignal.aborted || completed || pendingPermissions.has(props.id)) return
         pendingPermissions.add(props.id)
-        if (props.permission === 'task') {
-          const call = props.tool?.callID
-          const key = `${session.id}:${call}`
-          const allowed =
-            typeof call === 'string' &&
-            props.sessionID === nativeId &&
-            (await subagents?.admit(
-              key,
-              String(props.metadata?.description ?? ''),
-              String(props.metadata?.subagent_type ?? '')
-            ))
-          try {
-            await runtime!.client.request(
-              `/permission/${encodeURIComponent(props.id)}/reply`,
-              'POST',
-              {
-                reply: allowed ? 'once' : 'reject',
-                ...(!allowed
-                  ? {
-                      message:
-                        'Child task scope or per-turn admission limit does not permit this delegation. Continue with existing results or perform the remaining work directly.'
-                    }
-                  : {})
-              },
-              permissionSignal
-            )
-          } catch (error) {
-            subagents?.finish(key, 'failed')
-            if (loopRecovery.waiting && typeof error === 'object' && error && 'status' in error && error.status === 404)
-              return
-            throw error
-          }
-          return
-        }
         if (getAutomationProfile(session)) {
-          await runtime!.client.request(
-            `/permission/${encodeURIComponent(props.id)}/reply`,
-            'POST',
-            { reply: 'reject', message: 'Background entry requires desktop authorization' },
+          await runtime!.client.replyPermission(
+            props.sessionID,
+            props.id,
+            'reject',
+            'Background entry requires desktop authorization',
             signal
           )
           throw Object.assign(new Error('Background task requires desktop authorization'), {
             code: 'automation_needs_desktop'
           })
         }
-        if (props.sessionID === nativeId && isInvalidReadToolLoop(props.permission, props.metadata)) {
-          loopRecovery.reject(props.id, props.metadata.tool, props.metadata.input, 'invalid-arguments')
-          await subagents?.cancelBackground()
-          subagents?.cancelCurrent()
-          turnInput?.ready(false)
-          for (const controller of approvalControllers.values())
-            controller.abort('Invalid repeated tool arguments; native generation interrupted')
-          // Reject, never grant: no malformed invocation or side effect is
-          // authorized. Native abort/idle remains the continuation barrier.
-          await runtime!.client.request(
-            `/permission/${encodeURIComponent(props.id)}/reply`,
-            'POST',
-            {
-              reply: 'reject',
-              message: 'Required read-only tool arguments are invalid; correct them before continuing.'
-            },
-            permissionSignal
-          )
-          recordMainDiagnostic(options?.diagnosticId, 'runtime', 'invalid-tool-loop-skipped', {
-            runtime: 'opencode',
-            requestId: props.id,
-            toolName: props.metadata.tool
-          })
-          return
-        }
         permissions++
         const approvalController = new AbortController()
         approvalControllers.set(props.id, approvalController)
         const approvalSignal = AbortSignal.any([permissionSignal, approvalController.signal])
-        deadline.wait(`permission:${props.id}`)
+        deadline.wait('permission:' + props.id)
         clearRetryBudget()
         status('waiting_permission')
-        const permissionToolCallId = `${subagents?.toolCallPrefix(props.sessionID || nativeId!) ?? session.id}:${props.tool?.callID || `permission:${props.id}`}`
+        const name = permissionTool(props.action)
+        const permissionToolCallId =
+          (subagents?.toolCallPrefix(props.sessionID) ?? session.id) +
+          ':' +
+          (props.source?.id ?? 'permission:' + props.id)
         subagents?.waitingFor(props.sessionID, 'waiting_permission')
         recordMainDiagnostic(options?.diagnosticId, 'runtime', 'permission-requested', {
           runtime: 'opencode',
-          permission: props.permission,
+          permission: name,
           requestId: props.id,
           toolCallId: permissionToolCallId,
-          linkedTool: Boolean(props.tool?.callID)
+          linkedTool: Boolean(props.source?.id)
         })
         try {
           const result = await promptForToolApproval(
-            props.permission,
-            { ...props.metadata, patterns: props.patterns },
+            name,
             {
-              signal: approvalSignal,
-              toolCallId: permissionToolCallId
-            }
+              ...props.metadata,
+              patterns: props.resources,
+              ...(name === 'bash' ? { command: props.resources.join('\n') } : {})
+            },
+            { signal: approvalSignal, toolCallId: permissionToolCallId }
           )
           if (approvalSignal.aborted) return
           if (
             props.sessionID === nativeId &&
-            props.permission === 'doom_loop' &&
+            props.action === 'doom_loop' &&
             result.behavior === 'deny' &&
             result.decisionSource === 'response'
           ) {
-            loopRecovery.reject(props.id, props.metadata?.tool, props.metadata?.input)
-            await subagents?.cancelBackground()
-            subagents?.cancelCurrent()
-            turnInput?.ready(false)
-            // Native rejection clears every pending permission in this session.
-            // Remove sibling UI prompts too; never submit their aborted replies.
+            loopRecovery.reject(props.id, String(props.metadata?.tool ?? ''), props.metadata?.input)
             for (const [id, controller] of approvalControllers) {
-              if (id !== props.id) controller.abort('Repeated operation skipped; native generation interrupted')
+              if (id !== props.id) controller.abort('Interrupted repeated-operation approval')
             }
+            await subagents?.cancelBackground()
+            turnInput?.ready(false)
           }
-          await runtime!.client.request(
-            `/permission/${encodeURIComponent(props.id)}/reply`,
-            'POST',
-            {
-              reply: result.behavior === 'allow' ? 'once' : 'reject',
-              ...(result.behavior === 'deny' ? { message: result.message } : {})
-            },
+          await runtime!.client.replyPermission(
+            props.sessionID,
+            props.id,
+            result.behavior === 'allow' ? 'once' : 'reject',
+            result.behavior === 'deny' ? result.message : undefined,
             approvalSignal
           )
           recordMainDiagnostic(options?.diagnosticId, 'runtime', 'permission-resolved', {
             runtime: 'opencode',
-            permission: props.permission,
+            permission: name,
             requestId: props.id,
             toolCallId: permissionToolCallId,
             behavior: result.behavior
@@ -706,11 +569,11 @@ export default class OpenCodeService implements AgentServiceInterface {
           approvalControllers.delete(props.id)
           permissions--
           subagents?.waitingFor(props.sessionID, 'running')
-          deadline.continue(`permission:${props.id}`)
+          deadline.continue('permission:' + props.id)
           if (!permissionSignal.aborted) status(permissions > 0 ? 'waiting_permission' : 'busy')
         }
       }
-      const requestPermission = (props: OpenCodeEvent['properties']) => {
+      const requestPermission = (props: NativePermission) => {
         if (loopRecovery.waiting) return
         const task = permission(props).catch((error) => {
           if (permissionSignal.aborted) return
@@ -719,18 +582,14 @@ export default class OpenCodeService implements AgentServiceInterface {
         })
         trackPermission(task)
       }
-      const requestQuestion = (props: OpenCodeEvent['properties']) => {
+      const requestQuestion = (props: NativeForm) => {
         if (completed || permissionSignal.aborted || pendingQuestions.has(props.id)) return
         pendingQuestions.add(props.id)
         const key = `question:${props.id}`
         const task = (async () => {
-          if (getAutomationProfile(session) || typeof props.tool?.callID !== 'string') {
-            await runtime!.client.request(
-              `/question/${encodeURIComponent(props.id)}/reject`,
-              'POST',
-              {},
-              permissionSignal
-            )
+          const callID = questionCall(props)
+          if (getAutomationProfile(session) || !callID) {
+            await runtime!.client.cancelForm(props.sessionID, props.id, permissionSignal)
             return
           }
           permissions++
@@ -744,10 +603,10 @@ export default class OpenCodeService implements AgentServiceInterface {
           subagents?.waitingFor(props.sessionID, 'waiting_answer')
           try {
             await answerOpenCodeQuestion({
-              question: props as OpenCodeQuestion,
+              question: props,
               client: runtime!.client,
               signal: questionSignal,
-              toolCallId: `${subagents?.toolCallPrefix(props.sessionID) ?? session.id}:${props.tool.callID}`,
+              toolCallId: `${subagents?.toolCallPrefix(props.sessionID) ?? session.id}:${callID}`,
               ask: promptForToolApproval
             })
           } catch (error) {
@@ -768,101 +627,84 @@ export default class OpenCodeService implements AgentServiceInterface {
         })
         trackPermission(task)
       }
+      const seenEvents = new Set<string>()
       const handle = async (event: OpenCodeEvent) => {
-        const props = event.properties
-        const eventSession = props.sessionID || props.info?.sessionID || props.part?.sessionID
-        if (eventSession && eventSession !== nativeId) {
-          if (!(await subagents?.owns(eventSession))) return
-          if (event.type === 'permission.asked') requestPermission(props)
-          if (event.type === 'question.asked') requestQuestion(props)
-          const childChunks = subagents!.child(event, eventSession)
-          timing.chunks(childChunks)
-          if (
-            childChunks.some(
-              (chunk) =>
-                ['tool-call', 'tool-result', 'tool-error'].includes(chunk.type) ||
-                ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.length > 0)
-            )
-          )
-            deadline.progress()
-          for (const chunk of childChunks)
-            if (['tool-call', 'tool-result', 'tool-error'].includes(chunk.type)) emit(chunk)
+        const props = event.data
+        const job = subagentJob(event)
+        if (job) {
+          await subagents?.observe(job)
           return
         }
-        if (event.type === 'message.part.updated' && !state.previousMessages.has(props.part?.messageID))
-          await subagents?.observeParent(props.part)
+        const eventSession = event.type === 'form.created' ? props.form?.sessionID : props.sessionID
+        if (typeof eventSession !== 'string' || !subagents?.owns(eventSession)) return
+        if (seenEvents.has(event.id)) return
+        seenEvents.add(event.id)
+        if (seenEvents.size > 8192) seenEvents.delete(seenEvents.values().next().value!)
+        if (event.type === 'permission.asked') requestPermission(props as NativePermission)
+        if (event.type === 'form.created') requestQuestion(props.form)
+        if (event.type === 'permission.replied')
+          approvalControllers.get(props.requestID)?.abort('Native permission settled')
+        if (event.type === 'form.replied' || event.type === 'form.cancelled')
+          approvalControllers.get('question:' + props.id)?.abort('Native form settled')
+        if (event.type === 'session.step.started' && ++steps > 100)
+          throw new Error('OpenCode step limit exceeded; saved task state was preserved')
+        if (event.type === 'session.tool.input.delta' && typeof props.delta === 'string' && props.delta.length)
+          deadline.progress()
+        if (eventSession !== nativeId) {
+          const childChunks = subagents.child(event, eventSession)
+          timing.chunks(childChunks)
+          for (const chunk of childChunks) {
+            if (['tool-call', 'tool-result', 'tool-error'].includes(chunk.type)) emit(chunk)
+            else if ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.trim())
+              deadline.progress()
+          }
+          return
+        }
         timing.nativeEvent()
-        if (event.type === 'message.updated' && props.info?.id === messageId) {
-          admitted = true
-          turnInput?.ready(true)
-        }
-        if (event.type === 'message.updated' && props.info?.summary && !state.previousMessages.has(props.info.id)) {
-          compacting = true
-          clearRetryBudget()
-          status('compacting')
-        }
-        if (event.type === 'session.error') {
-          if (props.error?.name === 'ContextOverflowError' && typeof props.error.data?.message === 'string') {
-            // Native 1.19.5 publishes this BEFORE starting its own compaction.
-            // Observe that same run; do not abort it or submit the task again.
-            pendingOverflow = props.error
-            overflowMessages = new Set(state.messages.keys())
-            if (++consecutiveOverflows > 3) throw this.nativeError(pendingOverflow)
+        switch (event.type) {
+          case 'session.inbox.delivered':
+            if (props.inboxID === messageId) admitted = true
+            turnInput?.ready(admitted)
+            break
+          case 'session.execution.started':
+            observedBusy = true
+            idlePending = false
+            status('busy')
+            break
+          case 'session.execution.succeeded':
+            if (observedBusy && admitted) noteIdle()
+            break
+          case 'session.execution.failed':
+            throw this.nativeError(nativeError(props.error))
+          case 'session.execution.interrupted':
+            if (loopRecovery.waiting) noteIdle()
+            else
+              throw this.nativeError({
+                name: 'OpenCodeInterrupted',
+                data: { message: 'OpenCode execution interrupted (' + props.reason + ')' }
+              })
+            break
+          case 'session.compaction.started':
             compacting = true
+            compactionFailure = undefined
             clearRetryBudget()
             status('compacting')
-            recordMainDiagnostic(options?.diagnosticId, 'runtime', 'native-context-recovery', {
-              runtime: 'opencode',
-              attempt: consecutiveOverflows
-            })
-          } else if (!loopRecovery.expects(props.error)) throw this.nativeError(props.error)
-          // Wait for native idle/cleanup before continuing, not a generic retry.
-          transportFailure = undefined
-        }
-        if (event.type === 'server.instance.disposed')
-          throw new Error('OpenCode local instance was disposed during the task')
-        if (event.type === 'permission.asked') requestPermission(props)
-        if (event.type === 'question.asked') requestQuestion(props)
-        if (event.type === 'session.compacted') {
-          const history = await runtime!.client.request<CompactionEntry[]>(
-            `/session/${nativeId}/message`,
-            'GET',
-            undefined,
-            signal
-          )
-          await verifyCompaction(history, 'during-task', true)
-          compacting = false
-          const checkpoint = history.findLast(
-            (entry) =>
-              entry.info.role === 'assistant' &&
-              entry.info.summary &&
-              entry.info.finish &&
-              !entry.info.error &&
-              !state.previousMessages.has(entry.info.id) &&
-              entry.parts.some((part) => part.type === 'text' && part.text?.trim())
-          )
-          if (checkpoint && !completedCompactions.has(checkpoint.info.id)) {
-            completedCompactions.add(checkpoint.info.id)
-            const progress: Chunk = {
+            break
+          case 'session.compaction.failed':
+            compacting = false
+            compactionFailure = nativeError(props.error)
+            status('busy')
+            break
+          case 'session.compaction.ended':
+            compacting = false
+            emit({
               type: 'raw',
               rawValue: { type: 'opencode_internal_progress', stage: 'compacting', kind: 'completed', characters: 0 }
-            }
-            timing.chunks([progress])
-            emit(progress)
-          }
-          status('busy')
-          recordMainDiagnostic(options?.diagnosticId, 'runtime', 'native-compacted', { runtime: 'opencode' })
-        }
-        if (event.type === 'session.status') {
-          const next = props.status
-          if (next?.type === 'busy') {
-            clearRetryBudget()
-            idlePending = false
-            turnInput?.ready(admitted)
-            observedBusy = true
-            status(permissions > 0 ? 'waiting_permission' : 'busy')
-          }
-          if (next?.type === 'retry' && !compacting && permissions === 0) {
+            })
+            status('busy')
+            break
+          case 'session.retry.scheduled':
+            if (compacting || permissions > 0) break
             idlePending = false
             timing.retry()
             if (!retryTimeout)
@@ -872,17 +714,25 @@ export default class OpenCodeService implements AgentServiceInterface {
                 120_000
               )
             retryStarted.at ||= Date.now()
-            if (next.attempt > 3 || Date.now() - retryStarted.at > 120_000)
+            if (props.attempt > 3 || Date.now() - retryStarted.at > 120_000)
               throw new Error('Upstream retry budget exhausted; native task state was preserved')
             status('retrying')
-            recordMainDiagnostic(options?.diagnosticId, 'runtime', 'native-retry', { attempt: next.attempt })
-          }
-          if (next?.type === 'idle' && admitted && observedBusy) {
-            clearRetryBudget()
-            noteIdle()
-          }
+            break
         }
         const chunks = state.consume(event)
+        for (const chunk of chunks) {
+          if (chunk.type === 'tool-result') loopRecovery.observeSuccess(chunk.toolName)
+          if (chunk.type === 'tool-error' && loopRecovery.observeFailure(chunk.toolName, chunk.input)) {
+            turnInput?.ready(false)
+            await subagents.cancelBackground()
+            for (const controller of approvalControllers.values()) controller.abort('Interrupted invalid tool loop')
+            await runtime!.client.interrupt(nativeId, signal)
+            recordMainDiagnostic(options?.diagnosticId, 'runtime', 'invalid-tool-loop-skipped', {
+              runtime: 'opencode',
+              toolName: chunk.toolName
+            })
+          }
+        }
         if (compacting && chunks.some((chunk) => ['tool-call', 'text-delta', 'reasoning-delta'].includes(chunk.type))) {
           // A missed compaction-completed event must not leave real answers or
           // tool execution labelled as context preparation after reconnection.
@@ -905,16 +755,6 @@ export default class OpenCodeService implements AgentServiceInterface {
             (chunk) => chunk.type === 'tool-call' || chunk.type === 'text-delta' || chunk.type === 'reasoning-delta'
           )
         ) {
-          if (
-            !pendingOverflow ||
-            chunks.some((chunk) => {
-              if (chunk.type !== 'tool-call' && chunk.type !== 'text-delta' && chunk.type !== 'reasoning-delta')
-                return false
-              const message = (chunk.providerMetadata?.opencode as { message_id?: string } | undefined)?.message_id
-              return Boolean(message && !overflowMessages.has(message))
-            })
-          )
-            consecutiveOverflows = 0
           transportFailure = undefined
           clearRetryBudget()
         }
@@ -931,7 +771,7 @@ export default class OpenCodeService implements AgentServiceInterface {
           if (!pendingPermissions.has(pending.id))
             recordMainDiagnostic(options?.diagnosticId, 'runtime', 'permission-event-recovered', {
               runtime: 'opencode',
-              permission: pending.permission
+              permission: pending.action
             })
           requestPermission(pending)
         },
@@ -988,16 +828,11 @@ export default class OpenCodeService implements AgentServiceInterface {
             throw permissionError || admissionError || error
           }
           // A broken local event connection is not a failed upstream task.
-          // Reattach to that SAME task; never submit prompt_async a second time.
-          const nativeStatus = await runtime.client.request<Record<string, { type: string }>>(
-            '/session/status',
-            'GET',
-            undefined,
-            signal
-          )
-          if (nativeStatus[nativeId]?.type === 'idle' || !nativeStatus[nativeId]) {
+          // Reattach to the same execution without resubmitting its prompt.
+          const nativeStatus = await runtime.client.activeSessions(signal)
+          if (!nativeStatus[nativeId]) {
+            await subagents.refresh()
             noteIdle()
-            // With no unfinished child, pending replies cannot depend on more child events.
             if (!subagents.unfinished) await Promise.all([...permissionTasks])
             await settleIdle()
             if (completed) break
@@ -1014,24 +849,20 @@ export default class OpenCodeService implements AgentServiceInterface {
             // Subscribe BEFORE reading durable state so updates in the recovery
             // window are queued. State translation deduplicates the overlap.
             await reconcile()
-            const waiting = await runtime.client.request<OpenCodeEvent['properties'][]>(
-              '/permission',
-              'GET',
-              undefined,
-              signal
-            )
+            await subagents.refresh()
+            const [waiting, forms, after] = await Promise.all([
+              runtime.client.permissions(signal),
+              runtime.client.forms(signal),
+              runtime.client.activeSessions(signal)
+            ])
             for (const pending of waiting) {
-              if (await subagents.owns(pending.sessionID))
-                await handle({ type: 'permission.asked', properties: pending })
+              if (subagents.owns(pending.sessionID)) requestPermission(pending)
             }
-            const after = await runtime.client.request<Record<string, { type: string }>>(
-              '/session/status',
-              'GET',
-              undefined,
-              signal
-            )
+            for (const form of forms) {
+              if (subagents.owns(form.sessionID)) requestQuestion(form)
+            }
             observedBusy = true
-            if (!after[nativeId] || after[nativeId].type === 'idle') {
+            if (!after[nativeId]) {
               noteIdle()
               await settleIdle()
               if (!completed && !idlePending && !awaitingNativeRun)
@@ -1069,7 +900,7 @@ export default class OpenCodeService implements AgentServiceInterface {
         type: 'finish',
         totalUsage: usageTotals.completeUsage(sumUsage([state.usage(), ...(subagents?.usages() ?? [])])),
         finishReason: 'stop',
-        rawFinishReason: 'opencode.session.idle'
+        rawFinishReason: 'session.execution.succeeded'
       })
       status('idle')
       recordMainDiagnostic(options?.diagnosticId, 'runtime', 'complete', {

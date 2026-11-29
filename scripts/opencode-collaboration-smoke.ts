@@ -28,7 +28,8 @@ import {
 } from '../src/main/services/agents/services/opencode/fileChanges'
 import { getOpenCodeSharedInstructions } from '../src/main/services/agents/services/opencode/instructions'
 import { prepareOpenCodeOfflineConfig } from '../src/main/services/agents/services/opencode/offline'
-import { answerOpenCodeQuestion, type OpenCodeQuestion } from '../src/main/services/agents/services/opencode/questions'
+import { subagentJob } from '../src/main/services/agents/services/opencode/protocol'
+import { answerOpenCodeQuestion, questionCall } from '../src/main/services/agents/services/opencode/questions'
 import { OpenCodeSubagents } from '../src/main/services/agents/services/opencode/subagents'
 
 async function main() {
@@ -284,43 +285,32 @@ async function main() {
       let busy = false
       const handling = (async () => {
         for await (const event of events) {
-          const props = event.properties
-          const id = props.sessionID || props.info?.sessionID || props.part?.sessionID
-          if (id && !(await tree.owns(id))) continue
-          if (event.type === 'message.part.updated' && id === native.id) await tree.observeParent(props.part)
+          const props = event.data
+          const job = subagentJob(event)
+          if (job) await tree.observe(job)
+          const id = props.form?.sessionID ?? props.sessionID
+          if (id && !tree.owns(id)) continue
           if (event.type === 'permission.asked') {
             const task = (async () => {
-              if (props.permission === 'task') {
-                const accepted = await tree.admit(
-                  `synthetic:${props.tool.callID}`,
-                  props.metadata.description,
-                  props.metadata.subagent_type
-                )
-                await client.request(
-                  `/permission/${props.id}/reply`,
-                  'POST',
-                  { reply: accepted ? 'once' : 'reject' },
-                  controller.signal
-                )
-              } else if (props.permission === toolName) {
+              if (props.action === toolName) {
                 assert.equal(id, native.id)
                 assert.equal(externalCalls, 0, 'External tools must wait for approval')
                 approvedExternalCalls++
-                await client.request(`/permission/${props.id}/reply`, 'POST', { reply: 'once' }, controller.signal)
+                await client.replyPermission(id, props.id, 'once', undefined, controller.signal)
               } else {
                 assert.notEqual(id, native.id)
                 approvedChildPermissions++
-                await client.request(`/permission/${props.id}/reply`, 'POST', { reply: 'once' }, controller.signal)
+                await client.replyPermission(id, props.id, 'once', undefined, controller.signal)
               }
             })()
             pending.add(task)
             void task.finally(() => pending.delete(task))
           }
-          if (event.type === 'question.asked') {
+          if (event.type === 'form.created') {
             const task = answerOpenCodeQuestion({
-              question: props as OpenCodeQuestion,
+              question: props.form,
               client,
-              toolCallId: `${tree.toolCallPrefix(id)}:${props.tool.callID}`,
+              toolCallId: `${tree.toolCallPrefix(id)}:${questionCall(props.form)}`,
               signal: controller.signal,
               ask: async (_name, input) => {
                 questionAnswers++
@@ -334,9 +324,9 @@ async function main() {
             void task.finally(() => pending.delete(task))
           }
           if (id && id !== native.id) tree.child(event, id)
-          if (event.type === 'session.status' && id === native.id) {
-            if (props.status.type === 'busy') busy = true
-            if (busy && props.status.type === 'idle') {
+          if (event.type.startsWith('session.execution.') && id === native.id) {
+            if (event.type === 'session.execution.started') busy = true
+            if (busy && event.type === 'session.execution.succeeded') {
               if (text.startsWith('BACKGROUND_PARENT') && tree.unfinished) {
                 parentIdleBeforeChild = true
                 const response = await waitForModelRequest(background.promise)

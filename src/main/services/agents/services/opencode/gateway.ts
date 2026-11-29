@@ -239,8 +239,10 @@ export async function createOpenCodeGateway(baseURL: string, record: TransportEv
     baseURL: `http://127.0.0.1:${port}${target.pathname.replace(/\/$/, '')}`,
     token,
     finishTurn: () => quota?.finish() ?? Promise.resolve(),
-    observeNativeToolArguments: (toolCallId: string, toolName: string, input: unknown) =>
-      audit.native(toolCallId, toolName, input),
+    observeNativeToolArguments: (toolCallId: string, toolName: string, input: unknown, nativeToolCallId?: string) =>
+      audit.native(toolCallId, toolName, input, nativeToolCallId),
+    observeNestedToolArguments: (parentToolCallId: string, index: number, toolName: string, input: unknown) =>
+      audit.nativeNested(parentToolCallId, index, toolName, input),
     observeExecutionArguments: (toolName: string, input: unknown, requestId: string) =>
       audit.execution(toolName, input, requestId),
     setOperation: (value: string | undefined) => {

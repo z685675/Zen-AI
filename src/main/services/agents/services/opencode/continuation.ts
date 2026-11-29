@@ -1,11 +1,11 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import type { AgentPersistedMessage, GetAgentSessionResponse } from '@types'
 
-import { OPENCODE_PROVIDER_ID } from './config'
 import { prepareOpenCodeRuntime } from './prepare'
+import { newOpenCodeMessageId } from './turnInput'
 
 export const continuationError = (code: string) => Object.assign(new Error(code), { code })
 export const continuationRevision = (source: unknown, rows: Array<{ content: string }>) => {
@@ -190,33 +190,25 @@ export async function copyContinuationAttachments(
   return [...new Set(warnings)]
 }
 
-/** noReply stores a synthetic background turn and must not invoke the model. */
+/** Queue imported context without starting a model execution. */
 export async function seedContinuationMemory(session: GetAgentSessionResponse, text: string, signal: AbortSignal) {
   const runtime = await prepareOpenCodeRuntime(session, signal)
   try {
     const id = await runtime.session(signal)
-    const messageID = `msg_${(BigInt(Date.now()) * 4096n).toString(16).padStart(12, '0')}${randomBytes(7).toString('hex')}`
-    await runtime.client.request(
-      `/session/${id}/message`,
-      'POST',
+    const messageID = newOpenCodeMessageId()
+    await runtime.client.synthetic(
+      id,
       {
-        messageID,
-        noReply: true,
-        agent: 'build',
-        model: { providerID: OPENCODE_PROVIDER_ID, modelID: session.model.slice(session.model.indexOf(':') + 1) },
-        parts: [{ type: 'text', text, synthetic: true }]
+        id: messageID,
+        text,
+        resume: false,
+        delivery: 'steer',
+        description: 'Zen legacy conversation context'
       },
       signal
     )
-    const saved = await runtime.client.request<
-      Array<{ info: { id: string }; parts: Array<{ type: string; text?: string }> }>
-    >(`/session/${id}/message`, 'GET', undefined, signal)
-    if (
-      !saved.some(
-        (entry) => entry.info.id === messageID && entry.parts.some((part) => part.type === 'text' && part.text === text)
-      )
-    )
-      throw continuationError('continuation_memory_failed')
+    const saved = await runtime.client.inbox(id, signal)
+    if (!saved.some((entry) => entry.id === messageID)) throw continuationError('continuation_memory_failed')
     return id
   } finally {
     runtime.release()

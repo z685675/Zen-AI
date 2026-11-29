@@ -124,11 +124,24 @@ export class ToolArgumentAuditScope {
     }
   }
 
-  native(toolCallId: string, toolName: string, input: unknown) {
+  native(toolCallId: string, toolName: string, input: unknown, nativeToolCallId?: string) {
     this.emit({
       phase: 'native-decoded',
       toolCallId: label(toolCallId),
-      nativeToolCallId: label(toolCallId.slice(toolCallId.indexOf(':') + 1)),
+      nativeToolCallId: label(nativeToolCallId ?? toolCallId.slice(toolCallId.indexOf(':') + 1)),
+      toolName: label(toolName),
+      ...this.describe(input)
+    })
+  }
+
+  nativeNested(parentToolCallId: string, index: number, name: string, input: unknown) {
+    const separator = name.indexOf('.')
+    if (separator < 0 || !name.startsWith('mcp__')) return
+    const toolName = name.slice(0, separator) + '_' + name.slice(separator + 1)
+    this.emit({
+      phase: 'native-nested',
+      parentToolCallId: label(parentToolCallId),
+      nestedIndex: index,
       toolName: label(toolName),
       ...this.describe(input)
     })

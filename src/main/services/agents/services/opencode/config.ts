@@ -244,20 +244,24 @@ export function buildOpenCodeConfig(input: {
     permissions,
     agents: {
       build: {
-        system,
+        system: "You are Zen AI's assistant.",
         permissions: [
           rule('subagent', 'deny'),
           ...(build ? [rule('subagent', 'ask', 'general'), rule('subagent', 'allow', 'explore')] : [])
         ]
       },
-      plan: { system },
+      plan: { system: "You are Zen AI's assistant." },
       title: { disabled: true },
       explore: {
         system: `${system}\n\nInspect authorized sources and report findings. Use only glob, grep and read.`,
         permissions: [denyAll, ...readTools.map((tool) => rule(tool, 'allow')), ...protectedReads]
       },
       general: { system, permissions: [rule('subagent', 'deny')] },
-      'zen-lightweight': { system, mode: 'primary', permissions: [rule('execute', 'deny')] },
+      'zen-lightweight': {
+        system: "You are Zen AI's assistant.",
+        mode: 'primary',
+        permissions: [rule('execute', 'deny')]
+      },
       'zen-loop-summary': {
         description: 'Finish an interrupted task from existing evidence',
         hidden: true,
@@ -354,7 +358,6 @@ export function buildOpenCodeEnvironment(
     OPENCODE_DISABLE_LSP_DOWNLOAD: 'true',
     OPENCODE_DISABLE_EMBEDDED_WEB_UI: 'true',
     OPENCODE_EXPERIMENTAL: 'false',
-    OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS: 'false',
     OPENCODE_ENABLE_QUESTION_TOOL: 'true',
     npm_config_offline: 'true',
     npm_config_audit: 'false',

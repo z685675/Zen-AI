@@ -1,34 +1,33 @@
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { afterEach, expect, it, vi } from 'vitest'
 
-import { describe, expect, it } from 'vitest'
+import { OpenCodeClient } from '../../src/main/services/agents/services/opencode/client'
 
-const file = pathToFileURL(path.resolve('resources/opencode-runtime/completion-guard.mjs')).href
+afterEach(() => vi.unstubAllGlobals())
 
-describe('legacy system prompt bridge until session instruction migration', () => {
-  it('restores the system prompt only for the corresponding conversation and synthetic result', async () => {
-    const { default: completionGuard } = await import(/* @vite-ignore */ file)
-    const hooks = await completionGuard()
-    const hook = hooks['chat.message']
-    await hook({ sessionID: 'parent' }, { message: { system: 'Zen rules' }, parts: [] })
-    const parts = [
-      {
-        type: 'text',
-        synthetic: true,
-        text: '<task id="ses_child" state="completed"><summary>Background task completed:'
-      }
-    ]
-    const owned: { system?: string } = {}
-    const other: { system?: string } = {}
-    await hook({ sessionID: 'parent' }, { message: owned, parts })
-    await hook({ sessionID: 'other' }, { message: other, parts })
-    expect(owned.system).toBe('Zen rules')
-    expect(other.system).toBeUndefined()
-  })
+it('sets durable instructions only on the targeted session and entry', async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', fetch)
+  const client = new OpenCodeClient('http://127.0.0.1:7', 'fixture', 'workspace')
+  await client.setInstructions('ses_parent', 'zen-session', 'Private parent instructions')
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    'http://127.0.0.1:7/api/experimental/session/ses_parent/instructions/entries/zen-session',
+    expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ value: 'Private parent instructions' })
+    })
+  )
+})
 
-  it('leaves native compaction and continuation in control', async () => {
-    const { default: completionGuard } = await import(/* @vite-ignore */ file)
-    const hooks = await completionGuard()
-    expect(hooks).not.toHaveProperty('experimental.compaction.autocontinue')
-  })
+it('does not resend session instructions during a native synthetic continuation', async () => {
+  const fetch = vi.fn(async () => Response.json({ data: { id: 'msg_resume' } }))
+  vi.stubGlobal('fetch', fetch)
+  const client = new OpenCodeClient('http://127.0.0.1:7', 'fixture', 'workspace')
+  await client.synthetic('ses_parent', { id: 'msg_resume', text: 'Resume from existing context' })
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    'http://127.0.0.1:7/api/session/ses_parent/synthetic',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ id: 'msg_resume', text: 'Resume from existing context' })
+    })
+  )
 })

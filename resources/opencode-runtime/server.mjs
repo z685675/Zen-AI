@@ -5,6 +5,8 @@ import { Plugin } from '@opencode/plugin'
 const fileTools = new Set(['edit', 'write', 'patch'])
 const exploreTools = new Set(['glob', 'grep', 'read'])
 const webGuidance = 'Use mcp__assistant__read_webpage for webpage text or mcp__assistant__read_paper for a PDF. Do not retry native webfetch.'
+// The native shell hook supplies parsed command resources, preserving executable casing.
+const deleteCommand = /(?:^|[;&|()])\s*(?:(?:cmd(?:\.exe)?\s+\/[ck]|(?:powershell|pwsh)(?:\.exe)?\s+-(?:command|c))\s+)?["']?(?:(?:[^"'\s]*[\\/])|(?:[^"']*[\\/](?=[a-z.-]+(?:\.exe)?["'])))?(?:rm|rmdir|del|erase|rd|remove-item|ri)(?:\.exe)?(?=$|[\s"';&|()])/i
 const maxWebBytes = 16 * 1024
 
 function fileTargets(tool, input, directory) {
@@ -76,9 +78,9 @@ export default Plugin.define({
     // Keep pending admissions reserved if the event feed closes unexpectedly.
     void followJobs().catch(() => undefined)
 
-    await ctx.session.hook('prompt', async ({ sessionID }) => {
+    await ctx.session.hook('prompt', ({ sessionID, metadata }) => {
       const turn = turns.get(sessionID)
-      if (turn) turn.count = 0
+      if (turn && metadata?.zenSteered !== true) turn.count = 0
     })
 
     await ctx.session.hook('context', (event) => {
@@ -90,6 +92,10 @@ export default Plugin.define({
     await ctx.permission.hook('evaluate', (event) => {
       if (event.action === 'shell' && event.resources.some((value) => /^opencode api\b/i.test(value))) {
         event.effect = 'deny'
+      }
+      if (event.action === 'shell' && event.effect === 'allow' && event.resources.some((value) => deleteCommand.test(value))) {
+        event.effect = 'ask'
+        event.message = 'File deletion requires confirmation.'
       }
       if (event.action === 'webfetch') {
         event.effect = 'deny'

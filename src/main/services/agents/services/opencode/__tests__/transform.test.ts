@@ -1,16 +1,41 @@
 import { createAssistantToolFailure, readAssistantToolFailure } from '@shared/agents/toolFailure'
 import { describe, expect, it } from 'vitest'
 
+import { projectHistory } from '../protocol'
 import { OpenCodeStreamState } from '../transform'
 
-const message = (info: Record<string, unknown>) => ({
-  type: 'message.updated',
-  properties: { info: { id: 'reply', role: 'assistant', ...info } }
+const event = (type: string, data: Record<string, unknown>, created = 1) => ({
+  id: 'evt-fixture',
+  type,
+  created,
+  data: { sessionID: 'native', ...data }
 })
-const part = (value: Record<string, unknown>) => ({
-  type: 'message.part.updated',
-  properties: { part: { id: 'part', messageID: 'reply', ...value } }
-})
+const message = (info: Record<string, unknown>) => event('session.step.ended', { assistantMessageID: 'reply', ...info })
+
+function pushPart(state: OpenCodeStreamState, value: Record<string, any>) {
+  const message = { assistantMessageID: value.messageID ?? 'reply' }
+  if (value.type === 'tool') {
+    const { callID: id, tool, state: part } = value
+    const data = { ...message, id }
+    return [
+      ...state.consume(event('session.tool.input.started', { ...data, name: tool })),
+      ...state.consume(event('session.tool.called', { ...data, input: part.input }, part.time?.start)),
+      ...state.consume(
+        event(
+          part.status === 'error' ? 'session.tool.failed' : 'session.tool.success',
+          {
+            ...data,
+            metadata: part.metadata,
+            content: [{ type: 'text', text: part.output ?? '' }, ...(part.attachments ?? [])],
+            error: part.error ? { message: part.error } : undefined
+          },
+          part.time?.end
+        )
+      )
+    ]
+  }
+  return state.consume(event('session.text.delta', { ...message, ordinal: 0, delta: value.text }))
+}
 
 describe('OpenCode event translation', () => {
   it.each([1, 127, -1, null])(
@@ -30,16 +55,16 @@ describe('OpenCode event translation', () => {
           time: { start: 100, end: 200 }
         }
       }
-      const chunks = state.consume(part(value))
+      const chunks = pushPart(state, value)
       expect(chunks.map((chunk) => chunk.type)).toEqual(['tool-call', 'tool-error'])
       expect(chunks[1]).toMatchObject({
         toolCallId: 'zen:command',
         error: `${exit === null ? 'Command was interrupted or timed out before an exit status was available.' : `Command exited with code ${exit}.`}\nThe command could not be executed.`,
         providerMetadata: { opencode: { toolExitCode: exit, toolStartedAt: 100, toolFinishedAt: 200 } }
       })
-      expect(state.consume(part(value))).toEqual([])
+      expect(pushPart(state, value)).toEqual([])
       expect(
-        state.consume(part({ id: 'next', type: 'text', text: 'I will use the managed document renderer.' }))
+        pushPart(state, { id: 'next', type: 'text', text: 'I will use the managed document renderer.' })
       ).toMatchObject([{ type: 'text-start' }, { type: 'text-delta' }])
     }
   )
@@ -50,21 +75,17 @@ describe('OpenCode event translation', () => {
       const state = new OpenCodeStreamState('native', 'zen', new Set())
       state.consume(message({}))
       expect(
-        state
-          .consume(
-            part({
-              type: 'tool',
-              callID: 'command',
-              tool: 'bash',
-              state: {
-                status: 'completed',
-                input: {},
-                output: 'A report about errors, not a failed execution.',
-                metadata: { exit }
-              }
-            })
-          )
-          .map((chunk) => chunk.type)
+        pushPart(state, {
+          type: 'tool',
+          callID: 'command',
+          tool: 'bash',
+          state: {
+            status: 'completed',
+            input: {},
+            output: 'A report about errors, not a failed execution.',
+            metadata: { exit }
+          }
+        }).map((chunk) => chunk.type)
       ).toEqual(['tool-call', 'tool-result'])
     }
   )
@@ -73,37 +94,31 @@ describe('OpenCode event translation', () => {
     const state = new OpenCodeStreamState('native', 'zen', new Set())
     state.consume(message({}))
     expect(
-      state
-        .consume(
-          part({
-            type: 'tool',
-            callID: 'read',
-            tool: 'read',
-            state: { status: 'completed', input: {}, output: 'File contents', metadata: { exit: 1 } }
-          })
-        )
-        .map((chunk) => chunk.type)
+      pushPart(state, {
+        type: 'tool',
+        callID: 'read',
+        tool: 'read',
+        state: { status: 'completed', input: {}, output: 'File contents', metadata: { exit: 1 } }
+      }).map((chunk) => chunk.type)
     ).toEqual(['tool-call', 'tool-result'])
   })
 
   it('does not retain native binary tool attachments or forward them as renderer/diagnostic metadata', () => {
     const state = new OpenCodeStreamState('native', 'zen', new Set())
     state.consume(message({}))
-    const chunks = state.consume(
-      part({
-        type: 'tool',
-        callID: 'pdf',
-        tool: 'read',
-        state: {
-          status: 'completed',
-          input: { filePath: 'large.pdf' },
-          output: 'PDF read successfully',
-          attachments: [
-            { type: 'file', mime: 'application/pdf', url: `data:application/pdf;base64,${'A'.repeat(13_167_348)}` }
-          ]
-        }
-      })
-    )
+    const chunks = pushPart(state, {
+      type: 'tool',
+      callID: 'pdf',
+      tool: 'read',
+      state: {
+        status: 'completed',
+        input: { filePath: 'large.pdf' },
+        output: 'PDF read successfully',
+        attachments: [
+          { type: 'file', mime: 'application/pdf', url: `data:application/pdf;base64,${'A'.repeat(13_167_348)}` }
+        ]
+      }
+    })
     expect(JSON.stringify(chunks)).not.toContain('data:application/pdf')
     expect((state as any).parts.size).toBe(0)
     expect(chunks.map((chunk) => chunk.type)).toEqual(['tool-call', 'tool-result'])
@@ -123,33 +138,41 @@ describe('OpenCode event translation', () => {
         error: JSON.stringify({ status: 'failed', failure })
       }
     }
-    const chunks = state.consume(part(value))
+    const chunks = pushPart(state, value)
     const error = chunks.find((chunk) => chunk.type === 'tool-error')
     expect(error?.type === 'tool-error' ? readAssistantToolFailure(error.error) : undefined).toEqual(failure)
-    expect(state.consume(part(value))).toEqual([])
+    expect(pushPart(state, value)).toEqual([])
   })
-  it('deduplicates full snapshots/deltas and preserves cumulative Zen text', () => {
+  it('deduplicates live final text against durable history and preserves cumulative Zen text', () => {
     const state = new OpenCodeStreamState('native', 'zen', new Set())
-    state.consume(message({}))
-    expect(state.consume(part({ type: 'text', text: '你' })).map((chunk) => chunk.type)).toEqual([
+    const data = { assistantMessageID: 'reply', ordinal: 0 }
+    expect(state.consume(event('session.text.delta', { ...data, delta: '你' })).map((chunk) => chunk.type)).toEqual([
       'text-start',
       'text-delta'
     ])
-    expect(
-      state.consume({ type: 'message.part.delta', properties: { partID: 'part', field: 'text', delta: '好' } })
-    ).toMatchObject([{ type: 'text-delta', text: '你好' }])
-    expect(state.consume(part({ type: 'text', text: '你好' }))).toEqual([])
-    expect(state.consume(part({ type: 'text', text: '你好', time: { end: 1 } }))).toMatchObject([
+    expect(state.consume(event('session.text.delta', { ...data, delta: '好' }))).toMatchObject([
+      { type: 'text-delta', text: '你好' }
+    ])
+    expect(state.consume(event('session.text.ended', { ...data, text: '你好' }))).toMatchObject([
       { type: 'text-end', providerMetadata: { text: { value: '你好' } } }
     ])
-    expect(state.consume(part({ type: 'text', text: '你好', time: { end: 1 } }))).toEqual([])
+    expect(
+      state.restore(
+        projectHistory([
+          {
+            id: 'reply',
+            type: 'assistant',
+            time: { created: 1, completed: 2 },
+            content: [{ type: 'text', text: '你好' }]
+          }
+        ])[0]
+      )
+    ).toEqual([])
   })
   it('does not expose previous history or native compaction summaries as new answers', () => {
     const state = new OpenCodeStreamState('native', 'zen', new Set(['previous']))
-    state.consume(message({ id: 'previous' }))
-    expect(state.consume(part({ messageID: 'previous', type: 'text', text: 'old' }))).toEqual([])
-    state.consume(message({ summary: true }))
-    const chunks = state.consume(part({ type: 'text', text: 'internal summary' }))
+    expect(pushPart(state, { messageID: 'previous', type: 'text', text: 'old' })).toEqual([])
+    const chunks = state.consume(event('session.compaction.delta', { text: 'internal summary' }))
     expect(chunks).toEqual([
       {
         type: 'raw',
@@ -157,24 +180,17 @@ describe('OpenCode event translation', () => {
       }
     ])
     expect(JSON.stringify(chunks)).not.toContain('internal summary')
-    expect(state.consume(part({ type: 'text', text: 'internal summary' }))).toEqual([])
-    expect(state.consume(part({ type: 'text', text: 'internal summary ' }))).toEqual([])
-    expect(state.consume(part({ type: 'text', text: 'internal summary ' }))).toEqual([])
-    expect(state.consume(part({ type: 'text', text: 'internal' }))).toEqual([])
-    expect(state.consume(part({ type: 'text', text: 'internal summary' }))).toEqual([])
+    expect(state.consume(event('session.compaction.ended', { text: 'internal summary' }))).toEqual([])
     expect(state.hasVisibleOutput).toBe(false)
     expect(state.closeParts()).toEqual([])
   })
-  it('counts only new nonempty native summary content, including reasoning deltas', () => {
+  it('counts only nonempty summary deltas as progress and ignores whole checkpoint snapshots', () => {
     const state = new OpenCodeStreamState('native', 'zen', new Set())
-    state.consume(message({ summary: true }))
-    expect(state.consume(part({ type: 'reasoning', text: '' }))).toEqual([])
-    expect(
-      state.consume({ type: 'message.part.delta', properties: { partID: 'part', field: 'text', delta: 'work' } })
-    ).toMatchObject([{ rawValue: { kind: 'reasoning', characters: 4 } }])
-    expect(state.consume(part({ type: 'reasoning', text: 'work' }))).toEqual([])
-    expect(state.consume(part({ type: 'reasoning', text: 'work', time: { end: 1 } }))).toEqual([])
-    expect(state.consume(part({ type: 'reasoning', text: 'work again' }))).toEqual([])
+    expect(state.consume(event('session.compaction.delta', { text: ' ' }))).toEqual([])
+    expect(state.consume(event('session.compaction.delta', { text: 'work' }))).toMatchObject([
+      { rawValue: { characters: 4 } }
+    ])
+    expect(state.consume(event('session.compaction.ended', { text: 'work' }))).toEqual([])
   })
   it('namespaces tool calls, preserves MCP content and emits each result once', () => {
     const state = new OpenCodeStreamState('native', 'zen', new Set())
@@ -190,12 +206,23 @@ describe('OpenCode event translation', () => {
         metadata: { content: [{ type: 'text', text: '{"path":"report.xlsx"}' }] }
       }
     }
-    const chunks = state.consume(part(value))
+    const chunks = pushPart(state, value)
     expect(chunks).toMatchObject([
       { type: 'tool-call', toolCallId: 'zen:tool1' },
       { type: 'tool-result', output: { content: [{ type: 'text' }] } }
     ])
-    expect(state.consume(part(value))).toEqual([])
+    expect(pushPart(state, value)).toEqual([])
+  })
+  it('subtracts prior usage to include native session totals without counting the same step twice', () => {
+    const baseline = { input: 100, output: 50, reasoning: 0, cache: { read: 50, write: 0 } }
+    const state = new OpenCodeStreamState('native', 'zen', new Set(), undefined, baseline)
+    state.consume(message({ tokens: { input: 12, output: 8, reasoning: 2, cache: { read: 6, write: 0 } } }))
+    state.consume(
+      event('session.usage.updated', {
+        tokens: { input: 117, output: 59, reasoning: 2, cache: { read: 56, write: 0 } }
+      })
+    )
+    expect(state.usage()).toMatchObject({ inputTokens: 23, outputTokens: 11 })
   })
   it('adds latest usage once per native message, including cache reads', () => {
     const state = new OpenCodeStreamState('native', 'zen', new Set())
@@ -214,10 +241,9 @@ describe('OpenCode event translation', () => {
     const state = new OpenCodeStreamState('native', 'zen', new Set())
     const first = { input: 20, output: 10, reasoning: 3, cache: { read: 80, write: 5 } }
     const last = { input: 30, output: 20, reasoning: 7, cache: { read: 90, write: 0 } }
-    state.consume(message({ tokens: last }))
-    state.consume(part({ id: 'step1', type: 'step-finish', tokens: first }))
-    state.consume(part({ id: 'step1', type: 'step-finish', tokens: first }))
-    state.consume(part({ id: 'step2', type: 'step-finish', tokens: last }))
+    state.consume(message({ assistantMessageID: 'first', tokens: first }))
+    state.consume(message({ assistantMessageID: 'first', tokens: first }))
+    state.consume(message({ assistantMessageID: 'last', tokens: last }))
     expect(state.usage()).toMatchObject({
       inputTokens: 225,
       outputTokens: 40,

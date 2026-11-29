@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url'
 import sharp from 'sharp'
 
 import { OpenCodeClient, type OpenCodeEvent } from '../src/main/services/agents/services/opencode/client'
-import { discardEmptyNativeCompaction } from '../src/main/services/agents/services/opencode/compactionGuard'
+import { openCodeCompactionFailure } from '../src/main/services/agents/services/opencode/compactionGuard'
 import { buildOpenCodeEnvironment, OPENCODE_VERSION } from '../src/main/services/agents/services/opencode/config'
 import { prepareOpenCodeOfflineConfig } from '../src/main/services/agents/services/opencode/offline'
 
@@ -331,7 +331,7 @@ async function main() {
           productTask = (async () => {
             try {
               for await (const event of productIterator) {
-                if (event.properties.part?.state?.attachments?.some((file: any) => file.mime === 'application/pdf'))
+                if (event.data.part?.state?.attachments?.some((file: any) => file.mime === 'application/pdf'))
                   productSawPdf = true
               }
             } catch (error) {
@@ -343,7 +343,7 @@ async function main() {
         const consume = (async () => {
           let busy = false
           for await (const { event, bytes } of iterator) {
-            const properties = event.properties
+            const properties = event.data
             if (properties.sessionID !== id && properties.info?.sessionID !== id && properties.part?.sessionID !== id)
               continue
             maxEventBytes = Math.max(maxEventBytes, bytes)
@@ -599,7 +599,7 @@ async function main() {
         historyStillSent: true
       }
     })
-    await check('empty native compaction is discarded without losing original context', async () => {
+    await check('failed empty native compaction keeps original context', async () => {
       const id = await session('Empty compaction guard')
       await turn(id, [{ type: 'text', text: 'EMPTY_SUMMARY_ORIGINAL_SENTINEL' }])
       summaryReply = ''
@@ -608,18 +608,8 @@ async function main() {
       } finally {
         summaryReply = 'LOCAL_SUMMARY_CHECKPOINT'
       }
-      const before = await history(id)
-      assert(!hasCompletedSummary(before), 'Empty summary must not count as usable context')
-      assert(
-        before.some(({ info }) => info.summary && info.finish && !info.error),
-        'Expected native empty-summary boundary'
-      )
-      assert(
-        await discardEmptyNativeCompaction(client!, id, before as any, controller.signal),
-        'Empty checkpoint not discarded'
-      )
-      const after = await history(id)
-      assert(!after.some(({ info }) => info.summary), 'Empty summary still exists')
+      const after = await client!.messages(id, controller.signal)
+      assert(openCodeCompactionFailure(after), 'Expected native empty-summary failure')
       assert(after.some(({ parts }) => parts.some((part) => part.text === 'EMPTY_SUMMARY_ORIGINAL_SENTINEL')))
       const start = audits.length
       await turn(id, [{ type: 'text', text: 'CONTINUE_AFTER_EMPTY_SUMMARY' }])
