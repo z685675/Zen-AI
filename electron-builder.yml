@@ -71,11 +71,11 @@ files:
   - "!node_modules/rollup-plugin-visualizer"
   - "!node_modules/js-tiktoken"
   - "!**/node_modules/.bin{,/**}"
-  - "!**/node_modules/opencode-ai{,/**}"
-  - "!node_modules/opencode-ai/bin/**"
-  - "!node_modules/opencode-{darwin,windows,linux}-*/**"
-  - "!node_modules/.pnpm/opencode-{darwin,windows,linux}-*/**"
-  - "!node_modules/.pnpm/opencode-ai@*/node_modules/opencode-ai/bin/**"
+  # afterPack copies one verified OpenCode platform executable to resources/opencode.
+  - "!**/node_modules/@opencode/cli{,/**}"
+  - "!**/node_modules/@opencode/cli-{darwin,windows,linux}-*{,/**}"
+  - "!node_modules/.pnpm/@opencode+cli@*/**"
+  - "!node_modules/.pnpm/@opencode+cli-*@*/**"
   # Legacy assistant executables are not used by the read-only history view.
   - "!**/node_modules/@openai/codex-{win32,darwin,linux}-*/**"
   - "!**/node_modules/@anthropic-ai/claude-agent-sdk-{win32,darwin,linux}-*/**"
@@ -102,8 +102,6 @@ asarUnpack:
   - "node_modules/.pnpm/@openai+codex*/**"
   - "node_modules/@anthropic-ai/claude-agent-sdk*/**"
   - "node_modules/.pnpm/@anthropic-ai+claude-agent-sdk*/**"
-  - "node_modules/opencode-*/**"
-  - "node_modules/.pnpm/opencode-*/**"
   - "**/*.{metal,exp,lib}"
   - "node_modules/@img/sharp-libvips-*/**"
 

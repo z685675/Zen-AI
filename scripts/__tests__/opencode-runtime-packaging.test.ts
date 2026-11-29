@@ -16,10 +16,10 @@ function fixture(platform: 'mac' | 'windows', arch: 'arm64' | 'x64') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-opencode-pack-test-'))
   fixtures.push(root)
   const osName = platform === 'mac' ? 'darwin' : 'windows'
-  const pkg = `opencode-${osName}-${arch}${arch === 'x64' ? '-baseline' : ''}`
+  const pkg = `@opencode/cli-${osName}-${arch}${arch === 'x64' ? '-baseline' : ''}`
   const source = path.join(root, 'node_modules', pkg)
   fs.mkdirSync(path.join(source, 'bin'), { recursive: true })
-  fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: pkg, version: '1.19.6' }))
+  fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: pkg, version: '2.4.2' }))
   const bytes = Buffer.alloc(256)
   if (platform === 'mac') {
     bytes.writeUInt32LE(0xfeedfacf, 0)
@@ -98,14 +98,11 @@ describe('OpenCode native installer resources', () => {
   it('copies the actual offline lockfile, plugin tree and both licenses outside ASAR', () => {
     const data = fixture('windows', 'x64')
     const bundle = path.join(data.root, 'resources', 'opencode-runtime')
-    fs.mkdirSync(path.join(bundle, 'node_modules', '@opencode-ai', 'plugin'), { recursive: true })
+    fs.mkdirSync(path.join(bundle, 'node_modules', '@opencode', 'plugin'), { recursive: true })
     fs.writeFileSync(path.join(bundle, 'package.json'), '{"private":true}')
     fs.writeFileSync(path.join(bundle, 'package-lock.json'), '{"lockfileVersion":3}')
-    fs.writeFileSync(path.join(bundle, 'completion-guard.mjs'), 'export default async () => ({})')
-    fs.writeFileSync(
-      path.join(bundle, 'node_modules', '@opencode-ai', 'plugin', 'package.json'),
-      '{"version":"1.19.6"}'
-    )
+    fs.writeFileSync(path.join(bundle, 'server.mjs'), 'export default async () => ({})')
+    fs.writeFileSync(path.join(bundle, 'node_modules', '@opencode', 'plugin', 'package.json'), '{"version":"2.4.2"}')
     const licenses = path.join(data.root, 'resources', 'licenses')
     fs.mkdirSync(licenses, { recursive: true })
     for (const name of ['opencode-LICENSE.txt', 'opencode-dependencies.txt'])
@@ -116,7 +113,7 @@ describe('OpenCode native installer resources', () => {
       'lockfileVersion'
     )
     expect(
-      fs.existsSync(path.join(target, 'opencode-runtime', 'node_modules', '@opencode-ai', 'plugin', 'package.json'))
+      fs.existsSync(path.join(target, 'opencode-runtime', 'node_modules', '@opencode', 'plugin', 'package.json'))
     ).toBe(true)
     expect(fs.existsSync(path.join(target, 'licenses', 'opencode-LICENSE.txt'))).toBe(true)
     expect(fs.existsSync(path.join(target, 'licenses', 'opencode-dependencies.txt'))).toBe(true)
@@ -137,7 +134,8 @@ describe('OpenCode native installer resources', () => {
     for (const file of [
       'opencode-runtime/package.json',
       'opencode-runtime/package-lock.json',
-      'opencode-runtime/node_modules/@opencode-ai/plugin/package.json',
+      'opencode-runtime/server.mjs',
+      'opencode-runtime/node_modules/@opencode/plugin/package.json',
       'licenses/opencode-LICENSE.txt',
       'licenses/opencode-dependencies.txt',
       'licenses/ripgrep-LICENSE.txt'
@@ -149,7 +147,7 @@ describe('OpenCode native installer resources', () => {
     const script = path.resolve('scripts/check-packaged-agent-runtimes.js')
     const check = () => spawnSync(process.execPath, [script, resources, platform, 'arm64'], { encoding: 'utf8' })
     expect(check().status).toBe(0)
-    fs.unlinkSync(path.join(resources, 'opencode-runtime/node_modules/@opencode-ai/plugin/package.json'))
+    fs.unlinkSync(path.join(resources, 'opencode-runtime/node_modules/@opencode/plugin/package.json'))
     expect(check().status).not.toBe(0)
   })
 })

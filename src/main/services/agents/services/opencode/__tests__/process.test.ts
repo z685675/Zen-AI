@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   browser: vi.fn(() => true)
 }))
 vi.mock('@main/utils', () => ({
-  getDataPath: () => '/owned/OpenCode',
+  getDataPath: (name: string) => `/owned/${name}`,
   getResourcePath: () => '/resources',
   toAsarUnpackedPath: (value: string) => value
 }))
@@ -137,8 +137,8 @@ describe('OpenCode owned process leases', () => {
     expect(stop).toHaveBeenCalledOnce()
     expect(stop.mock.invocationCallOrder[0]).toBeLessThan(mocks.cp.mock.invocationCallOrder[0])
     const [source, target, options] = mocks.cp.mock.calls[0]
-    expect(source.replaceAll('\\', '/')).toMatch(/^\/owned\/OpenCode\/[a-f0-9]{64}\/data$/)
-    expect(target.replaceAll('\\', '/')).toMatch(/^\/owned\/OpenCode\/[a-f0-9]{64}\/data$/)
+    expect(source.replaceAll('\\', '/')).toMatch(/^\/owned\/OpenCodeV2\/[a-f0-9]{64}\/data$/)
+    expect(target.replaceAll('\\', '/')).toMatch(/^\/owned\/OpenCodeV2\/[a-f0-9]{64}\/data$/)
     expect(options).toEqual({ recursive: true, errorOnExist: true, force: false })
     mocks.mkdir.mockRejectedValueOnce(new Error('EEXIST'))
     await expect(mod.copyOpenCodeHistory('source', 'target')).rejects.toThrow('EEXIST')
@@ -218,8 +218,8 @@ describe('OpenCode owned process leases', () => {
     const mod = await import('../process')
     await mod.archiveOpenCodeSession('../../user-files')
     const [source, destination] = mocks.rename.mock.calls[0].map((value: string) => value.replaceAll('\\', '/'))
-    expect(source).toMatch(/^\/owned\/OpenCode\/[a-f0-9]{64}$/)
-    expect(destination).toMatch(/^\/owned\/OpenCode\/archived-[a-f0-9]{64}-[a-f0-9-]+$/)
+    expect(source).toMatch(/^\/owned\/OpenCodeV2\/[a-f0-9]{64}$/)
+    expect(destination).toMatch(/^\/owned\/OpenCodeV2\/archived-[a-f0-9]{64}-[a-f0-9-]+$/)
   })
   it('holds the lease while display history is reset', async () => {
     const mod = await import('../process')

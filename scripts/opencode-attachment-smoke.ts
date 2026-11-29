@@ -122,7 +122,7 @@ async function main() {
   assert(process.argv.length <= 3, 'Usage: pnpm exec tsx scripts/opencode-attachment-smoke.ts [resources]')
   const resources = process.argv[2] ? path.resolve(process.argv[2]) : undefined
   const require = createRequire(__filename)
-  const wrapperRequire = createRequire(require.resolve('opencode-ai/package.json'))
+  const wrapperRequire = createRequire(require.resolve('@opencode/cli/package.json'))
   const platform = process.platform === 'win32' ? 'windows' : process.platform
   const executable = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
   const binary = resources
@@ -130,7 +130,7 @@ async function main() {
     : path.join(
         path.dirname(
           wrapperRequire.resolve(
-            `opencode-${platform}-${process.arch}${process.arch === 'x64' ? '-baseline' : ''}/package.json`
+            `@opencode/cli-${platform}-${process.arch}${process.arch === 'x64' ? '-baseline' : ''}/package.json`
           )
         ),
         'bin',
@@ -295,7 +295,6 @@ async function main() {
     })
     client = new OpenCodeClient(address, password, workspace)
     const health = await client.request<any>('/global/health', 'GET', undefined, controller.signal)
-    assert.equal(health.version, '1.19.6')
     assert.equal(health.version, OPENCODE_VERSION)
     assert(health.healthy)
     process.stdout.write(`NATIVE ${health.version} ${binary}\n`)

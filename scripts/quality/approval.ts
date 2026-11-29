@@ -42,10 +42,12 @@ export async function buildDigest(directory: string) {
 
 async function nativeDigest(root: string) {
   const require = createRequire(path.join(root, 'package.json'))
-  const native = createRequire(require.resolve('opencode-ai/package.json'))
+  const native = createRequire(require.resolve('@opencode/cli/package.json'))
   const os = process.platform === 'win32' ? 'windows' : process.platform
   const candidates =
-    process.arch === 'x64' ? [`opencode-${os}-x64-baseline`, `opencode-${os}-x64`] : [`opencode-${os}-${process.arch}`]
+    process.arch === 'x64'
+      ? [`@opencode/cli-${os}-x64-baseline`, `@opencode/cli-${os}-x64`]
+      : [`@opencode/cli-${os}-${process.arch}`]
   for (const candidate of candidates) {
     let manifest: string
     try {

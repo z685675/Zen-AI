@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OpenCodeClient } from '../client'
 
 afterEach(() => vi.unstubAllGlobals())
+const eventResponse = (body: BodyInit) => new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+
 describe('OpenCode HTTP/SSE client', () => {
   it('receives the reported 9,875,510-byte PDF event across network chunks and continues to the final answer', async () => {
     const pdf = Buffer.alloc(9_875_510, 65).toString('base64')
@@ -22,20 +24,19 @@ describe('OpenCode HTTP/SSE client', () => {
     let cancelled = false
     vi.stubGlobal(
       'fetch',
-      vi.fn(
-        async () =>
-          new Response(
-            new ReadableStream({
-              pull(stream) {
-                if (offset >= bytes.length) return
-                stream.enqueue(bytes.subarray(offset, offset + 16_381))
-                offset += 16_381
-              },
-              cancel() {
-                cancelled = true
-              }
-            })
-          )
+      vi.fn(async () =>
+        eventResponse(
+          new ReadableStream({
+            pull(stream) {
+              if (offset >= bytes.length) return
+              stream.enqueue(bytes.subarray(offset, offset + 16_381))
+              offset += 16_381
+            },
+            cancel() {
+              cancelled = true
+            }
+          })
+        )
       )
     )
     const signal = new AbortController()
@@ -53,11 +54,8 @@ describe('OpenCode HTTP/SSE client', () => {
   it('stops promptly when cancelled even if buffered events are still available', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(
-        async () =>
-          new Response(
-            'data: {"type":"server.connected","properties":{}}\n\ndata: {"type":"later","properties":{}}\n\n'
-          )
+      vi.fn(async () =>
+        eventResponse('data: {"type":"server.connected","properties":{}}\n\ndata: {"type":"later","properties":{}}\n\n')
       )
     )
     const signal = new AbortController()
@@ -78,16 +76,15 @@ describe('OpenCode HTTP/SSE client', () => {
     const controller = new AbortController()
     vi.stubGlobal(
       'fetch',
-      vi.fn(
-        async () =>
-          new Response(
-            new ReadableStream({
-              start(stream) {
-                for (const byte of bytes) stream.enqueue(new Uint8Array([byte]))
-                stream.close()
-              }
-            })
-          )
+      vi.fn(async () =>
+        eventResponse(
+          new ReadableStream({
+            start(stream) {
+              for (const byte of bytes) stream.enqueue(new Uint8Array([byte]))
+              stream.close()
+            }
+          })
+        )
       )
     )
     const events = []
@@ -102,7 +99,7 @@ describe('OpenCode HTTP/SSE client', () => {
   it('treats event EOF as a failure, not task completion', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response(''))
+      vi.fn(async () => eventResponse(''))
     )
     const iterate = async () => {
       for await (const event of new OpenCodeClient('http://127.0.0.1:1', 'password', '/workspace').events(
@@ -113,6 +110,40 @@ describe('OpenCode HTTP/SSE client', () => {
     }
     await expect(iterate()).rejects.toThrow('disconnected')
   })
+  it('rejects the HTML fallback on a successful JSON request without echoing its body', async () => {
+    const fetch = vi.fn(
+      async () => new Response('<html>private body</html>', { headers: { 'content-type': 'text/html' } })
+    )
+    vi.stubGlobal('fetch', fetch)
+    const client = new OpenCodeClient('http://127.0.0.1:1', 'password', '/中文 workspace')
+    await expect(client.request('/api/config?private=query')).rejects.toThrow(
+      'OpenCode GET /api/config did not return JSON'
+    )
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:1/api/config?private=query',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Accept: 'application/json',
+          Authorization: `Basic ${Buffer.from('opencode:password').toString('base64')}`,
+          'x-opencode-directory': encodeURIComponent('/中文 workspace')
+        })
+      })
+    )
+  })
+
+  it('accepts JSON media type parameters and a bodyless 204', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"version":"2.4.2"}', { headers: { 'content-type': 'application/json; charset=utf-8' } })
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetch)
+    const client = new OpenCodeClient('http://127.0.0.1:1', 'password', '/workspace')
+    await expect(client.request('/api/info')).resolves.toEqual({ version: '2.4.2' })
+    await expect(client.request('/api/example', 'DELETE')).resolves.toBeUndefined()
+  })
+
   it('does not echo credentials or provider response bodies in local HTTP errors', async () => {
     vi.stubGlobal(
       'fetch',

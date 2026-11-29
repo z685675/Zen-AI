@@ -57,8 +57,8 @@ async function main() {
       : undefined
   if (process.argv.length > 3) throw new Error('Usage: pnpm smoke:opencode [packaged-resources-directory]')
   const require = createRequire(__filename)
-  const wrapperRequire = createRequire(require.resolve('opencode-ai/package.json'))
-  const target = `opencode-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}${process.arch === 'x64' ? '-baseline' : ''}`
+  const wrapperRequire = createRequire(require.resolve('@opencode/cli/package.json'))
+  const target = `@opencode/cli-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}${process.arch === 'x64' ? '-baseline' : ''}`
   const binary = packagedResources
     ? path.join(
         packagedResources,

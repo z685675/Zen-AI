@@ -2,8 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { isDeepStrictEqual } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import { loggerService } from '@logger'
 import {
@@ -27,11 +26,18 @@ import { app } from 'electron'
 import { assertAssistantDataAvailable } from '../dataOperationGate'
 import { buildOpenCodeAuditHeaders } from './audit'
 import { OpenCodeClient } from './client'
-import { assistantMcpAlias, buildOpenCodeEnvironment, OPENCODE_PROVIDER_ID, OPENCODE_VERSION } from './config'
+import {
+  assistantMcpAlias,
+  buildOpenCodeEnvironment,
+  OPENCODE_DATA_DIRECTORY,
+  OPENCODE_PROVIDER_ID,
+  OPENCODE_VERSION
+} from './config'
 import { resolveOpenCodeExecutable } from './executable'
 import { AssistantFileChangeStore, AssistantFileChangeTurn } from './fileChanges'
 import { createOpenCodeGateway } from './gateway'
 import { prepareOpenCodeOfflineConfig } from './offline'
+import { assertNoHostOpenCodeConfig, buildOpenCodeStartupConfig, verifyOpenCodeConfigSources } from './startup'
 import { collectRuntimeSecrets, OpenCodeStderr } from './stderr'
 import { getOpenCodeInputDirectory, getOpenCodeTempDirectory } from './workspace'
 
@@ -118,10 +124,10 @@ export class OpenCodeProcess {
   ) {}
 
   private get root() {
-    return path.join(getDataPath('OpenCode'), hash(this.key))
+    return path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(this.key))
   }
   get inputDirectory() {
-    return getOpenCodeInputDirectory(getDataPath('OpenCode'), this.key)
+    return getOpenCodeInputDirectory(getDataPath(OPENCODE_DATA_DIRECTORY), this.key)
   }
   private get bindingPath() {
     return path.join(this.root, 'binding.json')
@@ -218,6 +224,7 @@ export class OpenCodeProcess {
     this.stage('workspace')
     signal.throwIfAborted()
     await fs.access(this.directory)
+    await assertNoHostOpenCodeConfig()
     signal.throwIfAborted()
     const productConfig = config as { permission?: Record<string, unknown> }
     const lightweight = isLightweightConfig(config)
@@ -230,7 +237,16 @@ export class OpenCodeProcess {
     await Promise.all(
       [
         temporaryDirectory,
-        ...['home', 'config/opencode', 'managed', 'data', 'cache', 'state'].map((part) => path.join(this.root, part))
+        ...[
+          'home/AppData/Local',
+          'home/AppData/Roaming',
+          'config/opencode',
+          'managed',
+          'data',
+          'cache',
+          'state',
+          'run'
+        ].map((part) => path.join(this.root, part))
       ].map((directory) => fs.mkdir(directory, { recursive: true }))
     )
     signal.throwIfAborted()
@@ -295,12 +311,12 @@ export class OpenCodeProcess {
       temporaryDirectory
     )
     signal.throwIfAborted()
-    if (!lightweight) env.OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS = 'true'
     this.recordDiagnostic('search-tool-resolved', {
       bundledSearchAvailable: Boolean(searchBinary)
     })
-    const expected = JSON.parse(JSON.stringify(config)) as Record<string, any>
-    expected.plugin = [pathToFileURL(completionPlugin).href]
+    const expected = JSON.parse(JSON.stringify(config)) as Parameters<typeof buildOpenCodeStartupConfig>[0] & {
+      mcp?: Record<string, { url?: string; headers: Record<string, string> }>
+    }
     for (const id of integrationIds) {
       const integration = expected.mcp?.[assistantMcpAlias(id)]
       if (integration) integration.headers['X-Zen-Assistant-Bridge-Token'] = fileChangeToken
@@ -312,7 +328,7 @@ export class OpenCodeProcess {
       env.ZEN_FILE_CHANGES_TOKEN = fileChangeToken
     }
     const providerOptions = expected.provider[OPENCODE_PROVIDER_ID].options
-    const providerHost = providerOptions.baseURL as string
+    const providerHost = providerOptions.baseURL
     this.stage('local-gateway')
     const gateway = await createOpenCodeGateway(
       providerOptions.baseURL,
@@ -365,25 +381,28 @@ export class OpenCodeProcess {
       // Disable stderr rather than collect it without all known credential masks.
       this.stderrCollectionFailed = true
     }
-    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(expected)
+    const expectedJson = JSON.stringify(buildOpenCodeStartupConfig(expected, completionPlugin))
+    env.OPENCODE_CONFIG_CONTENT = expectedJson
     signal.throwIfAborted()
     this.stage('executable-resolution')
     this.executable = resolveOpenCodeExecutable()
     this.stage('process-spawn')
     const child = spawn(
       this.executable,
-      ['serve', '--hostname=127.0.0.1', '--port=0', '--no-mdns', '--log-level=WARN'],
+      ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0', '--log-level', 'warn'],
       {
         cwd: this.directory,
         env,
         windowsHide: true,
         detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe']
+        stdio: ['pipe', 'pipe', 'pipe']
       }
     )
     this.child = child
     this.childExited = false
     this.recordDiagnostic('process-spawned', { pid: child.pid, executable: this.executable, version: OPENCODE_VERSION })
+    // The child may exit between deciding to close stdin and flushing the pipe.
+    child.stdin?.on('error', () => undefined)
     child.stderr?.on('data', (chunk: Buffer) => {
       if (this.stderrCollectionFailed) return
       try {
@@ -430,9 +449,21 @@ export class OpenCodeProcess {
         const onExit = () => finish(new Error('OpenCode process exited during startup'))
         const onAbort = () => finish(new Error('OpenCode startup cancelled'))
         const onData = (data: Buffer) => {
-          output = (output + data.toString()).slice(-16_384)
-          const match = output.match(/opencode server listening on (http:\/\/127\.0\.0\.1:\d+)/)
-          if (match) finish(undefined, match[1])
+          const lines = (output + data.toString()).split('\n')
+          output = (lines.pop() ?? '').slice(-16_384)
+          for (const line of lines) {
+            let url: unknown
+            try {
+              url = JSON.parse(line)?.url
+            } catch {
+              continue
+            }
+            const match = typeof url === 'string' && /^http:\/\/127\.0\.0\.1:(\d{1,5})$/.exec(url)
+            if (match && Number(match[1]) > 0 && Number(match[1]) <= 65535) {
+              finish(undefined, match[0])
+              return
+            }
+          }
         }
         const finish = (error?: Error, url?: string) => {
           clearTimeout(timeout)
@@ -464,25 +495,25 @@ export class OpenCodeProcess {
       })
       this.client = new OpenCodeClient(address, password, this.directory)
       this.stage('health-check')
-      const health = await this.client.request<{ healthy: boolean; version: string }>(
-        '/global/health',
-        'GET',
-        undefined,
-        signal
-      )
-      this.observedVersion = health.version
-      this.recordDiagnostic('process-health', {
-        healthy: health.healthy,
-        observedVersion: health.version,
-        expectedVersion: OPENCODE_VERSION
-      })
-      if (!health.healthy || health.version !== OPENCODE_VERSION) throw new Error('Unexpected OpenCode runtime version')
-      this.stage('configuration-check')
-      const effective = await this.client.request<Record<string, any>>('/config', 'GET', undefined, signal)
-      for (const key of ['provider', 'mcp', 'permission', 'skills', 'enabled_providers', 'plugin']) {
-        if (!isDeepStrictEqual(effective[key], expected[key]))
-          throw new Error(`OpenCode managed configuration override detected: ${key}`)
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+      let health: { version?: unknown; pid?: unknown }
+      for (;;) {
+        try {
+          health = await this.client.request<typeof health>('/api/info', 'GET', undefined, deadline)
+          break
+        } catch (error) {
+          if ((error as { status?: number }).status !== 503) throw error
+          await delay(100, undefined, { signal: deadline })
+        }
       }
+      const version = typeof health?.version === 'string' ? health.version : undefined
+      const healthy = health?.pid === child.pid && version === OPENCODE_VERSION
+      this.observedVersion = version
+      this.recordDiagnostic('process-health', { healthy, observedVersion: version, expectedVersion: OPENCODE_VERSION })
+      if (!healthy) throw new Error('Unexpected OpenCode runtime version or process identity')
+      this.stage('configuration-check')
+      const sources = await this.client.request<unknown>('/api/config', 'GET', undefined, signal)
+      verifyOpenCodeConfigSources(sources, env.OPENCODE_CONFIG_DIR!, expectedJson)
       this.stage('history-binding')
       const binding = await fs
         .readFile(this.bindingPath, 'utf8')
@@ -594,31 +625,38 @@ export class OpenCodeProcess {
     void exited.then(() => {
       if (retiring.get(this.key) === exited) retiring.delete(this.key)
     })
-    if (process.platform === 'win32') {
-      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-      const fallbackKill = () => {
-        if (!this.childExited) child.kill()
-      }
-      killer.once('error', fallbackKill)
-      killer.once('exit', (code) => {
-        if (code !== 0) fallbackKill()
-      })
-    } else {
-      try {
-        process.kill(-pid, 'SIGTERM')
-      } catch {
-        this.child?.kill()
-      }
-      const timer = setTimeout(() => {
-        try {
-          process.kill(-pid, 'SIGKILL')
-        } catch {
-          /* Already stopped. */
+    const terminate = () => {
+      if (this.childExited) return
+      if (process.platform === 'win32') {
+        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        const fallbackKill = () => {
+          if (!this.childExited) child.kill()
         }
-      }, 1500)
-      child.once('exit', () => clearTimeout(timer))
-      timer.unref()
+        killer.once('error', fallbackKill)
+        killer.once('exit', (code) => {
+          if (code !== 0) fallbackKill()
+        })
+      } else {
+        try {
+          process.kill(-pid, 'SIGTERM')
+        } catch {
+          this.child?.kill()
+        }
+        const timer = setTimeout(() => {
+          try {
+            process.kill(-pid, 'SIGKILL')
+          } catch {
+            /* Already stopped. */
+          }
+        }, 1500)
+        child.once('exit', () => clearTimeout(timer))
+        timer.unref()
+      }
     }
+    const gracePeriod = setTimeout(terminate, 1500)
+    child.once('exit', () => clearTimeout(gracePeriod))
+    gracePeriod.unref()
+    child.stdin?.end()
   }
 }
 
@@ -781,8 +819,8 @@ export async function copyOpenCodeHistory(sourceKey: string, targetKey: string):
     await processes.get(targetKey)?.stopAndWait()
     await waitForRetirement(sourceKey)
     await waitForRetirement(targetKey)
-    const source = path.join(getDataPath('OpenCode'), hash(sourceKey))
-    const target = path.join(getDataPath('OpenCode'), hash(targetKey))
+    const source = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(sourceKey))
+    const target = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(targetKey))
     // mkdir without recursive fails if the destination already contains history.
     await fs.mkdir(target)
     await fs.cp(path.join(source, 'data'), path.join(target, 'data'), {
@@ -807,8 +845,8 @@ export async function archiveOpenCodeSession(key: string, afterArchive?: () => P
     const runtime = processes.get(key)
     await runtime?.stopAndWait()
     await waitForRetirement(key)
-    const root = path.join(getDataPath('OpenCode'), hash(key))
-    const archive = path.join(getDataPath('OpenCode'), `archived-${hash(key)}-${randomUUID()}`)
+    const root = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(key))
+    const archive = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), `archived-${hash(key)}-${randomUUID()}`)
     let moved = false
     // Both paths are fixed descendants of the app-owned OpenCode data folder.
     for (let attempt = 0; ; attempt++) {

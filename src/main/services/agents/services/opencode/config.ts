@@ -17,7 +17,8 @@ import { getAgentProtocolBridgeTarget, modelDeclaresAnthropicProtocol } from '..
 import { resolveOpenCodeContext } from './context'
 import { getOpenCodeSharedInstructions } from './instructions'
 
-export const OPENCODE_VERSION = '1.19.6'
+export const OPENCODE_VERSION = '2.4.2'
+export const OPENCODE_DATA_DIRECTORY = 'OpenCodeV2'
 export const OPENCODE_PROVIDER_ID = 'zen-selected'
 
 export function assistantMcpAlias(id: string) {
@@ -269,11 +270,7 @@ export function buildOpenCodeEnvironment(
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const [name, value] of Object.entries(base)) {
-    if (
-      /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|PROGRAMDATA|LANG|LC_.*|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)$/i.test(
-        name
-      )
-    )
+    if (/^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|LANG|LC_.*|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)$/i.test(name))
       env[name] = value
   }
   // Include this stable directory even before background installation finishes.
@@ -291,14 +288,17 @@ export function buildOpenCodeEnvironment(
     TMPDIR: temporaryDirectory,
     HOME: path.join(root, 'home'),
     USERPROFILE: path.join(root, 'home'),
+    APPDATA: path.join(root, 'home', 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(root, 'home', 'AppData', 'Local'),
+    ProgramData: path.join(root, 'managed'),
+    XDG_RUNTIME_DIR: path.join(root, 'run'),
     XDG_CONFIG_HOME: path.join(root, 'config'),
     XDG_DATA_HOME: path.join(root, 'data'),
     XDG_CACHE_HOME: path.join(root, 'cache'),
     XDG_STATE_HOME: path.join(root, 'state'),
     OPENCODE_CONFIG_DIR: path.join(root, 'config', 'opencode'),
-    OPENCODE_TEST_MANAGED_CONFIG_DIR: path.join(root, 'managed'),
-    OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
-    OPENCODE_DISABLE_AUTOUPDATE: 'true',
+    OPENCODE_DB: path.join(root, 'data', 'opencode.db'),
+    OPENCODE_CONFIG_PROJECT_DISABLE: '1',
     OPENCODE_DISABLE_MODELS_FETCH: 'true',
     // Pure disables even our explicit local native hooks. Project config,
     // default plugins and external discovery remain independently disabled.
@@ -315,9 +315,8 @@ export function buildOpenCodeEnvironment(
     npm_config_audit: 'false',
     npm_config_fund: 'false',
     NO_PROXY: [base.NO_PROXY, base.no_proxy, '127.0.0.1,localhost,::1'].filter(Boolean).join(','),
-    OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: 'true',
-    OPENCODE_SERVER_USERNAME: 'zen-ai',
-    OPENCODE_SERVER_PASSWORD: password,
+    OPENCODE_FILEWATCHER_DISABLE: '1',
+    OPENCODE_PASSWORD: password,
     OPENCODE_CLIENT: 'zen-ai'
   }
 }

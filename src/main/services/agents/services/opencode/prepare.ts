@@ -11,7 +11,7 @@ import type { GetAgentSessionResponse, Provider } from '@types'
 import { SkillRepository } from '../../skills/SkillRepository'
 import { prepareAutomationSession } from '../automation/bridge'
 import { getAutomationProfile } from '../automation/profile'
-import { buildOpenCodeConfig } from './config'
+import { buildOpenCodeConfig, OPENCODE_DATA_DIRECTORY } from './config'
 import { getOpenCodeProcess } from './process'
 import { getOpenCodeInputDirectory } from './workspace'
 
@@ -78,7 +78,7 @@ export async function prepareOpenCodeRuntime(
     api,
     integrationIds,
     effort: options?.effort,
-    inputDirectory: getOpenCodeInputDirectory(getDataPath('OpenCode'), session.id)
+    inputDirectory: getOpenCodeInputDirectory(getDataPath(OPENCODE_DATA_DIRECTORY), session.id)
   })
   const limits = config.provider['zen-selected'].models[model.modelId].limit
   options?.onInputBudget?.(limits.input - config.compaction.reserved)

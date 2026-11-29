@@ -1,5 +1,8 @@
 import { OpenCodeEventParser } from './eventParser'
 
+const responseMediaType = (response: Response) =>
+  response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
+
 export type OpenCodeEvent = { type: string; properties: Record<string, any> }
 
 export class OpenCodeClient {
@@ -9,9 +12,10 @@ export class OpenCodeClient {
     private directory: string
   ) {}
 
-  private headers() {
+  private headers(accept = 'application/json') {
     return {
-      Authorization: `Basic ${Buffer.from(`zen-ai:${this.password}`).toString('base64')}`,
+      Authorization: `Basic ${Buffer.from(`opencode:${this.password}`).toString('base64')}`,
+      Accept: accept,
       'Content-Type': 'application/json',
       'x-opencode-directory': encodeURIComponent(this.directory)
     }
@@ -20,6 +24,7 @@ export class OpenCodeClient {
   async request<T>(route: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`${this.url}${route}`, {
       method,
+      redirect: 'error',
       headers: this.headers(),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000)
@@ -32,7 +37,14 @@ export class OpenCodeClient {
         zenRuntimeId: 'opencode'
       })
     }
-    return response.status === 204 ? (undefined as T) : ((await response.json()) as T)
+    if (response.status === 204) return undefined as T
+    const contentType = responseMediaType(response)
+    if (!contentType || !/^application\/(?:json|[a-z\d!#$&^_.+-]+\+json)$/.test(contentType))
+      throw Object.assign(new Error(`OpenCode ${method} ${route.split('?')[0]} did not return JSON`), {
+        zenFailureStage: 'agent-runtime',
+        zenRuntimeId: 'opencode'
+      })
+    return (await response.json()) as T
   }
 
   async *events(signal: AbortSignal): AsyncGenerator<OpenCodeEvent> {
@@ -41,8 +53,13 @@ export class OpenCodeClient {
     const streamSignal = AbortSignal.any([signal, handshake.signal])
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     try {
-      const response = await fetch(`${this.url}/event`, { headers: this.headers(), signal: streamSignal })
-      if (!response.ok || !response.body) throw new Error(`OpenCode event stream unavailable (${response.status})`)
+      const response = await fetch(`${this.url}/event`, {
+        headers: this.headers('text/event-stream'),
+        redirect: 'error',
+        signal: streamSignal
+      })
+      if (!response.ok || !response.body || responseMediaType(response) !== 'text/event-stream')
+        throw new Error(`OpenCode event stream unavailable (${response.status})`)
       reader = response.body.getReader()
       const parser = new OpenCodeEventParser()
       while (!signal.aborted) {

@@ -8,6 +8,7 @@ import { getOpenCodeTempDirectory } from '../workspace'
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   access: vi.fn(),
+  lstat: vi.fn(),
   read: vi.fn(),
   mkdir: vi.fn(),
   resolve: vi.fn(),
@@ -20,9 +21,11 @@ const mocks = vi.hoisted(() => ({
   approve: vi.fn()
 }))
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }))
-vi.mock('node:fs/promises', () => ({ default: { access: mocks.access, readFile: mocks.read, mkdir: mocks.mkdir } }))
+vi.mock('node:fs/promises', () => ({
+  default: { access: mocks.access, readFile: mocks.read, mkdir: mocks.mkdir, lstat: mocks.lstat }
+}))
 vi.mock('@main/utils', () => ({
-  getDataPath: () => '/owned/OpenCode',
+  getDataPath: (name: string) => `/owned/${name}`,
   getResourcePath: () => '/resources',
   toAsarUnpackedPath: (path: string) => path
 }))
@@ -39,7 +42,7 @@ vi.mock('@main/apiServer/routes/browser-mcp', () => ({
   cleanupBrowserMcpContext: vi.fn(),
   touchBrowserMcpContext: () => true
 }))
-vi.mock('../offline', () => ({ prepareOpenCodeOfflineConfig: vi.fn(async () => '/owned/completion-guard.mjs') }))
+vi.mock('../offline', () => ({ prepareOpenCodeOfflineConfig: vi.fn(async () => '/owned/zen-runtime') }))
 vi.mock('../executable', () => ({ resolveOpenCodeExecutable: mocks.resolve }))
 vi.mock('../gateway', () => ({ createOpenCodeGateway: mocks.gateway }))
 vi.mock('../fileApproval', () => ({ confirmAssistantFileOverwrite: mocks.approve }))
@@ -50,6 +53,7 @@ vi.mock('../client', () => ({
 }))
 
 let child: EventEmitter & {
+  stdin: PassThrough
   stdout: PassThrough
   stderr: PassThrough
   pid: number
@@ -80,6 +84,7 @@ beforeEach(() => {
   launch = 'listen'
   mocks.record.mockImplementation(() => undefined)
   mocks.access.mockResolvedValue(undefined)
+  mocks.lstat.mockRejectedValue(Object.assign(new Error('missing host config'), { code: 'ENOENT' }))
   mocks.mkdir.mockResolvedValue(undefined)
   mocks.read.mockRejectedValue(Object.assign(new Error('missing binding'), { code: 'ENOENT' }))
   mocks.resolve.mockReturnValue('/owned/runtime/opencode')
@@ -108,6 +113,7 @@ beforeEach(() => {
       return new EventEmitter()
     }
     const spawned = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       pid: pid++,
@@ -119,7 +125,10 @@ beforeEach(() => {
     children.set(spawned.pid, spawned)
     spawned.once('exit', () => children.delete(spawned.pid))
     queueMicrotask(() => {
-      if (launch === 'listen') spawned.stdout.write('opencode server listening on http://127.0.0.1:12345\n')
+      if (launch === 'listen') {
+        spawned.stdout.write('{"url":"http://127.0.')
+        spawned.stdout.write('0.1:12345"}\r\n')
+      }
       if (launch === 'error') spawned.emit('error', Object.assign(new Error('EACCES'), { code: 'EACCES' }))
       if (launch === 'exit') {
         spawned.stderr.write('opaque-api-secret startup failed\n')
@@ -129,9 +138,14 @@ beforeEach(() => {
     return spawned
   })
   mocks.request.mockImplementation(async (route: string) => {
-    if (route === '/global/health') return { healthy: true, version: '1.19.6' }
-    if (route === '/config')
-      return JSON.parse(mocks.spawn.mock.calls.find((call) => call[0] !== 'taskkill')![2].env.OPENCODE_CONFIG_CONTENT)
+    if (route === '/api/info') return { pid: child.pid, version: '2.4.2' }
+    if (route === '/api/config') {
+      const { env } = mocks.spawn.mock.calls.filter((call) => call[0] !== 'taskkill').at(-1)![2]
+      return [
+        { type: 'directory', path: env.OPENCODE_CONFIG_DIR },
+        { type: 'document', info: JSON.parse(env.OPENCODE_CONFIG_CONTENT) }
+      ]
+    }
   })
 })
 afterEach(async () => {
@@ -184,6 +198,7 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     }
     const { stopOpenCodeProcesses } = await import('../process')
     const shutdown = stopOpenCodeProcesses()
+    expect(child.stdin.writableEnded).toBe(true)
     const finished = vi.fn()
     void shutdown.then(finished)
     await Promise.resolve()
@@ -193,6 +208,48 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     exited.resolve()
     await shutdown
     expect(finished).toHaveBeenCalledOnce()
+  })
+
+  it('uses an authenticated isolated stdio child with the v2 permission gate and data root', async () => {
+    const runtime = await start()
+    const [, args, options] = mocks.spawn.mock.calls[0]
+    expect(args).toEqual(['serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0', '--log-level', 'warn'])
+    expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe'])
+    expect(options.env.OPENCODE_DB.replaceAll('\\', '/')).toMatch(/\/owned\/OpenCodeV2\/.+\/data\/opencode\.db$/)
+    expect(options.env.OPENCODE_PASSWORD).toMatch(/^[a-f0-9]{64}$/)
+    expect(options.env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe('1')
+    expect(JSON.parse(options.env.OPENCODE_CONFIG_CONTENT)).toMatchObject({
+      providers: { 'zen-selected': { settings: { baseURL: 'http://127.0.0.1:9876/v1' } } },
+      permissions: [{ action: '*', resource: '*', effect: 'deny' }],
+      plugins: ['-opencode.browser', '/owned/zen-runtime']
+    })
+    runtime.release()
+  })
+
+  it('refuses a system-managed configuration before starting native discovery on Linux', async () => {
+    const { assertNoHostOpenCodeConfig } = await import('../startup')
+    mocks.lstat.mockResolvedValueOnce({})
+    await expect(assertNoHostOpenCodeConfig('linux')).rejects.toThrow('cannot isolate')
+    expect(mocks.lstat).toHaveBeenCalledWith('/etc/opencode')
+    expect(mocks.read).not.toHaveBeenCalled()
+  })
+
+  it('rejects a listener when its pid doesn’t match the owned native child', async () => {
+    mocks.request.mockResolvedValueOnce({ pid: 987653, version: '2.4.2' })
+    await expect(start()).rejects.toThrow('runtime version or process identity')
+    expect(mocks.request).not.toHaveBeenCalledWith('/api/config', expect.anything(), undefined, expect.anything())
+  })
+
+  it('stops before binding history when a second configuration document overrides the private one', async () => {
+    const request = mocks.request.getMockImplementation()!
+    mocks.request.mockImplementation(async (route, ...args) => {
+      const response = await request(route, ...args)
+      return route === '/api/config'
+        ? [...response, { type: 'document', path: '/host/opencode.json', info: {} }]
+        : response
+    })
+    await expect(start()).rejects.toThrow('configuration sources')
+    expect(mocks.read).not.toHaveBeenCalled()
   })
 
   it('observes native and both MCP boundary arguments without confusing JSON-RPC IDs with call IDs', async () => {
@@ -351,8 +408,8 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     child.stdout.write('PRIVATE_STDOUT_CONTENT\n')
     runtime.flushDiagnostic()
     expect(events('turn-1').find((event) => event[2] === 'process-health')?.[3]).toMatchObject({
-      observedVersion: '1.19.6',
-      expectedVersion: '1.19.6',
+      observedVersion: '2.4.2',
+      expectedVersion: '2.4.2',
       healthy: true
     })
     expect(

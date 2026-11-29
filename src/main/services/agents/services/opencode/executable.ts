@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
@@ -24,16 +24,23 @@ export function resolveOpenCodeExecutable(platform = process.platform, arch = pr
     return packaged
   }
   const runtimeRequire = createRequire(path.join(app.getAppPath(), 'package.json'))
-  const packageRequire = createRequire(runtimeRequire.resolve('opencode-ai/package.json'))
+  const wrapper = runtimeRequire.resolve('@opencode/cli/package.json')
+  if (JSON.parse(readFileSync(wrapper, 'utf8')).version !== OPENCODE_VERSION)
+    throw new Error('Unexpected OpenCode CLI package version')
+  const packageRequire = createRequire(wrapper)
   const os = platform === 'win32' ? 'windows' : platform
   const packages =
-    arch === 'x64' ? [`opencode-${os}-${arch}-baseline`, `opencode-${os}-${arch}`] : [`opencode-${os}-${arch}`]
+    arch === 'x64'
+      ? [`@opencode/cli-${os}-${arch}-baseline`, `@opencode/cli-${os}-${arch}`]
+      : [`@opencode/cli-${os}-${arch}`]
   for (const name of packages) {
     try {
       const manifest = packageRequire.resolve(`${name}/package.json`)
-      return toAsarUnpackedPath(
+      if (JSON.parse(readFileSync(manifest, 'utf8')).version !== OPENCODE_VERSION) continue
+      const binary = toAsarUnpackedPath(
         path.join(path.dirname(manifest), 'bin', platform === 'win32' ? 'opencode.exe' : 'opencode')
       )
+      if (existsSync(binary)) return binary
     } catch {
       /* Next supported CPU package. */
     }

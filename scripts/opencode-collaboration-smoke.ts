@@ -231,8 +231,8 @@ async function main() {
   env.ZEN_FILE_CHANGES_AUTH = 'Bearer synthetic-placeholder'
   env.ZEN_FILE_CHANGES_TOKEN = 'synthetic-local-secret'
   const require = createRequire(__filename)
-  const wrapper = createRequire(require.resolve('opencode-ai/package.json'))
-  const target = `opencode-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}${process.arch === 'x64' ? '-baseline' : ''}`
+  const wrapper = createRequire(require.resolve('@opencode/cli/package.json'))
+  const target = `@opencode/cli-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}${process.arch === 'x64' ? '-baseline' : ''}`
   const binary = path.join(
     path.dirname(wrapper.resolve(`${target}/package.json`)),
     'bin',

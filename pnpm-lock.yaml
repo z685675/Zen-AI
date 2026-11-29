@@ -113,6 +113,9 @@ importers:
       '@napi-rs/system-ocr':
         specifier: 1.0.2
         version: 1.0.2(patch_hash=aa1a73e445ee644774745b620589bb99d85bee6c95cc2a91fe9137e580da5bde)
+      '@opencode/cli':
+        specifier: 2.4.2
+        version: 2.4.2
       '@paymoapp/electron-shutdown-handler':
         specifier: 1.1.2
         version: 1.1.2
@@ -146,9 +149,6 @@ importers:
       officeparser:
         specifier: 4.2.0
         version: 4.2.0
-      opencode-ai:
-        specifier: 1.19.6
-        version: 1.19.6
       os-proxy-config:
         specifier: 1.1.2
         version: 1.1.2
@@ -3785,6 +3785,72 @@ packages:
     engines: {node: '>=16'}
     cpu: [x64]
     os: [win32]
+
+  '@opencode/cli-darwin-arm64@2.4.2':
+    resolution: {integrity: sha512-vQr0GEmoWTqtd1u0JTmakB9Gy4E1gXGssEPTNc4rJAcXpWhcjnXaDqJ8VgD8cuC/qLz9BTC8aiGhEALMJ32GcA==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@opencode/cli-darwin-x64-baseline@2.4.2':
+    resolution: {integrity: sha512-A/31ZymVNpAnjxW8uZ3V9WpOKwk9TmPs05HTeDjBIDXyWyA19Rlf8OcXx1fu+KI5H4eTAE4ixMtpG8HzySt3qA==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@opencode/cli-darwin-x64@2.4.2':
+    resolution: {integrity: sha512-YaklyUG54X/Y9kouEvlnCzck5xKSb64LWKUMMDt0SZYXGC+St8cHiuBQGV5ovrgmGDmQk0Ao/gjREaT5wxzhsA==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@opencode/cli-linux-arm64-musl@2.4.2':
+    resolution: {integrity: sha512-LiW5MvjBH3r7Ri97oSd7wwuqajqpl4RciE5OxoqSnriyDissKWIY+SlJ6YSDSgmdZBavttBxBYB1NAR9CkeKkQ==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@opencode/cli-linux-arm64@2.4.2':
+    resolution: {integrity: sha512-OCK0FwedJUQyY2oafpnSau6Fmd9KkLvkq6f2h2Lh6DFiRSh6FIutbbBicQbgJVlzgWJxG9B33sjmE4TBuw/xYQ==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@opencode/cli-linux-x64-baseline-musl@2.4.2':
+    resolution: {integrity: sha512-83Dv6u7i1x51TTym4duMqtQ0lCB2BuwrNbdsB8aX/tng3xq8BtvMZ+QJQjzx7ZZX3S7wLwNqe2gINjoyvHZ60g==}
+    cpu: [x64]
+    os: [linux]
+
+  '@opencode/cli-linux-x64-baseline@2.4.2':
+    resolution: {integrity: sha512-MrvUZ8Utg/kKpsIIRu7NrShw20CLbibw482lprMHwJtTLLJfoRqrq9n12eV4LFe7iTtD35GkA/q4pn4/zIpWzw==}
+    cpu: [x64]
+    os: [linux]
+
+  '@opencode/cli-linux-x64-musl@2.4.2':
+    resolution: {integrity: sha512-ImxnYnHL9+8lB/g3aQDScKNESTBlISBz+bFtUVgdNFHhDnqRr2ltSksmH91gpL7UIjsTWtiAutFDnoGdasyR7A==}
+    cpu: [x64]
+    os: [linux]
+
+  '@opencode/cli-linux-x64@2.4.2':
+    resolution: {integrity: sha512-ixF2h06p99LEAreP0DRTqX2IgBLkKNbnRNNrBk0a40k48SVx3l0YxcJOHdoujiXWm97K4LjWXQ7fCS0nHw2lXA==}
+    cpu: [x64]
+    os: [linux]
+
+  '@opencode/cli-windows-arm64@2.4.2':
+    resolution: {integrity: sha512-fwu7s/VGHWbKP21WJ1mo36xcdvATGIM+UpzHHqQeaYtxMXxljI3qOFDaVZce2PhbmryC/4k12J6bHl5PPF5Wuw==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@opencode/cli-windows-x64-baseline@2.4.2':
+    resolution: {integrity: sha512-j/vMPQ0g7DOemDv1s1cFva9KNfek1NTPJvNASB5h4KOrvCSldT0VDaCXHlYCcYP4jZXO3oEU3ZFvnVYvT3VPbg==}
+    cpu: [x64]
+    os: [win32]
+
+  '@opencode/cli-windows-x64@2.4.2':
+    resolution: {integrity: sha512-4Cx+DbeoYno506+BoBcwhb2jePOhGZ5G5Pd8wyldAjM3zspeaUBVgFLX3llWpoZNVqgw7v99cnHOoCrvFSdUJg==}
+    cpu: [x64]
+    os: [win32]
+
+  '@opencode/cli@2.4.2':
+    resolution: {integrity: sha512-vOtiROdieAsC4fuvJiLxkjJwZ+osO6u1nxwOyal1VFzy9wOJTQrqBmfrGQy3vz0fzxkCXrNluhN2Pum9+C0EBQ==}
+    cpu: [arm64, x64]
+    os: [darwin, linux, win32]
+    hasBin: true
 
   '@openrouter/ai-sdk-provider@2.3.3':
     resolution: {integrity: sha512-4fVteGkVedc7fGoA9+qJs4tpYwALezMq14m2Sjub3KmyRlksCbK+WJf67NPdGem8+NZrV2tAN42A1NU3+SiV3w==}
@@ -10318,72 +10384,6 @@ packages:
   openapi-types@12.1.3:
     resolution: {integrity: sha512-N4YtSYJqghVu4iek2ZUvcN/0aqH1kRDuNqzcycDxhOUpg7GdvLa2F3DgS6yBNhInhv2r/6I0Flkn7CqL8+nIcw==}
 
-  opencode-ai@1.19.6:
-    resolution: {integrity: sha512-x0yTvlq3Cyhp3z1IhsNlktLa9M/FSbpMWiDlcGljKMTlBKdHM/um/03JedJa71N2yNlHkOvOPI0H4tbyXuuGwA==}
-    cpu: [arm64, x64]
-    os: [darwin, linux, win32]
-    hasBin: true
-
-  opencode-darwin-arm64@1.19.6:
-    resolution: {integrity: sha512-GZjEsOTlr/e8fUF+lsFtTJGNIyHfUZcN9+iN6uXAbsH6t1PJABZrWE+5Lu2raX7g/EUXXCCB9NJ9L0AyMcWkKA==}
-    cpu: [arm64]
-    os: [darwin]
-
-  opencode-darwin-x64-baseline@1.19.6:
-    resolution: {integrity: sha512-UkAI+p9HgDEnAlCOBLTAIqN4gW2+7yBEJxlNeioI1393n9RuMpJlHcOscvJG6yZn+wRRaFlSN2ct4sSLHGMhBQ==}
-    cpu: [x64]
-    os: [darwin]
-
-  opencode-darwin-x64@1.19.6:
-    resolution: {integrity: sha512-70AIcsjh9ywsh+cuRmSkMziKm/doJ0u9J/5BvU/ZCBpRYPWlKupGNWFRNua3xfjMqSjGuAmbQI2HjFpN+1OPyg==}
-    cpu: [x64]
-    os: [darwin]
-
-  opencode-linux-arm64-musl@1.19.6:
-    resolution: {integrity: sha512-mEKapEaz3mYXj27b2qXQT0da7whVAMr0hojM1EO7O4wo63XiJnTUVnMj6C3B6vh8yo5Y7ONFwpFq/264+4FCyQ==}
-    cpu: [arm64]
-    os: [linux]
-
-  opencode-linux-arm64@1.19.6:
-    resolution: {integrity: sha512-WnlZe6BgxKMeauniWrfiKNSq2tkz4FGwAdsBMeN5WPwsxURVu6Qm2eQuv1SvmJYGEmNKxyVfX3m1worvcP+c9Q==}
-    cpu: [arm64]
-    os: [linux]
-
-  opencode-linux-x64-baseline-musl@1.19.6:
-    resolution: {integrity: sha512-qCdyZ7YMqwQ2KD7o9usUqA1B8B7pp4w/JozlN7NvVKHBIKE4t/hSYzVsovnsJK1zHkPY+yYa4qK5YQH333/+Yw==}
-    cpu: [x64]
-    os: [linux]
-
-  opencode-linux-x64-baseline@1.19.6:
-    resolution: {integrity: sha512-514i1cj8ZGcgQKXg3EqAe2YVV5ID7EK3u6LuIqsSPhpVnWDwWjiJejYzhOWHbRMYpfbVbt6DHabs9BUbwHn7zg==}
-    cpu: [x64]
-    os: [linux]
-
-  opencode-linux-x64-musl@1.19.6:
-    resolution: {integrity: sha512-8hpOy4jogGewFDKDIyh4sLiDKsMKYmP0s6Y5xh2EgVgAkIjvj9sftxw2s9u6Ah4xKoUZ9nbu1Zbf4K03jL4qmg==}
-    cpu: [x64]
-    os: [linux]
-
-  opencode-linux-x64@1.19.6:
-    resolution: {integrity: sha512-SUQS023u46+2+wMUej1Cm8VSFpHUd2c6cO4m2r7suRaCgrdIjR1iXr7ebl31xb/gHzaYS65xnj1fxRqHpzhU1A==}
-    cpu: [x64]
-    os: [linux]
-
-  opencode-windows-arm64@1.19.6:
-    resolution: {integrity: sha512-vs0YKh09rQyDcr5bro3WL3MewGVT5EuPr990RtJFMk7o1fmUeGHAMlpMn42m50GsQpBEjRhG6JWbP5QEp7Mpvw==}
-    cpu: [arm64]
-    os: [win32]
-
-  opencode-windows-x64-baseline@1.19.6:
-    resolution: {integrity: sha512-oUE9xI2iSucbdg4agPyQZeEpR3Ma06I2cchvWi6tUujSFAiLj4WjkYfMSxNRjIwOkVhDQ3Sh840bweMzRTExNg==}
-    cpu: [x64]
-    os: [win32]
-
-  opencode-windows-x64@1.19.6:
-    resolution: {integrity: sha512-qCh34hNhX4yaNmOfXZXjxbai5Y/HXgTgWKaTk/5TfDEAs+0QWr9OFiebJU/J3tvZnCLktjsEMAXJsoYwKI2mxg==}
-    cpu: [x64]
-    os: [win32]
-
   opencollective-postinstall@2.0.3:
     resolution: {integrity: sha512-8AV/sCtuzUeTo8gQK5qDZzARrulB3egtLzFgteqB2tcT4Mw7B8Kt7JcDHmltjz6FOAHsvTevk70gZEbhM4ZS9Q==}
     hasBin: true
@@ -16170,6 +16170,57 @@ snapshots:
 
   '@openai/codex@0.154.0-win32-x64':
     optional: true
+
+  '@opencode/cli-darwin-arm64@2.4.2':
+    optional: true
+
+  '@opencode/cli-darwin-x64-baseline@2.4.2':
+    optional: true
+
+  '@opencode/cli-darwin-x64@2.4.2':
+    optional: true
+
+  '@opencode/cli-linux-arm64-musl@2.4.2':
+    optional: true
+
+  '@opencode/cli-linux-arm64@2.4.2':
+    optional: true
+
+  '@opencode/cli-linux-x64-baseline-musl@2.4.2':
+    optional: true
+
+  '@opencode/cli-linux-x64-baseline@2.4.2':
+    optional: true
+
+  '@opencode/cli-linux-x64-musl@2.4.2':
+    optional: true
+
+  '@opencode/cli-linux-x64@2.4.2':
+    optional: true
+
+  '@opencode/cli-windows-arm64@2.4.2':
+    optional: true
+
+  '@opencode/cli-windows-x64-baseline@2.4.2':
+    optional: true
+
+  '@opencode/cli-windows-x64@2.4.2':
+    optional: true
+
+  '@opencode/cli@2.4.2':
+    optionalDependencies:
+      '@opencode/cli-darwin-arm64': 2.4.2
+      '@opencode/cli-darwin-x64': 2.4.2
+      '@opencode/cli-darwin-x64-baseline': 2.4.2
+      '@opencode/cli-linux-arm64': 2.4.2
+      '@opencode/cli-linux-arm64-musl': 2.4.2
+      '@opencode/cli-linux-x64': 2.4.2
+      '@opencode/cli-linux-x64-baseline': 2.4.2
+      '@opencode/cli-linux-x64-baseline-musl': 2.4.2
+      '@opencode/cli-linux-x64-musl': 2.4.2
+      '@opencode/cli-windows-arm64': 2.4.2
+      '@opencode/cli-windows-x64': 2.4.2
+      '@opencode/cli-windows-x64-baseline': 2.4.2
 
   '@openrouter/ai-sdk-provider@2.3.3(patch_hash=508e8e662b8547de93410cb7c3b1336077f34c6bf79c520ef5273962ea777c52)(ai@6.0.143(zod@4.3.4))(zod@4.3.4)':
     dependencies:
@@ -23899,57 +23950,6 @@ snapshots:
       zod: 4.3.4
 
   openapi-types@12.1.3: {}
-
-  opencode-ai@1.19.6:
-    optionalDependencies:
-      opencode-darwin-arm64: 1.19.6
-      opencode-darwin-x64: 1.19.6
-      opencode-darwin-x64-baseline: 1.19.6
-      opencode-linux-arm64: 1.19.6
-      opencode-linux-arm64-musl: 1.19.6
-      opencode-linux-x64: 1.19.6
-      opencode-linux-x64-baseline: 1.19.6
-      opencode-linux-x64-baseline-musl: 1.19.6
-      opencode-linux-x64-musl: 1.19.6
-      opencode-windows-arm64: 1.19.6
-      opencode-windows-x64: 1.19.6
-      opencode-windows-x64-baseline: 1.19.6
-
-  opencode-darwin-arm64@1.19.6:
-    optional: true
-
-  opencode-darwin-x64-baseline@1.19.6:
-    optional: true
-
-  opencode-darwin-x64@1.19.6:
-    optional: true
-
-  opencode-linux-arm64-musl@1.19.6:
-    optional: true
-
-  opencode-linux-arm64@1.19.6:
-    optional: true
-
-  opencode-linux-x64-baseline-musl@1.19.6:
-    optional: true
-
-  opencode-linux-x64-baseline@1.19.6:
-    optional: true
-
-  opencode-linux-x64-musl@1.19.6:
-    optional: true
-
-  opencode-linux-x64@1.19.6:
-    optional: true
-
-  opencode-windows-arm64@1.19.6:
-    optional: true
-
-  opencode-windows-x64-baseline@1.19.6:
-    optional: true
-
-  opencode-windows-x64@1.19.6:
-    optional: true
 
   opencollective-postinstall@2.0.3: {}
 
