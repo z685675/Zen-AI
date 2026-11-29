@@ -46,7 +46,7 @@ describe('OpenCode owned process leases', () => {
     const mod = await import('../process')
     const start = vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
     mocks.browser.mockReturnValue(false)
-    const config = { permission: { '*': 'deny', bash: 'deny', mcp__assistant__python_execute: 'deny' } }
+    const config = { default_agent: 'zen-lightweight' }
     const runtime = await mod.getOpenCodeProcess('wechat', '/workspace', config, [], new AbortController().signal)
     runtime.release()
     expect(await mod.getOpenCodeProcess('wechat', '/workspace', config, [], new AbortController().signal)).toBe(runtime)

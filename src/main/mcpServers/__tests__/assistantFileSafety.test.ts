@@ -10,6 +10,7 @@ vi.unmock('node:os')
 vi.unmock('node:path')
 import {
   assertSafeOutput,
+  authorizeNativeFileChange,
   backupAssistantFile,
   prepareAssistantFileCopy,
   writeAssistantFile,
@@ -26,6 +27,20 @@ afterEach(async () => {
 })
 
 describe('new assistant controlled writes', () => {
+  it('authorizes a native replacement only after confirmation and a verified backup', async () => {
+    const file = path.join(root, 'native-target.txt')
+    await fs.writeFile(file, 'original')
+    const confirm = vi.fn(async () => false)
+    await expect(authorizeNativeFileChange(file, [root], confirm)).rejects.toThrow('not approved')
+    expect(await fs.readdir(root)).toEqual(['native-target.txt'])
+    confirm.mockResolvedValue(true)
+    await authorizeNativeFileChange(file, [root], confirm)
+    expect(confirm).toHaveBeenLastCalledWith(file)
+    const backups = await fs.readdir(path.join(root, '.zen-backups'))
+    expect(backups).toHaveLength(1)
+    expect(await fs.readFile(path.join(root, '.zen-backups', backups[0]), 'utf8')).toBe('original')
+    expect(await fs.readFile(file, 'utf8')).toBe('original')
+  })
   it('publishes a new complete file without creating a backup', async () => {
     const file = path.join(root, 'new.txt')
     expect(await writeAssistantFile(file, 'complete', [root])).toEqual({

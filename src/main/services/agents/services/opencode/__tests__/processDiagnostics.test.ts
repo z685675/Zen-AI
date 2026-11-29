@@ -49,6 +49,7 @@ vi.mock('../fileApproval', () => ({ confirmAssistantFileOverwrite: mocks.approve
 vi.mock('../client', () => ({
   OpenCodeClient: class {
     request = mocks.request
+    skills = (signal?: AbortSignal) => mocks.request('/api/skill', 'GET', undefined, signal)
   }
 }))
 
@@ -65,17 +66,20 @@ const children = new Map<number, typeof child>()
 let terminateChild: (pid: number) => void
 let launch: 'listen' | 'error' | 'exit' | 'wait' = 'listen'
 const config = () => ({
-  provider: {
+  default_agent: 'build',
+  model: { providerID: 'zen-selected', model: 'mock' },
+  plugins: ['-opencode.browser'],
+  providers: {
     'zen-selected': {
-      options: {
+      settings: {
         baseURL: 'http://localhost/v1',
-        apiKey: 'opaque-api-secret',
-        headers: { 'X-Custom': 'opaque-header-secret' }
-      }
+        apiKey: 'opaque-api-secret'
+      },
+      headers: { 'X-Custom': 'opaque-header-secret' }
     }
   },
-  mcp: { zen: { headers: { Authorization: 'Bearer opaque-mcp-secret' } } },
-  permission: {}
+  mcp: { servers: { zen: { headers: { Authorization: 'Bearer opaque-mcp-secret' } } } },
+  permissions: [{ action: '*', resource: '*', effect: 'deny' }]
 })
 
 beforeEach(() => {
@@ -139,6 +143,7 @@ beforeEach(() => {
   })
   mocks.request.mockImplementation(async (route: string) => {
     if (route === '/api/info') return { pid: child.pid, version: '2.4.2' }
+    if (route === '/api/plugin') return { data: [{ id: 'zen.completion-guard', state: { status: 'active' } }] }
     if (route === '/api/config') {
       const { env } = mocks.spawn.mock.calls.filter((call) => call[0] !== 'taskkill').at(-1)![2]
       return [
@@ -221,7 +226,10 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     expect(JSON.parse(options.env.OPENCODE_CONFIG_CONTENT)).toMatchObject({
       providers: { 'zen-selected': { settings: { baseURL: 'http://127.0.0.1:9876/v1' } } },
       permissions: [{ action: '*', resource: '*', effect: 'deny' }],
-      plugins: ['-opencode.browser', '/owned/zen-runtime']
+      plugins: [
+        '-opencode.browser',
+        { package: '/owned/zen-runtime', options: { mode: 'build', subagentConcurrency: 2, subagentTurnLimit: 16 } }
+      ]
     })
     runtime.release()
   })
@@ -296,7 +304,7 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     const runtime = await getOpenCodeProcess(
       'plan-session',
       '/workspace',
-      { ...config(), permission: { edit: 'deny' } },
+      { ...config(), default_agent: 'plan' },
       ['/workspace'],
       new AbortController().signal
     )
@@ -354,17 +362,17 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
   it('still requires explicit overwrite confirmation in automatic mode and rejects it in plan mode', async () => {
     const { registerAssistantMcpContext } = await import('@main/apiServer/routes/assistant-mcp')
     const { getOpenCodeProcess } = await import('../process')
-    for (const permission of [{ '*': 'allow' }, { edit: 'deny' }]) {
+    for (const mode of ['build', 'plan']) {
       const runtime = await getOpenCodeProcess(
         'overwrite-boundary',
         '/workspace',
-        { ...config(), permission },
+        { ...config(), default_agent: mode },
         ['/workspace'],
         new AbortController().signal
       )
       const product = vi.mocked(registerAssistantMcpContext).mock.calls.at(-1)![2]!
       const result = await product.approveOverwrite('/workspace/original.xlsx')
-      expect(result).toBe(permission.edit !== 'deny')
+      expect(result).toBe(mode === 'build')
       runtime.release()
       runtime.stop()
       mocks.spawn.mockClear()
@@ -386,7 +394,7 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     const runtime = await start()
     const previous = mocks.request.getMockImplementation()!
     mocks.request.mockImplementation(async (route, ...args) =>
-      route === '/skill' ? [{ name: 'xlsx', location: '/skills/xlsx/SKILL.md' }] : previous(route, ...args)
+      route === '/api/skill' ? [{ name: 'xlsx', location: '/skills/xlsx/SKILL.md' }] : previous(route, ...args)
     )
     expect(await mod.inspectOpenCodeSkills('session')).toMatchObject({
       status: 'observed',
@@ -425,6 +433,7 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
       'server-listen',
       'health-check',
       'configuration-check',
+      'plugin-check',
       'history-binding',
       'ready'
     ])

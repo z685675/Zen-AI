@@ -182,6 +182,22 @@ export function backupAssistantFile(file: string, roots: string[], signal?: Abor
 }
 
 /** Product-owned writes only. Does not claim to intercept arbitrary native shell/Python writes. */
+export async function authorizeNativeFileChange(
+  file: string,
+  roots: string[],
+  approve: (file: string) => Promise<boolean>,
+  signal?: AbortSignal
+) {
+  signal?.throwIfAborted()
+  const output = await assertSafeOutput(file, roots)
+  const before = await existingFile(output)
+  if (!before) return
+  if (!(await approve(output))) throw new Error('Overwrite was not approved')
+  signal?.throwIfAborted()
+  if (!unchanged(before, await fs.lstat(output))) throw new Error('File changed before approval')
+  await backupAssistantFile(output, roots, signal)
+}
+
 export function writeAssistantFile(
   file: string,
   data: Buffer | string,

@@ -7,6 +7,7 @@ import type { GetAgentSessionResponse } from '@types'
 
 import { readSkillFrontmatter } from '../../skills/skillFrontmatter'
 import { SkillRepository } from '../../skills/SkillRepository'
+import { BLOCKED_OPENCODE_SKILLS } from './config'
 import { inspectOpenCodeSkills } from './process'
 
 const canonical = (file: string) =>
@@ -22,7 +23,7 @@ export async function getSessionSkillInventory(session: GetAgentSessionResponse)
     path: path.join(getDataPath('Skills'), skill.folderName, 'SKILL.md'),
     source: 'installed',
     installed: true,
-    enabled: skill.isEnabled && skill.name !== 'customize-opencode',
+    enabled: skill.isEnabled && !BLOCKED_OPENCODE_SKILLS.has(skill.name),
     discovered: null
   }))
   const root = path.join(session.accessible_paths[0], '.agents', 'skills')
@@ -34,12 +35,13 @@ export async function getSessionSkillInventory(session: GetAgentSessionResponse)
       const stat = await fs.lstat(file)
       if (!stat.isFile() || stat.size > 256 * 1024) continue
       const { data } = readSkillFrontmatter(await fs.readFile(file, 'utf8'))
+      const name = typeof data.name === 'string' ? data.name : folder.name
       skills.push({
-        name: typeof data.name === 'string' ? data.name : folder.name,
+        name,
         path: file,
         source: 'workspace',
         installed: true,
-        enabled: data.name !== 'customize-opencode',
+        enabled: !BLOCKED_OPENCODE_SKILLS.has(name),
         discovered: null
       })
     } catch {
@@ -56,7 +58,7 @@ export async function getSessionSkillInventory(session: GetAgentSessionResponse)
         ...skill,
         source: 'native',
         installed: false,
-        enabled: skill.name !== 'customize-opencode',
+        enabled: !BLOCKED_OPENCODE_SKILLS.has(skill.name),
         discovered: true
       })
     }

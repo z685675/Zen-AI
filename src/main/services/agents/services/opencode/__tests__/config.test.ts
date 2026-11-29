@@ -20,6 +20,15 @@ const provider = (id: string, type = 'new-api', endpoint_type?: string) =>
     apiKey: 'placeholder',
     models: [{ id, name: id, endpoint_type }]
   }) as Provider
+const evaluate = (rules: ReturnType<typeof buildOpenCodeConfig>['permissions'], action: string, resource = '*') =>
+  rules.findLast(
+    (rule) =>
+      (rule.action === action ||
+        rule.action === '*' ||
+        (rule.action.endsWith('*') && action.startsWith(rule.action.slice(0, -1)))) &&
+      (rule.resource === resource || rule.resource === '*')
+  )?.effect
+
 const config = (id: string, type = 'new-api', endpoint?: string) =>
   buildOpenCodeConfig({
     session,
@@ -38,11 +47,11 @@ describe('OpenCode isolated model config', () => {
       skillPaths: [],
       api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' }
     })
-    expect(built.agent.general.prompt).toContain('Do not install software')
-    expect(built.agent.explore.prompt).toContain('Current mode: Plan')
-    expect(built.agent.explore.permission.edit).toBe('deny')
-    expect(built.permission.task).toMatchObject({ general: 'deny', explore: 'ask' })
-    expect(built.permission.question).toBe('allow')
+    expect(built.agents.general.system).toContain('Do not install software')
+    expect(built.agents.explore.system).toContain('Current mode: Plan')
+    expect(evaluate(built.agents.explore.permissions, 'edit')).toBe('deny')
+    expect(evaluate(built.agents.build.permissions, 'subagent', 'explore')).toBe('deny')
+    expect(evaluate(built.permissions, 'question')).toBe('allow')
     expect(buildOpenCodeEnvironment({}, 'isolated', 'placeholder').OPENCODE_ENABLE_QUESTION_TOOL).toBe('true')
   })
   it('uses central capabilities for a renamed model without guessing its family', () => {
@@ -56,13 +65,9 @@ describe('OpenCode isolated model config', () => {
       input_modalities: ['text']
     })
     try {
-      expect(config('brand-new-alias').provider['zen-selected'].models['brand-new-alias']).toMatchObject({
-        tool_call: false,
-        reasoning: true,
-        temperature: false,
-        attachment: false,
-        limit: { context: 1_000_000, input: 700_000, output: 64_000 },
-        modalities: { input: ['text'] }
+      expect(config('brand-new-alias').providers['zen-selected'].models['brand-new-alias']).toMatchObject({
+        capabilities: { tools: false, reasoning: { supported: true }, temperature: false, input: ['text'] },
+        limit: { context: 1_000_000, input: 700_000, output: 64_000 }
       })
     } finally {
       setProviderModelCapabilities('zen', [])
@@ -78,12 +83,14 @@ describe('OpenCode isolated model config', () => {
       inputDirectory,
       api: { host: '127.0.0.1', port: 3000, apiKey: 'placeholder' }
     })
-    expect(built.permission.external_directory[inputDirectory.replaceAll('\\', '/') + '/**']).toBe('allow')
+    expect(evaluate(built.permissions, 'external_directory', inputDirectory.replaceAll('\\', '/') + '/**')).toBe(
+      'allow'
+    )
     expect(
-      built.permission.external_directory[path.dirname(inputDirectory).replaceAll('\\', '/') + '/**']
-    ).toBeUndefined()
-    expect(built.permission.edit).toBe('deny')
-    expect(built.permission.bash).toBe('deny')
+      evaluate(built.permissions, 'external_directory', path.dirname(inputDirectory).replaceAll('\\', '/') + '/**')
+    ).toBe('deny')
+    expect(evaluate(built.permissions, 'edit')).toBe('deny')
+    expect(evaluate(built.permissions, 'shell')).toBe('deny')
   })
   it('does not inherit system temporary directories or their differently cased aliases', () => {
     const workspaceTemp = path.resolve('工作目录', '.agents', '.tmp', 'session')
@@ -101,7 +108,7 @@ describe('OpenCode isolated model config', () => {
     expect(Object.values(env)).not.toContain('global-temp')
   })
   it('gives slow response headers time within a finite whole-request and idle-chunk budget', () => {
-    expect(config('alias').provider['zen-selected'].options).toMatchObject({
+    expect(config('alias').providers['zen-selected'].settings).toMatchObject({
       timeout: 600_000,
       headerTimeout: 120_000,
       chunkTimeout: 120_000
@@ -125,45 +132,48 @@ describe('OpenCode isolated model config', () => {
     'uses the gateway protocol, not model name, for %s',
     (model) => {
       const result = config(model)
-      expect(result.provider['zen-selected'].npm).toBe('@ai-sdk/openai-compatible')
-      expect(result.provider['zen-selected'].models[model].id).toBe(model)
-      expect(result.enabled_providers).toEqual(['zen-selected'])
+      expect(result.providers['zen-selected'].package).toBe('@opencode/ai/providers/openai-compatible')
+      expect(result.providers['zen-selected'].models[model].modelID).toBe(model)
+      expect(result.policies.filter(({ action }) => action === 'provider.use')).toEqual([
+        { action: 'provider.use', resource: '*', effect: 'deny' },
+        { action: 'provider.use', resource: 'zen-selected', effect: 'allow' }
+      ])
     }
   )
   it.each([
-    ['gemini', '@ai-sdk/google'],
-    ['anthropic', '@ai-sdk/anthropic'],
-    ['openai-response', '@ai-sdk/openai']
+    ['gemini', '@opencode/ai/providers/google'],
+    ['anthropic', '@opencode/ai/providers/anthropic'],
+    ['openai-response', '@opencode/ai/providers/openai']
   ])('maps declared %s endpoints', (endpoint, npm) => {
-    expect(config('alias', 'new-api', endpoint).provider['zen-selected'].npm).toBe(npm)
+    expect(config('alias', 'new-api', endpoint).providers['zen-selected'].package).toBe(npm)
   })
   it('has a finite native compaction budget even for a new model alias', () => {
     const result = config('future-model')
-    expect(result.provider['zen-selected'].models['future-model'].limit.context).toBe(128_000)
+    expect(result.providers['zen-selected'].models['future-model'].limit.context).toBe(128_000)
     expect(result.compaction.auto).toBe(true)
-    expect(result.compaction.prune).toBe(true)
-    expect(result.attachment.image).toEqual({
+    expect(result.compaction.keep.tokens).toBeGreaterThan(0)
+    expect(result.media.image).toEqual({
       auto_resize: true,
       max_width: 2000,
       max_height: 2000,
       max_base64_bytes: 5 * 1024 * 1024
     })
-    expect(result.provider['zen-selected'].models['future-model'].modalities.input).not.toContain('pdf')
-    expect(result.agent.title.disable).toBe(true)
-    expect(result.plugin).toEqual([])
-    expect(result.provider['zen-selected'].options.headers.Originator).toBe('zenai_opencode')
+    expect(result.providers['zen-selected'].models['future-model'].capabilities.input).not.toContain('pdf')
+    expect(result.agents.title.disabled).toBe(true)
+    expect(result.plugins).toContain('-opencode.browser')
+    expect(result.providers['zen-selected'].headers.Originator).toBe('zenai_opencode')
   })
 
   it('uses the canonical catalog for a known model, including its separate input limit', () => {
     const capacity = getModelCatalogCapacity('gpt-6.1-sol')!
     const result = config('gpt-6.1-sol')
-    expect(result.provider['zen-selected'].models['gpt-6.1-sol'].limit).toEqual({
+    expect(result.providers['zen-selected'].models['gpt-6.1-sol'].limit).toEqual({
       context: capacity.context,
       input: capacity.input ?? capacity.context,
       output: capacity.output
     })
-    expect((capacity.input ?? capacity.context) - result.compaction.reserved).toBeGreaterThan(800_000)
-    expect((capacity.input ?? capacity.context) - result.compaction.reserved).toBeLessThan(capacity.input)
+    expect((capacity.input ?? capacity.context) - result.compaction.buffer).toBeGreaterThan(800_000)
+    expect((capacity.input ?? capacity.context) - result.compaction.buffer).toBeLessThan(capacity.input)
   })
 
   it('leaves usable space when input capacity is smaller than the allowed output', () => {
@@ -174,9 +184,9 @@ describe('OpenCode isolated model config', () => {
         models: { 'test-lab/small-input': { context: 64_000, input: 8_000, output: 32_000 } }
       })
       const result = config('small-input')
-      const limits = result.provider['zen-selected'].models['small-input'].limit
+      const limits = result.providers['zen-selected'].models['small-input'].limit
       expect(limits).toEqual({ context: 64_000, input: 8_000, output: 32_000 })
-      expect(limits.input - result.compaction.reserved).toBe(6_000)
+      expect(limits.input - result.compaction.buffer).toBe(6_000)
     } finally {
       setModelCapacityCatalog(BUILTIN_MODEL_CAPACITY_CATALOG)
     }
@@ -195,15 +205,15 @@ describe('OpenCode isolated model config', () => {
         skillPaths: [],
         api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' }
       })
-      expect(result.provider['zen-selected'].models['large-model'].limit).toEqual({
+      expect(result.providers['zen-selected'].models['large-model'].limit).toEqual({
         context: 1_000_000,
         input: 1_000_000,
         output: 128_000
       })
-      // v1.19.5's input-limit branch uses reserved; a context/output-only model ignores it.
-      expect(result.compaction.reserved).toBe(40_000)
+      // The v2 buffer reserves output and headroom below the effective input window.
+      expect(result.compaction.buffer).toBe(136_000)
       expect(result.compaction.auto).toBe(true)
-      expect(result.compaction.prune).toBe(true)
+      expect(result.compaction.keep.tokens).toBeGreaterThan(0)
     }
   )
 
@@ -218,11 +228,11 @@ describe('OpenCode isolated model config', () => {
       skillPaths: [],
       api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' }
     })
-    const limits = result.provider['zen-selected'].models['small-model'].limit
+    const limits = result.providers['zen-selected'].models['small-model'].limit
     expect(limits.input).toBe(context)
-    expect(result.compaction.reserved).toBeGreaterThanOrEqual(limits.output)
-    expect(limits.input - result.compaction.reserved).toBeGreaterThanOrEqual(768)
-    expect(result.compaction.preserve_recent_tokens).toBeLessThan(limits.input - result.compaction.reserved)
+    expect(result.compaction.buffer).toBeGreaterThanOrEqual(limits.output)
+    expect(limits.input - result.compaction.buffer).toBeGreaterThanOrEqual(768)
+    expect(result.compaction.keep.tokens).toBeLessThan(limits.input - result.compaction.buffer)
   })
 
   it.each([NaN, Infinity, -1, 0, Number.MAX_VALUE])('uses finite defaults for invalid capacity %s', (value) => {
@@ -236,7 +246,7 @@ describe('OpenCode isolated model config', () => {
       skillPaths: [],
       api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' }
     })
-    expect(result.provider['zen-selected'].models['invalid-model'].limit).toEqual({
+    expect(result.providers['zen-selected'].models['invalid-model'].limit).toEqual({
       context: 128_000,
       input: 128_000,
       output: 16_000
@@ -244,9 +254,9 @@ describe('OpenCode isolated model config', () => {
   })
   it('retains exact Office Skill MCP names, loopback auth and disables OAuth', () => {
     const result = config('gpt-6-sol')
-    expect(result.mcp.mcp__assistant_.url).toBe('http://127.0.0.1:3000/v1/assistant/session-new/mcp')
-    expect(result.mcp.mcp__assistant_.oauth).toBe(false)
-    expect(result.mcp.mcp__browser_.timeout).toBe(15 * 60_000)
+    expect(result.mcp!.servers.mcp__assistant_.url).toBe('http://127.0.0.1:3000/v1/assistant/session-new/mcp')
+    expect(result.mcp!.servers.mcp__assistant_.oauth).toBe(false)
+    expect(result.mcp!.servers.mcp__browser_.timeout.execution).toBe(15 * 60_000)
     expect(`${'mcp__assistant_'}_${'create_file'}`).toBe('mcp__assistant__create_file')
   })
   it('denies mutating tools in plan mode', () => {
@@ -257,19 +267,14 @@ describe('OpenCode isolated model config', () => {
       skillPaths: [],
       api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' }
     })
-    expect(result.permission.edit).toBe('deny')
-    expect(result.permission.bash).toBe('deny')
-    expect(result.permission['mcp__assistant_*']).toBe('deny')
-    expect(result.permission['mcp__assistant__web_search']).toBe('allow')
-    expect(result.permission['mcp__assistant__literature_search']).toBe('allow')
-    expect(result.permission['mcp__assistant__read_paper']).toBe('allow')
-    expect(result.permission['mcp__assistant__read_webpage']).toBe('allow')
-    expect(result.permission['mcp__assistant__environment']).toBe('allow')
-    expect(result.permission['mcp__assistant__skill_status']).toBe('allow')
-    expect(result.permission['mcp__assistant__read_document']).toBe('allow')
+    expect(result.permissions[0]).toEqual({ action: '*', resource: '*', effect: 'deny' })
+    expect(result.mcp).toBeUndefined()
+    for (const tool of ['edit', 'shell', 'execute', 'mcp__assistant__web_search', 'mcp__assistant__read_paper'])
+      expect(evaluate(result.permissions, tool)).toBe('deny')
+    for (const tool of ['read', 'glob', 'grep', 'question']) expect(evaluate(result.permissions, tool)).toBe('allow')
   })
   it.each([undefined, 'default', 'acceptEdits', 'bypassPermissions'] as const)(
-    'inherits native Build defaults for %s while preserving deletion and path approval',
+    'keeps the Build allowlist for %s while preserving deletion and path approval',
     (permissionMode) => {
       const result = buildOpenCodeConfig({
         session: { ...session, configuration: { permission_mode: permissionMode } },
@@ -278,20 +283,49 @@ describe('OpenCode isolated model config', () => {
         skillPaths: [],
         api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' }
       })
-      expect(result.permission['*']).toBeUndefined()
-      expect(result.permission.read).toBeUndefined()
-      expect(result.permission.edit).toBeUndefined()
-      expect(result.permission.external_directory).toMatchObject({ '*': 'ask' })
-      expect(result.permission.bash).toMatchObject({
-        '*': 'allow',
-        'rm *': 'ask',
-        'Remove-Item *': 'ask',
-        'del *': 'ask'
-      })
-      expect(result.permission['mcp__assistant_*']).toBe('allow')
-      expect(result.snapshot).toBe(false)
+      expect(evaluate(result.permissions, 'read')).toBe('allow')
+      expect(evaluate(result.permissions, 'edit')).toBe('allow')
+      expect(evaluate(result.permissions, 'external_directory')).toBe('ask')
+      expect(evaluate(result.permissions, 'shell')).toBe('allow')
+      for (const command of ['rm *', 'Remove-Item *', 'del *'])
+        expect(evaluate(result.permissions, 'shell', command)).toBe('ask')
+      expect(evaluate(result.permissions, 'mcp__assistant__read_paper')).toBe('allow')
+      expect(evaluate(result.permissions, 'execute')).toBe('allow')
+      expect(evaluate(result.permissions, 'webfetch')).toBe('deny')
+      expect(result.snapshots).toBe(false)
+      expect(result.experimental.full_codemode).toBe(false)
+      expect(result.mcp!.servers.mcp__assistant_.codemode).toBe(true)
     }
   )
+  it('selects a native effort for an alias and honors capability overrides', () => {
+    const selected = provider('opaque-alias')
+    const request = {
+      session,
+      provider: selected,
+      modelId: 'opaque-alias',
+      skillPaths: [],
+      effort: 'high',
+      api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' },
+      imageAutoResize: false
+    }
+    const enabled = buildOpenCodeConfig(request)
+    expect(enabled.model).toEqual({ providerID: 'zen-selected', model: 'opaque-alias', variant: 'high' })
+    expect(enabled.providers['zen-selected'].models['opaque-alias'].variants).toContainEqual({ id: 'high' })
+    expect(enabled.providers['zen-selected'].settings.transport).toBe('http')
+    expect(enabled.media.image.auto_resize).toBe(false)
+    expect(buildOpenCodeConfig({ ...request, effort: 'max' }).model.variant).toBe('high')
+    selected.models[0].capabilities = [
+      { type: 'vision', isUserSelected: false },
+      { type: 'reasoning', isUserSelected: false },
+      { type: 'function_calling', isUserSelected: false }
+    ]
+    const disabled = buildOpenCodeConfig(request)
+    expect(disabled.model.variant).toBeUndefined()
+    expect(disabled.providers['zen-selected'].models['opaque-alias']).toMatchObject({
+      capabilities: { input: ['text'], tools: false, reasoning: { supported: false } },
+      variants: []
+    })
+  })
   it('does not inherit personal provider credentials, accounts or unsafe runtime options', () => {
     const env = buildOpenCodeEnvironment(
       {

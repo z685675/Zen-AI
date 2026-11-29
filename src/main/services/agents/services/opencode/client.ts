@@ -47,6 +47,16 @@ export class OpenCodeClient {
     return (await response.json()) as T
   }
 
+  async skills(signal?: AbortSignal) {
+    const result = await this.request<{ data: { id: string; description?: string; path: string }[] }>(
+      '/api/skill',
+      'GET',
+      undefined,
+      signal
+    )
+    return result.data.map(({ id, description, path }) => ({ name: id, description, location: path }))
+  }
+
   async *events(signal: AbortSignal): AsyncGenerator<OpenCodeEvent> {
     const handshake = new AbortController()
     const timer = setTimeout(() => handshake.abort(new Error('OpenCode event handshake timed out')), 15_000)

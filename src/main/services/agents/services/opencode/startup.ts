@@ -3,63 +3,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
-import { OPENCODE_PROVIDER_ID } from './config'
-
-interface StartupProvider {
-  npm?: string
-  name?: string
-  options: { baseURL: string; apiKey?: string; headers?: Record<string, string> }
-  models?: Record<string, { name?: string; limit?: { context: number; input?: number; output: number } }>
-}
-
-const packages: Record<string, string> = {
-  '@ai-sdk/openai-compatible': '@opencode/ai/providers/openai-compatible',
-  '@ai-sdk/openai': '@opencode/ai/providers/openai',
-  '@ai-sdk/anthropic': '@opencode/ai/providers/anthropic',
-  '@ai-sdk/google': '@opencode/ai/providers/google'
-}
-
-/** Startup uses the app gateway and denies tool execution until native permissions and hooks are migrated. */
-export function buildOpenCodeStartupConfig(
-  config: { model?: string; provider: Record<string, StartupProvider> },
-  pluginDirectory: string
-) {
-  const provider = config.provider[OPENCODE_PROVIDER_ID]
-  const providerPackage = packages[provider.npm ?? '@ai-sdk/openai-compatible']
-  if (typeof providerPackage !== 'string') throw new Error('Unsupported OpenCode startup provider')
-  const model = config.model?.slice(OPENCODE_PROVIDER_ID.length + 1)
-  const { baseURL, apiKey, headers } = provider.options
-  return {
-    ...(model && { model: { providerID: OPENCODE_PROVIDER_ID, model } }),
-    providers: {
-      [OPENCODE_PROVIDER_ID]: {
-        name: provider.name,
-        package: providerPackage,
-        settings: { baseURL, apiKey, transport: 'http' },
-        headers,
-        models:
-          provider.models &&
-          Object.fromEntries(Object.entries(provider.models).map(([id, { name, limit }]) => [id, { name, limit }]))
-      }
-    },
-    permissions: [{ action: '*', resource: '*', effect: 'deny' }],
-    policies: [
-      { action: 'provider.use', resource: '*', effect: 'deny' },
-      { action: 'provider.use', resource: OPENCODE_PROVIDER_ID, effect: 'allow' }
-    ],
-    plugins: ['-opencode.browser', pluginDirectory],
-    update: 'disable',
-    share: 'disabled',
-    automations: false,
-    snapshots: false,
-    formatter: false,
-    lsp: false,
-    warming: false,
-    websearch: false,
-    experimental: { full_codemode: false, image_generate: false, video_generate: false }
-  }
-}
-
 /** OpenCode 2.4.2 reads managed settings even with project discovery disabled. */
 export async function assertNoHostOpenCodeConfig(platform = process.platform): Promise<void> {
   const paths =

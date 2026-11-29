@@ -6,7 +6,6 @@ import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -396,9 +395,9 @@ async function main() {
     skillPaths: [path.join(root, 'skill')],
     api: { host: '127.0.0.1', port: gatewayPort, apiKey: 'local-placeholder' }
   })
-  config.provider['zen-selected'].models[`${smokeModel}-2`] = {
-    ...config.provider['zen-selected'].models[smokeModel],
-    id: `${smokeModel}-2`,
+  config.providers['zen-selected'].models[`${smokeModel}-2`] = {
+    ...config.providers['zen-selected'].models[smokeModel],
+    modelID: `${smokeModel}-2`,
     name: 'Second mock model'
   }
   const toolBinDir = path.join(root, 'tools')
@@ -415,12 +414,12 @@ async function main() {
     temporaryDirectory
   )
   const transportEvents: string[] = []
-  const transport = await createOpenCodeGateway(config.provider['zen-selected'].options.baseURL, (_id, event) =>
+  const transport = await createOpenCodeGateway(config.providers['zen-selected'].settings.baseURL, (_id, event) =>
     transportEvents.push(event)
   )
   transport.setOperation('local-smoke-operation')
-  config.provider['zen-selected'].options.baseURL = transport.baseURL
-  config.provider['zen-selected'].options.headers['x-zen-runtime-token'] = transport.token
+  config.providers['zen-selected'].settings.baseURL = transport.baseURL
+  config.providers['zen-selected'].headers['x-zen-runtime-token'] = transport.token
   try {
     const completionPlugin = await prepareOpenCodeOfflineConfig(
       root,
@@ -428,7 +427,7 @@ async function main() {
         ? path.join(packagedResources, 'opencode-runtime')
         : path.resolve(__dirname, '../resources/opencode-runtime')
     )
-    config.plugin = [pathToFileURL(completionPlugin).href]
+    config.plugins.push(completionPlugin)
   } catch (error) {
     clearTimeout(timeout)
     transport.stop()

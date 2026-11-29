@@ -12,7 +12,7 @@ import { getOpenCodeAgentMode } from '../../../../../../packages/shared/agents/o
 import { getModelCapabilities } from '../../../../../../packages/shared/modelCapabilities'
 import { formatApiHost } from '../../../../../../packages/shared/utils/api'
 import { withoutTrailingApiVersion } from '../../../../../../packages/shared/utils/api/utils'
-import { getAutomationProfile, LIGHTWEIGHT_TOOLS } from '../automation/profile'
+import { automationInstructions, getAutomationProfile, LIGHTWEIGHT_TOOLS } from '../automation/profile'
 import { getAgentProtocolBridgeTarget, modelDeclaresAnthropicProtocol } from '../runtime/protocol'
 import { resolveOpenCodeContext } from './context'
 import { getOpenCodeSharedInstructions } from './instructions'
@@ -25,6 +25,34 @@ export function assistantMcpAlias(id: string) {
   return `zen_external_${createHash('sha256').update(id).digest('hex').slice(0, 12)}`
 }
 
+type PermissionEffect = 'allow' | 'ask' | 'deny'
+type PermissionRule = { action: string; resource: string; effect: PermissionEffect }
+
+const rule = (action: string, effect: PermissionEffect, resource = '*'): PermissionRule => ({
+  action,
+  resource,
+  effect
+})
+const denyAll = rule('*', 'deny')
+const readTools = ['glob', 'grep', 'read']
+const blockedNativeTools = [
+  'machine_*',
+  'opencode_worktree_*',
+  'opencode_artifact_*',
+  'opencode_session_*',
+  'opencode_models',
+  'opencode_list_mcp_*',
+  'opencode_read_mcp_resource',
+  'automation_*',
+  'browser*',
+  'generate_image',
+  'generate_video',
+  'websearch',
+  'webfetch',
+  'cd'
+]
+export const BLOCKED_OPENCODE_SKILLS = new Set(['customize-opencode', 'opencode'])
+
 export function buildOpenCodeConfig(input: {
   session: GetAgentSessionResponse
   provider: Provider
@@ -34,32 +62,54 @@ export function buildOpenCodeConfig(input: {
   effort?: string
   inputDirectory?: string
   integrationIds?: string[]
+  imageAutoResize?: boolean
 }) {
   const { session, provider, modelId } = input
-  const lightweight = Boolean(getAutomationProfile(session))
+  const automation = getAutomationProfile(session)
+  const lightweight = Boolean(automation)
+  const readOnly = !lightweight && getOpenCodeAgentMode(session.configuration?.permission_mode) === 'plan'
+  const build = !lightweight && !readOnly
   const host = ['0.0.0.0', '::'].includes(input.api.host) ? '127.0.0.1' : input.api.host
   const apiBase = `http://${host.includes(':') ? `[${host}]` : host}:${input.api.port}`
   const model = provider.models.find((candidate) => candidate.id === modelId)
-  const capabilities = getModelCapabilities({ id: modelId, provider: provider.id })
-  const userVision = model?.capabilities?.find((value) => value.type === 'vision')?.isUserSelected
-  const modalities = capabilities?.input_modalities ?? ['text', 'image']
+  const catalog = getModelCapabilities({ id: modelId, provider: provider.id })
+  const userCapability = (type: string) => model?.capabilities?.find((value) => value.type === type)?.isUserSelected
+  const modalities = catalog?.input_modalities ?? ['text', 'image']
+  const vision = userCapability('vision')
   const inputModalities =
-    userVision === true
-      ? [...new Set([...modalities, 'image'])]
-      : userVision === false
-        ? modalities.filter((type) => type !== 'image')
-        : modalities
-  const supportsReasoning =
-    model?.capabilities?.find((value) => value.type === 'reasoning')?.isUserSelected ?? capabilities?.reasoning ?? true
+    vision === undefined
+      ? modalities
+      : vision
+        ? [...new Set([...modalities, 'image'])]
+        : modalities.filter((value) => value !== 'image')
+  const supportsReasoning = userCapability('reasoning') ?? catalog?.reasoning ?? true
   const endpoint = getAgentProtocolBridgeTarget(provider, model)
-  const npm =
-    modelDeclaresAnthropicProtocol(model) || (!endpoint && provider.type === 'anthropic')
-      ? '@ai-sdk/anthropic'
-      : endpoint === 'gemini'
-        ? '@ai-sdk/google'
-        : endpoint === 'openai-responses'
-          ? '@ai-sdk/openai'
-          : '@ai-sdk/openai-compatible'
+  const anthropic = modelDeclaresAnthropicProtocol(model) || (!endpoint && provider.type === 'anthropic')
+  const packageName = anthropic
+    ? 'anthropic'
+    : endpoint === 'gemini'
+      ? 'google'
+      : endpoint === 'openai-responses'
+        ? 'openai'
+        : 'openai-compatible'
+  const baseURL =
+    endpoint === 'gemini'
+      ? formatApiHost(withoutTrailingApiVersion(provider.apiHost), true, 'v1beta')
+      : formatApiHost(anthropic ? provider.anthropicApiHost || provider.apiHost : provider.apiHost)
+  const efforts = supportsReasoning
+    ? [
+        ...new Set(
+          (catalog?.reasoning_efforts ?? ['low', 'medium', 'high']).filter(
+            (value) => value !== 'default' && /^[\w-]+$/.test(value)
+          )
+        )
+      ]
+    : []
+  const requestedEfforts =
+    input.effort === 'max' || input.effort === 'xhigh'
+      ? [input.effort, input.effort === 'max' ? 'xhigh' : 'max', 'high']
+      : [input.effort]
+  const variant = requestedEfforts.find((value) => value !== undefined && efforts.includes(value))
   const {
     context,
     input: inputLimit,
@@ -67,198 +117,193 @@ export function buildOpenCodeConfig(input: {
     reserved,
     usableInput
   } = resolveOpenCodeContext({ ...model, id: modelId, provider: provider.id })
-  // v1.19.5 applies compaction.reserved only when limit.input is present.
-  // The total window also bounds input when no separate input limit is known.
-  // Reserve output plus compaction headroom, without exhausting small windows.
-  // The pinned native runtime defaults to at most 32K per generation even
-  // when model metadata permits more. Preserve that metadata, but reserve
-  // the native request budget rather than unnecessarily shrinking input.
   const allowedRoots = [
     ...session.accessible_paths,
     ...input.skillPaths,
     ...(input.inputDirectory ? [input.inputDirectory] : [])
   ]
-  const externalDirectories = Object.fromEntries(
-    allowedRoots.map((root) => [path.resolve(root).replaceAll('\\', '/') + '/**', 'allow'])
+  const directories = allowedRoots.map((root) =>
+    rule('external_directory', 'allow', `${path.resolve(root).replaceAll('\\', '/')}/**`)
   )
-  const readOnly = getOpenCodeAgentMode(session.configuration?.permission_mode) === 'plan'
-  const integrationIds = readOnly || lightweight ? [] : (input.integrationIds ?? [])
-  const mcp = (name: string, route: string, integrationId?: string) =>
+  const protectedReads = ['*.env', '*.env.*'].map((resource) => rule('read', 'ask', resource))
+  const shellRules = ['rm', 'rmdir', 'del', 'erase', 'rd', 'Remove-Item'].flatMap((command) =>
+    [command, `${command} *`, `* ${command} *`, `*/${command} *`, `*\\${command} *`].map((pattern) =>
+      rule('shell', 'ask', pattern)
+    )
+  )
+  const permissions = [
+    denyAll,
+    ...(lightweight
+      ? LIGHTWEIGHT_TOOLS.map((tool) => rule(`mcp__assistant__${tool}`, 'allow'))
+      : [
+          ...[...readTools, 'question'].map((tool) => rule(tool, 'allow')),
+          ...protectedReads,
+          ...(build
+            ? [
+                ...[
+                  'edit',
+                  'write',
+                  'patch',
+                  'shell',
+                  'skill',
+                  'execute',
+                  'todowrite',
+                  'mcp__assistant_*',
+                  'mcp__browser_*'
+                ].map((tool) => rule(tool, 'allow')),
+                rule('external_directory', 'ask'),
+                rule('zen_external_*', 'ask'),
+                ...shellRules,
+                rule('shell', 'deny', 'opencode api *')
+              ]
+            : []),
+          ...directories
+        ]),
+    ...blockedNativeTools.map((tool) => rule(tool, 'deny')),
+    ...Array.from(BLOCKED_OPENCODE_SKILLS, (skill) => rule('skill', 'deny', skill))
+  ]
+  const system = automation ? automationInstructions(automation) : getOpenCodeSharedInstructions(session)
+  const integrationIds = build ? (input.integrationIds ?? []) : []
+  const mcp = (name: string, route: 'assistant' | 'browser', integrationId?: string) =>
     [
       name,
       {
-        type: 'remote',
+        type: 'remote' as const,
         url: `${apiBase}/v1/${route}/${encodeURIComponent(session.id)}${integrationId ? `/integrations/${encodeURIComponent(integrationId)}` : ''}/mcp`,
-        headers: { Authorization: `Bearer ${input.api.apiKey}` },
-        oauth: false,
-        enabled: true,
-        // Login/CAPTCHA handoff can legitimately take longer than a normal
-        // file tool. The overall task deadline still bounds this wait.
-        timeout: route === 'browser' ? 15 * 60_000 : integrationId ? 12_000 : 120_000
+        headers: { Authorization: `Bearer ${input.api.apiKey}` } as Record<string, string>,
+        oauth: false as const,
+        protocol: 'legacy' as const,
+        codemode: build,
+        timeout: { execution: route === 'browser' ? 15 * 60_000 : integrationId ? 12_000 : 120_000 }
       }
     ] as const
   return {
     $schema: 'https://opencode.ai/config.json',
-    model: `${OPENCODE_PROVIDER_ID}/${modelId}`,
-    small_model: `${OPENCODE_PROVIDER_ID}/${modelId}`,
-    enabled_providers: [OPENCODE_PROVIDER_ID],
-    autoupdate: false,
-    share: 'disabled',
-    plugin: [] as string[],
-    snapshot: false,
-    lsp: false,
-    formatter: false,
-    agent: {
-      title: { disable: true },
-      general: { prompt: getOpenCodeSharedInstructions(session), permission: { task: 'deny' } },
-      explore: {
-        prompt: `${getOpenCodeSharedInstructions(session)}\n\nYour role is exploration: inspect authorized sources and report findings with locations. Do not modify files, execute writes or create deliverables.`,
-        permission: {
-          task: 'deny',
-          edit: 'deny',
-          bash: 'deny',
-          'mcp__assistant_*': 'deny',
-          'mcp__browser_*': 'deny',
-          'zen_external_*': 'deny'
+    model: { providerID: OPENCODE_PROVIDER_ID, model: modelId, ...(variant ? { variant } : {}) },
+    default_agent: lightweight ? 'zen-lightweight' : readOnly ? 'plan' : 'build',
+    providers: {
+      [OPENCODE_PROVIDER_ID]: {
+        package: `@opencode/ai/providers/${packageName}`,
+        name: 'Zen AI selected Provider',
+        env: [] as string[],
+        settings: {
+          baseURL,
+          ...(provider.apiKey ? { apiKey: provider.apiKey } : {}),
+          transport: 'http' as const,
+          timeout: OPENCODE_REQUEST_TIMEOUT_MS,
+          headerTimeout: OPENCODE_HEADERS_TIMEOUT_MS,
+          chunkTimeout: OPENCODE_STREAM_CHUNK_TIMEOUT_MS
+        },
+        headers: {
+          ...Object.fromEntries(
+            Object.entries(provider.extra_headers ?? {}).filter(([, value]) => typeof value === 'string')
+          ),
+          'User-Agent': `ZenAI-OpenCode/${OPENCODE_VERSION}`,
+          Originator: 'zenai_opencode',
+          'X-Zen-Session-Id': session.id
+        } as Record<string, string>,
+        models: {
+          [modelId]: {
+            modelID: modelId,
+            name: model?.name || modelId,
+            capabilities: {
+              input: inputModalities,
+              output: catalog?.output_modalities ?? ['text'],
+              tools: userCapability('function_calling') ?? catalog?.tools ?? true,
+              reasoning: supportsReasoning
+                ? { supported: true as const, effort: efforts }
+                : { supported: false as const },
+              ...(catalog?.temperature === undefined ? {} : { temperature: catalog.temperature })
+            },
+            // Native reasoning metadata supplies each protocol's request settings.
+            variants: efforts.map((id) => ({ id })),
+            limit: { context, input: inputLimit, output }
+          }
         }
+      }
+    },
+    policies: [
+      { action: 'provider.use', resource: '*', effect: 'deny' },
+      { action: 'provider.use', resource: OPENCODE_PROVIDER_ID, effect: 'allow' },
+      ...blockedNativeTools.map((tool) => ({ action: 'tool.use', resource: `${tool}:*`, effect: 'deny' })),
+      { action: 'tool.use', resource: 'shell:opencode api *', effect: 'deny' },
+      ...Array.from(BLOCKED_OPENCODE_SKILLS, (skill) => ({ action: 'skill.use', resource: skill, effect: 'deny' }))
+    ],
+    plugins: [
+      '-opencode.browser',
+      '-opencode.tools',
+      '-opencode.tool.artifact',
+      '-opencode.tool.machine',
+      '-opencode.tool.session-search',
+      '-opencode.tool.session-interrupt',
+      '-opencode.tools.mcp-events',
+      '-opencode.tools.mcp-resources'
+    ] as Array<
+      string | { package: string; options: { mode: string; subagentConcurrency: number; subagentTurnLimit: number } }
+    >,
+    permissions,
+    agents: {
+      build: {
+        system,
+        permissions: [
+          rule('subagent', 'deny'),
+          ...(build ? [rule('subagent', 'ask', 'general'), rule('subagent', 'allow', 'explore')] : [])
+        ]
       },
+      plan: { system },
+      title: { disabled: true },
+      explore: {
+        system: `${system}\n\nInspect authorized sources and report findings. Use only glob, grep and read.`,
+        permissions: [denyAll, ...readTools.map((tool) => rule(tool, 'allow')), ...protectedReads]
+      },
+      general: { system, permissions: [rule('subagent', 'deny')] },
+      'zen-lightweight': { system, mode: 'primary', permissions: [rule('execute', 'deny')] },
       'zen-loop-summary': {
         description: 'Finish an interrupted task from existing evidence',
         hidden: true,
         mode: 'primary',
         steps: 1,
-        permission: { '*': 'deny' }
+        permissions: [denyAll]
       }
     },
-    instructions: [],
-    skills: { paths: lightweight ? [] : input.skillPaths, urls: [] },
-    // Use the native image normalizer, not a second lossy preprocessing chain.
-    attachment: {
-      image: { auto_resize: true, max_width: 2000, max_height: 2000, max_base64_bytes: 5 * 1024 * 1024 }
-    },
-    compaction: {
-      auto: true,
-      prune: true,
-      reserved,
-      preserve_recent_tokens: Math.min(8_000, Math.floor(usableInput / 4))
-    },
-    provider: {
-      [OPENCODE_PROVIDER_ID]: {
-        npm,
-        name: 'Zen AI selected Provider',
-        env: [],
-        options: {
-          baseURL:
-            endpoint === 'gemini'
-              ? formatApiHost(withoutTrailingApiVersion(provider.apiHost), true, 'v1beta')
-              : npm === '@ai-sdk/anthropic'
-                ? formatApiHost(provider.anthropicApiHost || provider.apiHost)
-                : formatApiHost(provider.apiHost),
-          apiKey: provider.apiKey || undefined,
-          headers: {
-            ...provider.extra_headers,
-            'User-Agent': `ZenAI-OpenCode/${OPENCODE_VERSION}`,
-            Originator: 'zenai_opencode',
-            'X-Zen-Session-Id': session.id
-          },
-          timeout: OPENCODE_REQUEST_TIMEOUT_MS,
-          headerTimeout: OPENCODE_HEADERS_TIMEOUT_MS,
-          chunkTimeout: OPENCODE_STREAM_CHUNK_TIMEOUT_MS
+    mcp: readOnly
+      ? undefined
+      : {
+          servers: Object.fromEntries(
+            lightweight
+              ? [mcp('mcp__assistant_', 'assistant')]
+              : build
+                ? [
+                    mcp('mcp__assistant_', 'assistant'),
+                    mcp('mcp__browser_', 'browser'),
+                    ...integrationIds.map((id) => mcp(assistantMcpAlias(id), 'assistant', id))
+                  ]
+                : []
+          )
         },
-        models: {
-          [modelId]: {
-            id: modelId,
-            name: model?.name || modelId,
-            attachment: inputModalities.some((type) => type !== 'text'),
-            tool_call:
-              model?.capabilities?.find((value) => value.type === 'function_calling')?.isUserSelected ??
-              capabilities?.tools ??
-              true,
-            reasoning: supportsReasoning,
-            ...(capabilities?.temperature !== undefined ? { temperature: capabilities.temperature } : {}),
-            ...(capabilities?.structured_output !== undefined
-              ? { structured_output: capabilities.structured_output }
-              : {}),
-            limit: { context, input: inputLimit, output },
-            modalities: {
-              input: inputModalities,
-              output: capabilities?.output_modalities ?? ['text']
-            },
-            ...(supportsReasoning &&
-            /gpt|^o\d|codex/i.test(modelId) &&
-            input.effort &&
-            (!capabilities?.reasoning_efforts || capabilities.reasoning_efforts.includes(input.effort))
-              ? { options: { reasoningEffort: input.effort } }
-              : {})
-          }
-        }
+    skills: lightweight ? [] : input.skillPaths,
+    media: {
+      image: {
+        auto_resize: input.imageAutoResize ?? true,
+        max_width: 2000,
+        max_height: 2000,
+        max_base64_bytes: 5 * 1024 * 1024
       }
     },
-    // MCP naming deliberately matches existing Skill instructions.
-    mcp: Object.fromEntries(
-      lightweight
-        ? [mcp('mcp__assistant_', 'assistant')]
-        : [
-            mcp('mcp__assistant_', 'assistant'),
-            mcp('mcp__browser_', 'browser'),
-            ...integrationIds.map((id) => mcp(assistantMcpAlias(id), 'assistant', id))
-          ]
-    ),
-    permission: {
-      // Inherit native agent defaults, including .env protection and doom-loop
-      // approval. Do not turn Build into a second ask-for-every-tool policy.
-      skill: { '*': 'allow', 'customize-opencode': 'deny' },
-      external_directory: { '*': 'ask', ...externalDirectories },
-      websearch: 'deny',
-      'mcp__assistant_*': readOnly ? 'deny' : 'allow',
-      'mcp__browser_*': readOnly ? 'deny' : 'allow',
-      'zen_external_*': readOnly || lightweight ? 'deny' : 'ask',
-      mcp__assistant__web_search: 'allow',
-      mcp__assistant__literature_search: 'allow',
-      mcp__assistant__read_paper: 'allow',
-      mcp__assistant__read_webpage: 'allow',
-      mcp__assistant__environment: 'allow',
-      mcp__assistant__skill_status: 'allow',
-      mcp__assistant__read_document: 'allow',
-      // Native permission patterns, not a second command parser or a sandbox.
-      // Ordinary automatic tasks remain automatic; common deletion commands still ask.
-      bash: readOnly
-        ? 'deny'
-        : {
-            '*': 'allow',
-            ...Object.fromEntries(
-              ['rm', 'rmdir', 'del', 'erase', 'rd', 'Remove-Item', 'remove-item', 'REMOVE-ITEM', 'DEL', 'RD'].flatMap(
-                (command) => [
-                  [command, 'ask'],
-                  [`${command} *`, 'ask'],
-                  [`* ${command} *`, 'ask'],
-                  [`*/${command} *`, 'ask'],
-                  [`*\\${command} *`, 'ask']
-                ]
-              )
-            )
-          },
-      ...(readOnly ? { edit: 'deny' } : {}),
-      question: lightweight ? 'deny' : 'allow',
-      task: { '*': 'deny', general: readOnly ? 'deny' : 'ask', explore: 'ask' },
-      ...(lightweight
-        ? {
-            '*': 'deny',
-            read: 'deny',
-            glob: 'deny',
-            grep: 'deny',
-            skill: 'deny',
-            external_directory: 'deny',
-            bash: 'deny',
-            edit: 'deny',
-            'mcp__assistant_*': 'deny',
-            'mcp__browser_*': 'deny',
-            ...Object.fromEntries(LIGHTWEIGHT_TOOLS.map((tool) => [`mcp__assistant__${tool}`, 'allow']))
-          }
-        : {})
-    }
+    compaction: { auto: true, buffer: reserved, keep: { tokens: Math.min(8_000, Math.floor(usableInput / 4)) } },
+    update: 'disable',
+    share: 'disabled',
+    automations: false,
+    snapshots: false,
+    formatter: false,
+    lsp: false,
+    warming: false,
+    websearch: false,
+    experimental: { full_codemode: false, image_generate: false, video_generate: false, subagent_depth: 1 }
   }
 }
+
+export type OpenCodeConfig = ReturnType<typeof buildOpenCodeConfig>
 
 export function buildOpenCodeEnvironment(
   base: NodeJS.ProcessEnv,

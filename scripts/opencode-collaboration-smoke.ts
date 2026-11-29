@@ -9,7 +9,6 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -218,11 +217,9 @@ async function main() {
     api: { host: '127.0.0.1', port, apiKey: 'synthetic-placeholder' },
     integrationIds: [testMcpId]
   })
-  config.mcp = { [alias]: config.mcp[alias] }
-  Object.assign(config.permission, { read: { '*': 'ask' } })
-  config.plugin = [
-    pathToFileURL(await prepareOpenCodeOfflineConfig(root, path.resolve('resources/opencode-runtime'))).href
-  ]
+  config.mcp!.servers = { [alias]: config.mcp!.servers[alias] }
+  config.permissions.push({ action: 'read', resource: '*', effect: 'ask' })
+  config.plugins.push(await prepareOpenCodeOfflineConfig(root, path.resolve('resources/opencode-runtime')))
   const password = randomBytes(20).toString('hex')
   const env = buildOpenCodeEnvironment(process.env, root, password)
   env.OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS = 'true'
