@@ -57,6 +57,26 @@ function polishTextShape(shape: string): string {
   )
 }
 
+function fixTableShapeIds(xml: string): string {
+  // The converter numbers tables separately from other shapes, so their IDs can collide.
+  const ids = new Map<number, number>()
+  let maxId = 0
+  for (const [, value] of xml.matchAll(/<p:cNvPr\b[^>]*\bid="(\d+)"/g)) {
+    const id = Number(value)
+    ids.set(id, (ids.get(id) ?? 0) + 1)
+    maxId = Math.max(maxId, id)
+  }
+  return xml.replace(/<p:graphicFrame\b[\s\S]*?<\/p:graphicFrame>/g, (frame) => {
+    if (!/<a:tbl\b/.test(frame)) return frame
+    return frame.replace(/(<p:cNvPr\b[^>]*\bid=")(\d+)"/, (match, start: string, value: string) => {
+      const id = Number(value)
+      const count = ids.get(id) ?? 0
+      if (count < 2) return match
+      ids.set(id, count - 1)
+      return start + ++maxId + '"'
+    })
+  })
+}
 function updateImageReferences(zip: AdmZip, renamed: Map<string, string>) {
   for (const { entryName } of zip.getEntries()) {
     if (!entryName.endsWith('.rels')) continue
@@ -94,7 +114,7 @@ export async function postProcessCjkSafePptx(buffer: Buffer, signal?: AbortSigna
     const name = entry.entryName
     if (/^ppt\/slides\/slide\d+\.xml$/.test(name)) {
       const xml = zip.readAsText(entry)
-      const updated = xml.replace(/<p:sp\b[\s\S]*?<\/p:sp>/g, polishTextShape)
+      const updated = fixTableShapeIds(xml).replace(/<p:sp\b[\s\S]*?<\/p:sp>/g, polishTextShape)
       if (updated !== xml) zip.updateFile(entry, Buffer.from(updated))
     } else if (/^ppt\/media\/[^/]+\.png$/i.test(name) && entry.header.size > LARGE_PNG_BYTES) {
       const image = sharp(entry.getData())
