@@ -6696,11 +6696,6 @@
           "name": "Warm Silk"
         }
       },
-      "route_transition": {
-        "crossfade": "Crossfade",
-        "instant": "Instant",
-        "title": "Page transitions"
-      },
       "system": "System",
       "title": "Theme",
       "window": {

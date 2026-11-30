@@ -6587,11 +6587,6 @@
           "name": "Zen Paper"
         }
       },
-      "route_transition": {
-        "crossfade": "Estompare",
-        "instant": "Schimbare instantanee",
-        "title": "Tranziții între pagini"
-      },
       "system": "Sistem",
       "title": "Temă",
       "window": {

@@ -1,9 +1,5 @@
-import { flushSync } from 'react-dom'
-
 export const UI_THEME_PRESETS = ['codex', 'zen-paper'] as const
 export type UiThemePreset = (typeof UI_THEME_PRESETS)[number]
-export const UI_ROUTE_TRANSITIONS = ['crossfade', 'instant'] as const
-export type UiRouteTransition = (typeof UI_ROUTE_TRANSITIONS)[number]
 
 const EVENT_NAME = 'zen-ui-preference-changed'
 
@@ -42,32 +38,3 @@ const sidebarStates = ['expanded', 'collapsed'] as const
 export const uiThemePreset = preference('theme-preset', 'codex', UI_THEME_PRESETS)
 export const uiSidebar = preference('sidebar', 'expanded', sidebarStates)
 export const uiPaintingsSidebar = preference('paintings-sidebar', 'collapsed', sidebarStates)
-export const uiRouteTransition = preference('route-transition', 'crossfade', UI_ROUTE_TRANSITIONS)
-
-function isNativeOverlayRoute(path: string): boolean {
-  return path === '/paintings' || path.startsWith('/paintings/')
-}
-
-export function runRouteTransition(currentPath: string, targetPath: string, commit: () => void): void {
-  const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown }
-  const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false
-  const currentGroup = currentPath.split('/')[1] || 'chat'
-  const targetGroup = targetPath.split('/')[1] || 'chat'
-
-  if (
-    uiRouteTransition.get() !== 'crossfade' ||
-    prefersReducedMotion ||
-    typeof doc.startViewTransition !== 'function' ||
-    currentGroup === targetGroup ||
-    isNativeOverlayRoute(currentPath) ||
-    isNativeOverlayRoute(targetPath)
-  ) {
-    commit()
-    return
-  }
-
-  doc.startViewTransition(() => {
-    // eslint-disable-next-line @eslint-react/dom/no-flush-sync -- Commit the route before Chromium captures the new view.
-    flushSync(commit)
-  })
-}

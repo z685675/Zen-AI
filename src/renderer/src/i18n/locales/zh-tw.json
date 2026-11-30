@@ -6696,11 +6696,6 @@
           "name": "羊脂暖杏"
         }
       },
-      "route_transition": {
-        "crossfade": "淡入淡出",
-        "instant": "直接切換",
-        "title": "頁面切換動畫"
-      },
       "system": "系統",
       "title": "主題",
       "window": {

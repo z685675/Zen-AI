@@ -6587,11 +6587,6 @@
           "name": "Zen Paper"
         }
       },
-      "route_transition": {
-        "crossfade": "Mờ dần",
-        "instant": "Chuyển ngay",
-        "title": "Hiệu ứng chuyển trang"
-      },
       "system": "Hệ thống",
       "title": "Chủ đề",
       "window": {

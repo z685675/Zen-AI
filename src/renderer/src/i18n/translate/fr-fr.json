@@ -6587,11 +6587,6 @@
           "name": "Zen Paper"
         }
       },
-      "route_transition": {
-        "crossfade": "Fondu enchaîné",
-        "instant": "Changement instantané",
-        "title": "Transitions de page"
-      },
       "system": "Système",
       "title": "Thème",
       "window": {

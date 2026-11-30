@@ -6587,11 +6587,6 @@
           "name": "Zen Paper"
         }
       },
-      "route_transition": {
-        "crossfade": "Плавный переход",
-        "instant": "Мгновенное переключение",
-        "title": "Переходы между страницами"
-      },
       "system": "Системная",
       "title": "Тема",
       "window": {

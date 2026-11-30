@@ -5,7 +5,6 @@ import { useAllSessions } from '@renderer/hooks/agents/useAllSessions'
 import { modelGenerating } from '@renderer/hooks/useRuntime'
 import { useEnableDeveloperMode } from '@renderer/hooks/useSettings'
 import { useDshPreviewStatus } from '@renderer/services/DshPreviewService'
-import { runRouteTransition } from '@renderer/services/UiThemePresetService'
 import store, { useAppDispatch, useAppSelector } from '@renderer/store'
 import { selectAllTopics } from '@renderer/store/assistants'
 import { setActiveAgentId, setActiveSessionIdAction } from '@renderer/store/runtime'
@@ -17,8 +16,6 @@ import { useTranslation } from 'react-i18next'
 import { Link, NavLink, type NavLinkProps, useLocation, useNavigate } from 'react-router-dom'
 
 function SidebarLink(props: NavLinkProps) {
-  const { pathname } = useLocation()
-  const navigate = useNavigate()
   return (
     <NavLink
       {...props}
@@ -26,12 +23,6 @@ function SidebarLink(props: NavLinkProps) {
         if (store.getState().runtime.generating) {
           event.preventDefault()
           void modelGenerating().catch(() => {})
-          return
-        }
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
-        if (typeof props.to === 'string') {
-          event.preventDefault()
-          runRouteTransition(pathname, props.to, () => navigate(props.to as string))
         }
       }}
     />

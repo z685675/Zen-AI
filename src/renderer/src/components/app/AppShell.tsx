@@ -9,25 +9,21 @@ import { useFullscreen } from '@renderer/hooks/useFullscreen'
 import { useMCPServers } from '@renderer/hooks/useMCPServers'
 import { modelGenerating } from '@renderer/hooks/useRuntime'
 import { useShortcutDisplay } from '@renderer/hooks/useShortcuts'
-import { runRouteTransition, uiRouteTransition } from '@renderer/services/UiThemePresetService'
 import store from '@renderer/store'
 import { ThemeMode } from '@renderer/types'
 import { Popover, Tooltip } from 'antd'
 import { Bell, Check, Monitor, Moon, Palette, PanelLeftClose, PanelLeftOpen, Search, Settings, Sun } from 'lucide-react'
-import { type PropsWithChildren, useState, useSyncExternalStore } from 'react'
+import { type PropsWithChildren, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router-dom'
 
 import WindowControls from '../WindowControls'
 import UnifiedSidebar from './UnifiedSidebar'
 
 function TitlebarActions() {
   const { t } = useTranslation()
-  const { pathname } = useLocation()
-  const navigate = useNavigate()
   const { unreadCount } = useAnnouncements()
   const { preset, setPreset, settedTheme, setTheme } = useTheme()
-  const routeTransition = useSyncExternalStore(uiRouteTransition.subscribe, uiRouteTransition.get)
   const searchShortcut = useShortcutDisplay('search_message')
   const [appearanceOpen, setAppearanceOpen] = useState(false)
   const searchLabel = t('chat.assistant.search.placeholder')
@@ -36,15 +32,11 @@ function TitlebarActions() {
     preset === 'codex' ? t('settings.theme.preset.codex.name') : t('settings.theme.preset.zen-paper.name')
   const appearanceTooltip = `${t('settings.theme.preset.title')} · ${presetName}`
 
-  const handleTransitionNav = (to: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
+  const guardNavigation = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (store.getState().runtime.generating) {
       event.preventDefault()
       void modelGenerating().catch(() => {})
-      return
     }
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
-    event.preventDefault()
-    runRouteTransition(pathname, to, () => navigate(to))
   }
 
   const appearanceContent = (
@@ -100,30 +92,6 @@ function TitlebarActions() {
           })}
         </div>
       </div>
-      <div className="zen-appearance-divider" />
-      <div className="zen-appearance-section">
-        <div className="zen-appearance-label">{t('settings.theme.route_transition.title')}</div>
-        <div
-          className="zen-appearance-modes zen-appearance-modes-two"
-          role="group"
-          aria-label={t('settings.theme.route_transition.title')}>
-          {(
-            [
-              { mode: 'crossfade', label: t('settings.theme.route_transition.crossfade') },
-              { mode: 'instant', label: t('settings.theme.route_transition.instant') }
-            ] as const
-          ).map(({ mode, label }) => (
-            <button
-              key={mode}
-              type="button"
-              className="zen-appearance-mode-btn"
-              aria-pressed={routeTransition === mode}
-              onClick={() => uiRouteTransition.set(mode)}>
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
     </div>
   )
 
@@ -145,7 +113,7 @@ function TitlebarActions() {
           to="/announcements"
           className="zen-titlebar-icon"
           aria-label={t('announcements.title')}
-          onClick={handleTransitionNav('/announcements')}>
+          onClick={guardNavigation}>
           <Bell size={15} strokeWidth={1.75} />
           {unreadCount > 0 && (
             <span className="zen-titlebar-unread tabular-nums">{unreadCount > 9 ? '9+' : unreadCount}</span>
@@ -178,7 +146,7 @@ function TitlebarActions() {
           to="/settings"
           className="zen-titlebar-icon"
           aria-label={t('settings.title')}
-          onClick={handleTransitionNav('/settings')}>
+          onClick={guardNavigation}>
           <Settings size={15} strokeWidth={1.75} />
         </NavLink>
       </Tooltip>
@@ -191,7 +159,6 @@ export function AppShell({ children }: PropsWithChildren) {
   const isFullscreen = useFullscreen()
   const { pathname } = useLocation()
   const { activedMcpServers } = useMCPServers()
-  const routeTransition = useSyncExternalStore(uiRouteTransition.subscribe, uiRouteTransition.get)
   const { t } = useTranslation()
   if (!shell) return null
   const { collapsed, toggleSidebar, setTitleSlot } = shell
@@ -202,7 +169,7 @@ export function AppShell({ children }: PropsWithChildren) {
     (pathname === '/' || pathname === '/new-assistant' || pathname === '/internal-assistant')
 
   return (
-    <div className="zen-app-shell" data-sidebar-collapsed={collapsed} data-route-transition={routeTransition}>
+    <div className="zen-app-shell" data-sidebar-collapsed={collapsed}>
       <header className="zen-titlebar" data-traffic-lights={isMac && !isFullscreen}>
         <Tooltip title={toggleLabel} placement="bottom">
           <button
