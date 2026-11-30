@@ -269,6 +269,10 @@ export class OpenCodeProcess {
           return getTurnSignal()
         },
         readOnly,
+        vision:
+          runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.models?.[
+            runtimeConfig.model?.model
+          ]?.capabilities?.input?.includes('image'),
         onFileWrite: async (file, backup) => this.fileChangeTurn?.productWrite(file, backup),
         onFileBackup: async (file, backup) => this.fileChangeTurn?.backedUp(file, backup),
         onFilesPresented: async (files) => this.fileChangeTurn?.presented(files),

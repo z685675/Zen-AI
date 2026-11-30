@@ -42,6 +42,13 @@ import {
 } from './assistantDocumentStyles'
 import { createDocxBuffer } from './assistantDocx'
 import { writeAssistantOutput } from './assistantFileSafety'
+import {
+  buildHtmlPptxReference,
+  callHtmlPptxTool,
+  EXPORT_HTML_TO_PPTX_TOOL,
+  isHtmlPptxTool,
+  PREVIEW_HTML_SLIDES_TOOL
+} from './assistantHtmlPptxTool'
 import { PaperReadError } from './assistantLiterature'
 import { validatePptxVisibleContent } from './assistantOfficeQuality'
 import {
@@ -154,6 +161,11 @@ const INSPECT_PPTX_TEMPLATE_TOOL: Tool = {
   inputSchema: {
     type: 'object',
     properties: {
+      render_reference_preview: {
+        type: 'boolean',
+        description:
+          'Build mode: save reference thumbnails and candidate logo/background assets for HTML deck creation.'
+      },
       file_path: {
         type: 'string',
         description: 'Authorized source .pptx path inside the current workspace or allowed user directory.'
@@ -946,6 +958,9 @@ class AssistantServer {
         NAVIGATE_TOOL,
         DIAGNOSE_TOOL,
         INSPECT_PPTX_TEMPLATE_TOOL,
+        ...(this.product && !this.product.readOnly && process.env.ZEN_PPTX_HTML_ENGINE !== '0'
+          ? [PREVIEW_HTML_SLIDES_TOOL, EXPORT_HTML_TO_PPTX_TOOL]
+          : []),
         this.product
           ? {
               ...CREATE_FILE_TOOL,
@@ -1010,9 +1025,11 @@ class AssistantServer {
           throw new Error('Background tasks cannot overwrite existing files')
         if (
           this.product?.readOnly &&
-          ['create_file', 'ocr_file', 'python_execute', 'prepare_file_copy', 'backup_file', 'navigate'].includes(
-            toolName
-          )
+          (isHtmlPptxTool(toolName) ||
+            (toolName === 'inspect_pptx_template' && args.render_reference_preview === true) ||
+            ['create_file', 'ocr_file', 'python_execute', 'prepare_file_copy', 'backup_file', 'navigate'].includes(
+              toolName
+            ))
         )
           throw new Error('Plan mode does not permit mutating tools')
         if (this.product && ASSISTANT_PRODUCT_TOOLS.some((tool) => tool.name === toolName)) {
@@ -1038,7 +1055,13 @@ class AssistantServer {
             result = await this.diagnose(args)
             break
           case 'inspect_pptx_template':
-            result = await this.inspectPptxTemplate(args)
+            result = await this.inspectPptxTemplate(args, extra.signal)
+            break
+          case 'preview_html_slides':
+          case 'export_html_to_pptx':
+            if (!this.product || process.env.ZEN_PPTX_HTML_ENGINE === '0')
+              throw new McpError(ErrorCode.MethodNotFound, 'HTML PPTX tools are not available')
+            result = await callHtmlPptxTool(toolName, args, this.allowedRoots, this.product, extra.signal)
             break
           case 'create_file':
             result = await this.createFile(args as CreateFileArgs)
@@ -1628,7 +1651,7 @@ class AssistantServer {
     }
   }
 
-  private async inspectPptxTemplate(args: Record<string, unknown>) {
+  private async inspectPptxTemplate(args: Record<string, unknown>, signal: AbortSignal) {
     const filePathValue = typeof args.file_path === 'string' ? args.file_path.trim() : ''
     if (!filePathValue) throw new McpError(ErrorCode.InvalidParams, "'file_path' is required")
     const templatePath = this.resolveInputPath(filePathValue)
@@ -1645,11 +1668,17 @@ class AssistantServer {
     const profiles = profilePptxTemplateSlides(templateBuffer)
     const styleProfile = analyzePptxBuffer(templateBuffer, templatePath)
     const designLanguage = styleProfile.designLanguage
+    const referencePreview =
+      args.render_reference_preview === true && this.product && process.env.ZEN_PPTX_HTML_ENGINE !== '0'
+        ? await buildHtmlPptxReference(templateBuffer, this.product, signal)
+        : undefined
     const payload = {
+      reference_preview: referencePreview,
       source_path: templatePath,
       slide_count: profiles.length,
-      planning_rule:
-        'Plan the new-topic storyline independently, then preserve the source design language rather than its old content sequence. Reuse a source page only when its semantic structure fits; otherwise choose a better source page or use the closest supported composition. Keep item counts within capacity and body copy inside the reported density range. Photo pages require a topic-relevant image_asset_id. Native charts require numeric label:value items. Never copy source-topic text, icons, pictures, or force sequential page mapping.',
+      planning_rule: referencePreview
+        ? 'Write a new-topic storyline and use the design language, representative thumbnails, and suitable brand assets to compose a new HTML deck.'
+        : 'Plan the new-topic storyline independently, then preserve the source design language rather than its old content sequence. Reuse a source page only when its semantic structure fits; otherwise choose a better source page or use the closest supported composition. Keep item counts within capacity and body copy inside the reported density range. Photo pages require a topic-relevant image_asset_id. Native charts require numeric label:value items. Never copy source-topic text, icons, pictures, or force sequential page mapping.',
       design_language: {
         palette_strategy: designLanguage.paletteStrategy,
         contrast: designLanguage.contrast,

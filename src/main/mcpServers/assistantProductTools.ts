@@ -13,6 +13,7 @@ export type AssistantProductOptions = {
   temporaryDirectory?: string
   signal?: AbortSignal
   readOnly?: boolean
+  vision?: boolean
   allowedTools?: readonly string[]
   onTool?: (name: string, durationMs: number, failed: boolean) => void
   onFileWrite?: AssistantFileWriteObserver
