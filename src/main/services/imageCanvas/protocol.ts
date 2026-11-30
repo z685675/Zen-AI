@@ -1,4 +1,5 @@
 import type { ImageCanvasProgress, ImageCanvasProvider, ImageCanvasRequest } from '@shared/config/imageCanvas'
+import { MAX_IMAGE_REFERENCES } from '@shared/config/imageCanvas'
 import { validateImageCapabilities } from '@shared/config/imageCapabilities'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { discardResponseBody } from '@shared/modelTransport'
@@ -45,7 +46,7 @@ export function validateCanvasRequest(input: ImageCanvasRequest): void {
     !input.prompt.trim() ||
     input.prompt.length > 32000 ||
     !Array.isArray(input.references) ||
-    input.references.length > 4 ||
+    input.references.length > MAX_IMAGE_REFERENCES ||
     !Number.isInteger(input.count) ||
     input.count < 1 ||
     input.count > 4 ||

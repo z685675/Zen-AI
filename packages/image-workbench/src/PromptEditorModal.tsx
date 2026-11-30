@@ -8,6 +8,7 @@ export function PromptEditorModal({
   maxLength = 32000,
   readOnly = false,
   onChange,
+  onCopy,
   onSubmit,
   onClose
 }: {
@@ -17,6 +18,7 @@ export function PromptEditorModal({
   maxLength?: number
   readOnly?: boolean
   onChange?: (value: string) => void
+  onCopy?: () => void
   onSubmit?: () => void
   onClose: () => void
 }) {
@@ -100,7 +102,8 @@ export function PromptEditorModal({
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard?.writeText(value)
+                if (onCopy) onCopy()
+                else void navigator.clipboard?.writeText(value)
               }}>
               {t('copyPrompt')}
             </button>

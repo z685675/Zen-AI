@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url'
 
 import { imageCanvasChannels as channels } from '@shared/config/imageCanvas'
+import { videoChannels } from '@shared/config/videoGeneration'
 import type { BrowserWindow } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -9,17 +10,28 @@ const mocks = vi.hoisted(() => ({
   listeners: new Map<string, (event: any) => void>(),
   views: [] as any[],
   beforeRequest: vi.fn(),
-  submit: vi.fn()
+  submit: vi.fn(),
+  task: vi.fn(),
+  videoPrompt: vi.fn(),
+  copyText: vi.fn()
 }))
 vi.mock('../imageCanvas/TaskStore', () => ({
   ImageCanvasTaskStore: class {
     submit = mocks.submit
+    task = mocks.task
     history = () => []
+  }
+}))
+vi.mock('../imageCanvas/VideoTasks', () => ({
+  VideoTasks: class {
+    prompt = mocks.videoPrompt
+    resume = vi.fn()
   }
 }))
 vi.mock('electron', () => ({
   app: { getPath: () => '/mock/user-data' },
   net: { fetch: vi.fn() },
+  clipboard: { writeText: mocks.copyText },
   ipcMain: {
     handle: (channel: string, handler: any) => mocks.handlers.set(channel, handler),
     removeHandler: vi.fn(),
@@ -92,6 +104,26 @@ describe('bundled canvas isolation', () => {
     expect(catalog[0].models[0].id).toBe('image')
     expect(() => handler({ ...sender, senderFrame: {} })).toThrow('invalid_canvas_sender')
     expect(() => handler({ ...sender, sender: {} })).toThrow('invalid_canvas_sender')
+    const copyPrompt = mocks.handlers.get(channels.copyPrompt)!
+    const id = '12345678-1234-1234-1234-123456789abc'
+    const prompt = 'A peach on a plate.\nKeep the natural colors.'
+    mocks.task.mockReturnValueOnce({ prompt })
+    expect(() => copyPrompt({ ...sender, senderFrame: {} }, id)).toThrow('invalid_canvas_sender')
+    expect(() => copyPrompt(sender, 'invalid')).toThrow('invalid_id')
+    expect(mocks.copyText).not.toHaveBeenCalled()
+    copyPrompt(sender, id)
+    expect(mocks.task).toHaveBeenCalledWith(id)
+    expect(mocks.copyText).toHaveBeenCalledExactlyOnceWith(prompt)
+    expect(() => copyPrompt(sender, id)).toThrow('prompt_unavailable')
+    const copyVideoPrompt = mocks.handlers.get(videoChannels.copyPrompt)!
+    const videoPrompt = 'Slowly zoom in.\nKeep the peach centered.'
+    mocks.videoPrompt.mockReturnValueOnce(videoPrompt)
+    expect(() => copyVideoPrompt({ ...sender, senderFrame: {} }, id)).toThrow('invalid_canvas_sender')
+    expect(() => copyVideoPrompt(sender, 'invalid')).toThrow('invalid_id')
+    expect(mocks.videoPrompt).not.toHaveBeenCalled()
+    copyVideoPrompt(sender, id)
+    expect(mocks.videoPrompt).toHaveBeenCalledExactlyOnceWith(id)
+    expect(mocks.copyText.mock.calls).toEqual([[prompt], [videoPrompt]])
     const filter = mocks.beforeRequest.mock.calls[0][0]
     const callback = vi.fn()
     filter({ url: 'https://external.example/analytics.js' }, callback)

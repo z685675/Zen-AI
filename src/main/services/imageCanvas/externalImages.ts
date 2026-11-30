@@ -6,7 +6,7 @@ import type {
   ImageCanvasProvider,
   ImageCanvasRequest
 } from '@shared/config/imageCanvas'
-import { dashscopeFixedSizes, dashscopeImageProfile } from '@shared/config/imageCapabilities'
+import { dashscopeFixedSizes, dashscopeImageProfile, defaultImageCapabilities } from '@shared/config/imageCapabilities'
 import sharp from 'sharp'
 
 import {
@@ -162,8 +162,7 @@ export async function generateExternalImages(
     if (
       (input.mask && !editing) ||
       (editing && input.references.length !== 1) ||
-      (qwen && input.references.length > 3) ||
-      (profile === 'qwen-fixed' && input.references.length) ||
+      (qwen && input.references.length > defaultImageCapabilities(model).maxReferences) ||
       (['qwen-edit', 'qwen-edit-auto'].includes(profile) && !input.references.length) ||
       (!editing && !qwen && input.references.length)
     )

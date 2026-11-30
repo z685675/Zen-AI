@@ -8,6 +8,7 @@ import type {
   ImageCanvasServerDiagnostics,
   ImageCanvasTaskPhase
 } from '@shared/config/imageCanvas'
+import { MAX_IMAGE_REFERENCES } from '@shared/config/imageCanvas'
 import {
   commonImageDimensions,
   imageDimension,
@@ -175,8 +176,8 @@ export async function studioModels(provider: ImageCanvasProvider, request: Image
           dimensions: commonImageDimensions(studioProtocols[remote.protocol], dimensions),
           qualities: safeList(remote.qualities, (s) => ['auto', 'low', 'medium', 'high', 'standard', 'hd'].includes(s)),
           backgrounds: safeList(remote.backgrounds, (s) => ['auto', 'opaque', 'transparent'].includes(s)),
-          minReferences: Math.max(0, Math.min(4, Number(remote.min_references) || 0)),
-          maxReferences: Math.max(0, Math.min(4, Number(remote.max_references) || 0)),
+          minReferences: Math.max(0, Math.min(MAX_IMAGE_REFERENCES, Number(remote.min_references) || 0)),
+          maxReferences: Math.max(0, Math.min(MAX_IMAGE_REFERENCES, Number(remote.max_references) || 0)),
           maxImages: Math.max(
             1,
             Math.min(remote.protocol.startsWith('images') ? 4 : 1, Number(remote.max_images) || 1)

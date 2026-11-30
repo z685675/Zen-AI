@@ -59,32 +59,34 @@ function fixture(protocol: ImageCanvasProtocol, modelId = 'gpt-image-test') {
 }
 
 describe('image workbench extension transports', () => {
-  it.each(['qwen-image-2.1-pro', 'qwen-image-3.0'])(
-    'persists %s async submission and reads choices images without replay',
-    async (id) => {
-      const { provider, input } = fixture('dashscope', id)
-      input.size = '1536x1024'
-      input.references = [image, image]
-      let remote: CanvasRemoteJob | undefined
-      const request = vi.fn(async (url: any, init?: RequestInit) => {
-        if (init?.method === 'POST') {
-          expect(String(url)).toBe('https://api.example/api/v1/services/aigc/image-generation/generation')
-          expect(new Headers(init.headers).get('X-DashScope-Async')).toBe('enable')
-          expect(JSON.parse(init.body as string).parameters).toEqual({ n: 1, size: '1536*1024' })
-          return response({ output: { task_id: 'qwen-task', task_status: 'PENDING' } })
-        }
-        expect(remote?.remoteId).toBe('qwen-task')
-        return response({ output: { task_status: 'SUCCEEDED', choices: [{ message: { content: [{ image }] } }] } })
+  it.each([
+    ['qwen-image-2.1-pro', 10],
+    ['qwen-image-3.0', 3]
+  ] as const)('persists %s async submission and reads choices images without replay', async (id, references) => {
+    const { provider, input } = fixture('dashscope', id)
+    input.size = '1536x1024'
+    input.references = Array.from({ length: references }, () => image)
+    let remote: CanvasRemoteJob | undefined
+    const request = vi.fn(async (url: any, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        expect(String(url)).toBe('https://api.example/api/v1/services/aigc/image-generation/generation')
+        expect(new Headers(init.headers).get('X-DashScope-Async')).toBe('enable')
+        const body = JSON.parse(init.body as string)
+        expect(body.parameters).toEqual({ n: 1, size: '1536*1024' })
+        expect(body.input.messages[0].content).toHaveLength(references + 1)
+        return response({ output: { task_id: 'qwen-task', task_status: 'PENDING' } })
+      }
+      expect(remote?.remoteId).toBe('qwen-task')
+      return response({ output: { task_status: 'SUCCEEDED', choices: [{ message: { content: [{ image }] } }] } })
+    })
+    expect(
+      await generateCanvasImages(provider, input, request, (value) => {
+        remote = value
       })
-      expect(
-        await generateCanvasImages(provider, input, request, (value) => {
-          remote = value
-        })
-      ).toEqual([png])
-      expect(await readExternalImages(provider, remote!, request)).toEqual([png])
-      expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
-    }
-  )
+    ).toEqual([png])
+    expect(await readExternalImages(provider, remote!, request)).toEqual([png])
+    expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+  })
   it('uses legacy Qwen fixed sizes and does not send a custom size to legacy editing', async () => {
     const fixed = fixture('dashscope', 'qwen-image')
     const editing = fixture('dashscope', 'qwen-image-edit')

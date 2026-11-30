@@ -5,7 +5,7 @@ import type {
   ImageCanvasModelConfiguration,
   ImageCanvasTask
 } from '@shared/config/imageCanvas'
-import { imageCanvasProtocols } from '@shared/config/imageCanvas'
+import { imageCanvasProtocols, MAX_IMAGE_REFERENCES } from '@shared/config/imageCanvas'
 import { defaultImageCapabilities, validateImageCapabilities } from '@shared/config/imageCapabilities'
 import { groupImageCanvasTasks } from '@shared/config/imageRecords'
 import { type ChangeEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -13,12 +13,14 @@ import { useTranslation } from 'react-i18next'
 
 import { blobToDataUrl } from './browserImages'
 import { DownloadProgress } from './DownloadProgress'
-import { emptyDraft, readDraft, type WorkbenchDraft, writeDraft } from './draft'
+import { emptyDraft, readDraft, type WorkbenchDraft } from './draft'
+import { DraftHistoryItem } from './DraftHistoryItem'
 import { dimensionKey, imageDimensionLabel, orderedImageDimensions } from './imageDimensions'
 import { MaskEditor } from './MaskEditor'
 import { PromptEditorModal } from './PromptEditorModal'
 import { ResultGallery } from './ResultGallery'
 import { TaskDiagnostics } from './TaskDiagnostics'
+import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
 
 declare global {
   interface Window {
@@ -215,7 +217,13 @@ function Configuration({
             <input
               type="number"
               min={key === 'maxImages' ? 1 : 0}
-              max={key === 'maxImages' && !['openai', 'openai-json'].includes(settings.protocol) ? 1 : 4}
+              max={
+                key === 'maxImages'
+                  ? ['openai', 'openai-json'].includes(settings.protocol)
+                    ? 4
+                    : 1
+                  : MAX_IMAGE_REFERENCES
+              }
               value={settings[key]}
               onChange={(event) => setSettings((value) => ({ ...value, [key]: Number(event.target.value) }))}
             />
@@ -260,14 +268,18 @@ function Modal({ title, children, onClose }: { title: string; children: ReactNod
   )
 }
 
-export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) => void } = {}) {
+const hasImageDraft = ({ prompt, references }: WorkbenchDraft) => !!prompt.trim() || references.length > 0
+
+export default function Workbench({
+  onUseVideo,
+  active = true
+}: {
+  onUseVideo?: (data: string) => void
+  active?: boolean
+} = {}) {
   const { t, i18n } = useTranslation()
   const bridge = window.imageCanvas
   const [catalog, setCatalog] = useState<ImageCanvasCatalog>([])
-  const [draft, setDraft] = useState<WorkbenchDraft>({ ...emptyDraft })
-  const draftRef = useRef(draft)
-  draftRef.current = draft
-  const [hydrated, setHydrated] = useState(false)
   const [tasks, setTasks] = useState<ImageCanvasTask[]>([])
   // Undefined selects the latest task on entry; an empty string keeps a new draft blank.
   const [selectedId, setSelectedId] = useState<string>()
@@ -287,7 +299,6 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
   const [loadingCatalog, setLoadingCatalog] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const promptInput = useRef<HTMLTextAreaElement>(null)
-  const draftVersion = useRef(0)
   const historyButton = useRef<HTMLButtonElement>(null)
   const uploads = useRef(Promise.resolve())
   const pendingUploads = useRef(0)
@@ -295,11 +306,6 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
   const task = tasks.find((item) => item.id === selectedId)
   const records = useMemo(() => groupImageCanvasTasks(tasks), [tasks])
   const record = records.find((item) => item.tasks.some((value) => value.id === selectedId))
-  const provider = catalog.find((item) => item.id === draft.providerId)
-  const model = provider?.models.find((item) => item.id === draft.modelId)
-  const capabilities = model?.capabilities
-  const dimension = capabilities?.dimensions.find((item) => dimensionKey(item) === draft.dimension)
-  const dimensions = orderedImageDimensions(capabilities?.dimensions || [], draft.dimension)
 
   const showError = useCallback(
     (issue: unknown) => {
@@ -314,6 +320,24 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
     },
     [t]
   )
+
+  const {
+    value: draft,
+    valueRef: draftRef,
+    setValue: setDraft,
+    records: drafts,
+    activeId: activeDraft,
+    hydrated,
+    select: selectDraft,
+    submitted: submitDraft,
+    flush: flushDraft
+  } = useDraftHistory('image', emptyDraft, hasImageDraft, showError, readDraft)
+  const provider = catalog.find((item) => item.id === draft.providerId)
+  const model = provider?.models.find((item) => item.id === draft.modelId)
+  const capabilities = model?.capabilities
+  const maxReferences = capabilities?.maxReferences ?? 0
+  const dimension = capabilities?.dimensions.find((item) => dimensionKey(item) === draft.dimension)
+  const dimensions = orderedImageDimensions(capabilities?.dimensions || [], draft.dimension)
 
   const refresh = useCallback(async () => {
     if (!bridge) return
@@ -340,39 +364,19 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
     } finally {
       setLoadingCatalog(false)
     }
-  }, [bridge, showError])
+  }, [bridge, setDraft, showError])
 
-  useEffect(() => {
-    let cancelled = false
-    void readDraft()
-      .then((stored) => {
-        if (!cancelled) setDraft(stored)
-      })
-      .catch(showError)
-      .finally(() => {
-        if (!cancelled) setHydrated(true)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [showError])
   useEffect(() => {
     if (hydrated) void refresh()
   }, [hydrated, refresh])
   useEffect(() => {
-    if (!hydrated) return
-    const timeout = setTimeout(() => {
-      void writeDraft(draft).catch(showError)
-    }, 700)
-    return () => clearTimeout(timeout)
-  }, [draft, hydrated, showError])
-  useEffect(() => {
-    if (!bridge || !hydrated) return
-    return bridge.flush(async () => {
-      await writeDraft(draftRef.current).catch(showError)
-      void refresh()
-    })
-  }, [bridge, hydrated, refresh, showError])
+    if (!active) void flushDraft()
+  }, [active, flushDraft])
+  useWorkbenchFlush(async () => {
+    await uploads.current
+    await flushDraft()
+    if (hydrated) void refresh()
+  })
 
   useEffect(() => {
     if (!bridge) return
@@ -420,14 +424,14 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
   }
 
   const addImages = async (files: File[]) => {
-    if (!files.length) return
+    if (!hydrated || !files.length) return
     pendingUploads.current++
     setReadingImages(true)
     const operation = uploads.current.then(async () => {
       try {
         if (files.some((file) => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)))
           throw new Error('invalid_image')
-        if (files.length + draftRef.current.references.length > 4)
+        if (files.length + draftRef.current.references.length > maxReferences)
           throw new Error('image_reference_or_count_unsupported')
         const existingBytes = draftRef.current.references.reduce(
           (sum, value) => sum + (value.length - value.indexOf(',') - 1) * 0.75,
@@ -437,7 +441,8 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
           throw new Error('references_too_large')
         const values = await Promise.all(files.map(blobToDataUrl))
         const current = draftRef.current
-        if (values.length + current.references.length > 4) throw new Error('image_reference_or_count_unsupported')
+        if (values.length + current.references.length > maxReferences)
+          throw new Error('image_reference_or_count_unsupported')
         const next = {
           ...current,
           references: [...current.references, ...values],
@@ -449,7 +454,6 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
           20 * 1024 * 1024
         )
           throw new Error('references_too_large')
-        draftRef.current = next
         setDraft(next)
         setMessage('')
       } catch (issue) {
@@ -573,9 +577,12 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
           )
         )
       } else values = [await bridge.submit(input)]
+      const first = values[0]
+      if (!first) throw new Error('generic')
       setTasks((items) => [...values, ...items.filter((item) => !values.some((value) => value.id === item.id))])
       setHistoryTotal((total) => total + 1)
-      setSelectedId(values[0].id)
+      if (values.some(({ status }) => status !== 'failed')) submitDraft(draft)
+      setSelectedId(first.id)
     } catch (issue) {
       showError(issue)
     } finally {
@@ -583,62 +590,8 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
       setSubmitting(false)
     }
   }
-  const reuse = async (value: ImageCanvasTask) => {
-    if (!bridge) return
-    if (value.importedLegacy) {
-      ++draftVersion.current
-      setDraft((current) => ({ ...current, prompt: value.prompt }))
-      return
-    }
-    const version = ++draftVersion.current
-    try {
-      const references = await Promise.all((value.referenceAssets || []).map((id) => bridge.asset(id)))
-      const mask = value.maskAsset ? await bridge.asset(value.maskAsset) : undefined
-      if (version !== draftVersion.current) return
-      const parameters = value.parameters
-      const members = value.batchId ? tasks.filter((task) => task.batchId === value.batchId) : [value]
-      const sameModel = members.filter((task) => task.providerId === value.providerId && task.modelId === value.modelId)
-      const comparisons = [
-        ...new Map(
-          members
-            .filter((task) => task.providerId !== value.providerId || task.modelId !== value.modelId)
-            .map((task) => [
-              JSON.stringify([task.providerId, task.modelId]),
-              { providerId: task.providerId, modelId: task.modelId }
-            ])
-        ).values()
-      ]
-      const selectedModel = catalog
-        .find((item) => item.id === value.providerId)
-        ?.models.find((item) => item.id === value.modelId)
-      const selectedDimension = selectedModel?.capabilities?.dimensions.find(
-        (item) =>
-          item.size === parameters?.size &&
-          item.resolution === parameters?.resolution &&
-          (!parameters.aspectRatio || item.ratio === parameters.aspectRatio)
-      )
-      setDraft({
-        ...emptyDraft,
-        providerId: value.providerId,
-        modelId: value.modelId,
-        prompt: value.prompt,
-        references,
-        dimension: selectedDimension ? dimensionKey(selectedDimension) : '',
-        quality: parameters?.quality || 'auto',
-        background: parameters?.background || 'auto',
-        count: sameModel.reduce((sum, task) => sum + (task.parameters?.count || 1), 0),
-        comparisons,
-        mask,
-        expansion: parameters?.expansion
-      })
-      if (!parameters) setNotice(t('oldParameters'))
-    } catch (issue) {
-      if (version === draftVersion.current) showError(issue)
-    }
-  }
   const newImage = () => {
     if (!hydrated || submittingRef.current || pendingUploads.current) return
-    draftVersion.current++
     const next = {
       ...draftRef.current,
       prompt: '',
@@ -648,8 +601,7 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
       count: emptyDraft.count,
       comparisons: []
     }
-    draftRef.current = next
-    setDraft(next)
+    selectDraft(next)
     setSelectedId('')
     setPreview(undefined)
     setMaskEditor(false)
@@ -658,6 +610,20 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
     setNotice('')
     promptInput.current?.focus()
   }
+  const openDraft = (item: (typeof drafts)[number]) => {
+    if (submittingRef.current || pendingUploads.current) return
+    selectDraft(item.value, item.id)
+    setSelectedId('')
+    setMaskEditor(false)
+    setPreview(undefined)
+    setMessage('')
+    setNotice('')
+  }
+  const recent = [
+    ...drafts.map((draft) => ({ time: draft.updatedAt, draft })),
+    ...records.map((task) => ({ time: Date.parse(task.latest.createdAt), task }))
+  ].sort((a, b) => b.time - a.time)
+  const total = historyTotal + drafts.length
   const onFiles = (event: ChangeEvent<HTMLInputElement>) => {
     void addImages(Array.from(event.target.files || []))
     event.target.value = ''
@@ -681,7 +647,9 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
       showError(issue)
     } finally {
       setTasks((items) => items.filter((item) => !removed.has(item.id)))
-      if (removed.has(selectedId ?? '')) setSelectedId(record.tasks.find((item) => !removed.has(item.id))?.id ?? '')
+      setSelectedId((id) =>
+        id && removed.has(id) ? (record.tasks.find((item) => !removed.has(item.id))?.id ?? '') : id
+      )
       if (removed.size === record.tasks.length) setHistoryTotal((total) => Math.max(0, total - 1))
     }
   }
@@ -739,7 +707,7 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
             aria-controls="image-history"
             aria-expanded={history}
             onClick={() => setHistory((value) => !value)}>
-            ◷ {t('history')} {historyTotal > 0 && <span className="badge">{historyTotal}</span>}
+            ◷ {t('history')} {total > 0 && <span className="badge">{total}</span>}
           </button>
         </div>
       </header>
@@ -761,44 +729,56 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
                 ×
               </button>
             </header>
-            <small className="muted">{t('historyLoaded', { loaded: records.length, total: historyTotal })}</small>
+            <small className="muted">{t('historyLoaded', { loaded: recent.length, total })}</small>
             <div className="history-list">
-              {!tasks.length && <p className="muted">{t('noHistory')}</p>}
-              {records.map((value) => (
-                <button
-                  type="button"
-                  className={`history-item ${value.id === record?.id ? 'selected' : ''}`}
-                  key={value.id}
-                  aria-current={value.id === record?.id ? 'true' : undefined}
-                  onClick={() => setSelectedId(value.tasks[0].id)}>
-                  <span className={`status-dot ${value.status}`} />
-                  <div>
-                    <strong>{value.latest.prompt}</strong>
-                    <small>
-                      {[
-                        ...new Set(
-                          value.tasks.map((task) =>
-                            task.importedLegacy
-                              ? t('legacyImage')
-                              : `${task.providerName || task.providerId} · ${task.modelName || task.modelId}`
+              {!recent.length && <p className="muted">{t('noHistory')}</p>}
+              {recent.map((item) => {
+                if ('draft' in item)
+                  return (
+                    <DraftHistoryItem
+                      key={item.draft.id}
+                      record={item.draft}
+                      selected={item.draft.id === activeDraft && !selectedId}
+                      onClick={() => openDraft(item.draft)}
+                    />
+                  )
+                const value = item.task
+                return (
+                  <button
+                    type="button"
+                    className={`history-item ${value.id === record?.id ? 'selected' : ''}`}
+                    key={value.id}
+                    aria-current={value.id === record?.id ? 'true' : undefined}
+                    onClick={() => setSelectedId(value.tasks[0].id)}>
+                    <span className={`status-dot ${value.status}`} />
+                    <div>
+                      <strong>{value.latest.prompt}</strong>
+                      <small>
+                        {[
+                          ...new Set(
+                            value.tasks.map((task) =>
+                              task.importedLegacy
+                                ? t('legacyImage')
+                                : `${task.providerName || task.providerId} · ${task.modelName || task.modelId}`
+                            )
                           )
-                        )
-                      ].join(' / ')}
-                    </small>
-                    <small>
-                      {new Date(value.latest.createdAt).toLocaleString(i18n.language)} ·{' '}
-                      {t(
-                        value.status === 'uncertain' && value.tasks.some((task) => task.status === 'failed')
-                          ? 'partialBatch'
-                          : value.status
-                      )}
-                    </small>
-                    <small>
-                      {t('recordImages', { count: value.tasks.reduce((sum, task) => sum + task.assets.length, 0) })}
-                    </small>
-                  </div>
-                </button>
-              ))}
+                        ].join(' / ')}
+                      </small>
+                      <small>
+                        {new Date(value.latest.createdAt).toLocaleString(i18n.language)} ·{' '}
+                        {t(
+                          value.status === 'uncertain' && value.tasks.some((task) => task.status === 'failed')
+                            ? 'partialBatch'
+                            : value.status
+                        )}
+                      </small>
+                      <small>
+                        {t('recordImages', { count: value.tasks.reduce((sum, task) => sum + task.assets.length, 0) })}
+                      </small>
+                    </div>
+                  </button>
+                )
+              })}
             </div>
             {nextCursor && (
               <button type="button" disabled={loadingHistory} onClick={() => void loadMoreHistory()}>
@@ -825,9 +805,10 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
               onPreview={(src) => setPreview({ src, alt: task.prompt })}
               onNotice={setNotice}
               onError={showError}
+              onRemoveRecord={record.tasks.every((member) => member.status !== 'running') ? removeRecord : undefined}
               onUseVideo={onUseVideo}
               onUseReference={(data) => {
-                if (draft.references.length >= 4) {
+                if (draft.references.length >= maxReferences) {
                   showError(new Error('image_reference_or_count_unsupported'))
                   return
                 }
@@ -881,19 +862,6 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
               )}
               <DownloadProgress task={task} />
               <TaskDiagnostics task={task} />
-              <div className="actions">
-                <button type="button" aria-describedby="image-reuse-hint" onClick={() => void reuse(task)}>
-                  {t('reuse')}
-                </button>
-                {record?.tasks.every((member) => member.status !== 'running') && (
-                  <button type="button" onClick={() => void removeRecord()}>
-                    {t('removeTask')}
-                  </button>
-                )}
-              </div>
-              <small id="image-reuse-hint" className="muted reuse-hint">
-                {t('reuseHint')}
-              </small>
             </section>
           )}
         </main>
@@ -943,7 +911,7 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
             <button
               type="button"
               className="upload"
-              disabled={draft.references.length >= 4}
+              disabled={draft.references.length >= maxReferences}
               onClick={() => fileInput.current?.click()}>
               <span>＋</span>
               {t('addImages')}
@@ -975,6 +943,7 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
                 type="button"
                 className={`prompt-expand-btn${draft.prompt.length > 90 || draft.prompt.includes('\n') ? ' emphasized' : ''}`}
                 title={t('expandPrompt')}
+                disabled={!hydrated}
                 onClick={() => setPromptEditorOpen(true)}>
                 <span aria-hidden="true">⤢</span>
                 <span>{t('expandPrompt')}</span>
@@ -984,6 +953,7 @@ export default function Workbench({ onUseVideo }: { onUseVideo?: (data: string) 
               id="image-prompt"
               ref={promptInput}
               value={draft.prompt}
+              disabled={!hydrated}
               maxLength={32000}
               placeholder={t('promptPlaceholder')}
               onChange={(event) => setDraft((current) => ({ ...current, prompt: event.target.value }))}

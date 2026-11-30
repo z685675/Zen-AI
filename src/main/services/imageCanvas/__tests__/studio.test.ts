@@ -28,7 +28,7 @@ const input = (): ImageCanvasRequest => ({
 const assetId = 'a'.repeat(64)
 const job = { job: { state: 'succeeded' }, assets: [assetId] }
 const json = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
-const bootstrap = () =>
+const bootstrap = (maxReferences = 4) =>
   json({
     submission_lookup: true,
     models: [
@@ -38,7 +38,7 @@ const bootstrap = () =>
         sizes: ['auto', '1024x1024'],
         qualities: ['auto', 'high'],
         backgrounds: ['auto'],
-        max_references: 4,
+        max_references: maxReferences,
         max_images: 4
       }
     ]
@@ -50,6 +50,27 @@ afterEach(() => {
 })
 
 describe('background Zen image jobs', () => {
+  it('passes the server reference limit through the catalog and uploads more than four references', async () => {
+    const references = Array.from({ length: 14 }, () => 'data:image/png;base64,iVBORw0KGgo=')
+    const request = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/bootstrap')) return bootstrap(14)
+      if (url.endsWith('/assets')) return json({ id: assetId })
+      if (url.endsWith('/jobs')) {
+        expect(JSON.parse(init!.body as string).asset_ids).toHaveLength(14)
+        return json(job)
+      }
+      return new Response('image')
+    })
+    const catalog = await studioModels(provider, request)
+    expect(catalog[0].capabilities?.maxReferences).toBe(14)
+    await expect(
+      generateCanvasImages({ ...provider, models: catalog }, { ...input(), references }, request)
+    ).resolves.toHaveLength(1)
+    expect(request.mock.calls.filter(([url]) => url.endsWith('/assets'))).toHaveLength(14)
+    await expect(
+      generateCanvasImages(provider, { ...input(), references: [...references, references[0]] }, request)
+    ).rejects.toThrow('studio_reference_limit')
+  })
   it.each([
     [true, 200, 0],
     [true, 404, 1],

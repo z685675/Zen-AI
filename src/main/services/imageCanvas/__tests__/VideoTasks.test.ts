@@ -47,7 +47,11 @@ describe('video generation tasks', () => {
     const data = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } })
       .png()
       .toBuffer()
-    const input = { ...request(), firstFrame: `data:image/png;base64,${data.toString('base64')}` }
+    const input = {
+      ...request(),
+      prompt: 'Pan left.\nKeep the subject centered.',
+      firstFrame: `data:image/png;base64,${data.toString('base64')}`
+    }
     const path = directory()
     let downloads = 0
     const fetch = vi.fn<typeof globalThis.fetch>(async (value, init) => {
@@ -76,6 +80,7 @@ describe('video generation tasks', () => {
       expect(store.history()[0]).toMatchObject({ status: 'uncertain', recoverable: true, readyToDownload: true })
     )
     const restored = new VideoTasks(path, fetch)
+    expect(restored.prompt(input.id)).toBe(input.prompt)
     restored.recover(provider, input.id)
     await vi.waitFor(() => expect(restored.history()[0].status).toBe('completed'))
     expect(await restored.preview(input.id)).toEqual(clip)

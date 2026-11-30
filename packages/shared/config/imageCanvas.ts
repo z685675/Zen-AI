@@ -25,6 +25,8 @@ export function imageViewBounds(value: ImageViewBounds): ImageViewBounds {
   }
 }
 
+export const MAX_IMAGE_REFERENCES = 16
+
 export const imageCanvasProtocols = [
   'openai',
   'openai-json',
@@ -225,6 +227,7 @@ export type ImageCanvasBridge = {
   configure: (providerId: string, modelId: string, settings: ImageCanvasModelConfiguration | null) => Promise<void>
   remove: (id: string) => Promise<void>
   exportAsset: (id: string, action: 'save' | 'copy') => Promise<boolean>
+  copyPrompt: (id: string) => Promise<void>
   flush: (callback: () => Promise<void>) => () => void
   onAppearance: (callback: (appearance: ImageCanvasAppearance) => void) => () => void
 }
@@ -252,6 +255,7 @@ export const imageCanvasChannels = {
   configure: 'image-canvas:configure',
   remove: 'image-canvas:remove',
   exportAsset: 'image-canvas:export',
+  copyPrompt: 'image-canvas:copy-prompt',
   appearance: 'image-canvas:appearance',
   flush: 'image-canvas:flush',
   flushed: 'image-canvas:flushed'

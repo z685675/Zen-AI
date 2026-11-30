@@ -3,20 +3,37 @@ import '../../../../../../packages/image-workbench/src/i18n'
 import type { ImageCanvasTask } from '@shared/config/imageCanvas'
 import { defaultImageCapabilities } from '@shared/config/imageCapabilities'
 import { commonImageSizePresets } from '@shared/config/imageSizePresets'
+import type { VideoBridge, VideoTask } from '@shared/config/videoGeneration'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import i18next from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as DraftModule from '../../../../../../packages/image-workbench/src/draft'
 import { emptyDraft } from '../../../../../../packages/image-workbench/src/draft'
+import { VideoWorkbench } from '../../../../../../packages/image-workbench/src/VideoWorkbench'
 import Workbench from '../../../../../../packages/image-workbench/src/Workbench'
+
+const storedDrafts = new Map<string, DraftModule.DraftHistory<unknown>>()
 
 vi.mock('../../../../../../packages/image-workbench/src/draft', async () => {
   const original = await vi.importActual<typeof DraftModule>('../../../../../../packages/image-workbench/src/draft')
   return {
     ...original,
     readDraft: vi.fn(async () => ({ ...original.emptyDraft })),
-    writeDraft: vi.fn(async () => undefined)
+    readDraftHistory: vi.fn(async (media: string) => structuredClone(storedDrafts.get(media) ?? { records: [] })),
+    writeDraftHistory: vi.fn(
+      async (
+        media: string,
+        selection: DraftModule.DraftSelection<unknown>,
+        change?: { record: DraftModule.DraftRecord<unknown> } | { remove: string }
+      ) => {
+        let records = storedDrafts.get(media)?.records ?? []
+        if (change && 'record' in change)
+          records = [...records.filter((record) => record.id !== change.record.id), change.record]
+        if (change && 'remove' in change) records = records.filter((record) => record.id !== change.remove)
+        storedDrafts.set(media, structuredClone({ selection, records }))
+      }
+    )
   }
 })
 
@@ -31,7 +48,23 @@ const catalog = [
 ]
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
 
+function mockVideoBridge(overrides: Partial<VideoBridge> = {}) {
+  window.videoWorkbench = {
+    catalog: vi.fn(async () => [{ id: 'local', name: 'Local', models: [{ id: 'video', name: 'Video model' }] }]),
+    history: vi.fn(async () => []),
+    submit: vi.fn(),
+    recover: vi.fn(),
+    preview: vi.fn(),
+    save: vi.fn(),
+    copyPrompt: vi.fn(async () => undefined),
+    remove: vi.fn(),
+    ...overrides
+  }
+  return window.videoWorkbench
+}
+
 beforeEach(async () => {
+  storedDrafts.clear()
   await i18next.changeLanguage('en')
   window.imageCanvas = {
     catalog: vi.fn(async () => structuredClone(catalog)),
@@ -43,16 +76,141 @@ beforeEach(async () => {
     configure: vi.fn(),
     remove: vi.fn(),
     exportAsset: vi.fn(),
+    copyPrompt: vi.fn(async () => undefined),
     flush: vi.fn(() => () => undefined)
   }
 })
 afterEach(() => {
   cleanup()
   delete window.imageCanvas
+  delete window.videoWorkbench
   vi.restoreAllMocks()
 })
 
 describe('image workbench workflows', () => {
+  it('keeps text and image-only drafts in recent records across New and reopening the page', async () => {
+    const { container, unmount } = render(<Workbench />)
+    await waitFor(() => expect(screen.getByLabelText('Provider')).toHaveValue('a'))
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Watercolor sunrise' } })
+    fireEvent.click(screen.getByRole('button', { name: /New image/ }))
+    expect(screen.getByLabelText('Prompt')).toHaveValue('')
+    const input = container.querySelector<HTMLInputElement>('input[type=file]')!
+    fireEvent.change(input, { target: { files: [new File([png], 'reference.png', { type: 'image/png' })] } })
+    await waitFor(() => expect(container.querySelectorAll('.reference img')).toHaveLength(1))
+    unmount()
+
+    const restored = render(<Workbench />)
+    await waitFor(() => expect(restored.container.querySelectorAll('.reference img')).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: /Recent images/ }))
+    const history = screen.getByRole('complementary', { name: 'Recent images' })
+    expect(within(history).getAllByText('Draft')).toHaveLength(2)
+    fireEvent.click(within(history).getByRole('button', { name: /Watercolor sunrise/ }))
+    expect(screen.getByLabelText('Prompt')).toHaveValue('Watercolor sunrise')
+    expect(restored.container.querySelectorAll('.reference img')).toHaveLength(0)
+    fireEvent.click(within(history).getByRole('button', { name: /Draft with images/ }))
+    expect(screen.getByLabelText('Prompt')).toHaveValue('')
+    expect(restored.container.querySelectorAll('.reference img')).toHaveLength(1)
+    expect(window.imageCanvas!.submit).not.toHaveBeenCalled()
+  })
+
+  it('restores video text, first frame and settings from recent drafts and removes the draft after submission', async () => {
+    const reference = 'data:image/png;base64,iVBORw0KGgo='
+    const record = {
+      id: 'generated-video',
+      providerId: 'local',
+      modelId: 'video',
+      prompt: 'Pan left',
+      status: 'queued' as const,
+      recoverable: true,
+      createdAt: new Date().toISOString()
+    }
+    const bridge = mockVideoBridge({ submit: vi.fn(async () => record) })
+    const first = render(<VideoWorkbench active incomingFrame={{ data: reference }} />)
+    await screen.findByAltText('First frame (optional)')
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Pan left' } })
+    fireEvent.click(screen.getByRole('button', { name: '6 s' }))
+    fireEvent.click(screen.getByRole('button', { name: /New video/ }))
+    expect(screen.getByLabelText('Prompt')).toHaveValue('')
+    expect(screen.queryByAltText('First frame (optional)')).not.toBeInTheDocument()
+    first.unmount()
+
+    render(<VideoWorkbench active />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /New video/ })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: /Recent videos/ }))
+    const history = screen.getByRole('complementary', { name: 'Recent videos' })
+    const draft = within(history).getByRole('button', { name: /Pan left Draft/ })
+    fireEvent.click(draft)
+    expect(screen.getByLabelText('Prompt')).toHaveValue('Pan left')
+    expect(screen.getByAltText('First frame (optional)')).toHaveAttribute('src', reference)
+    expect(screen.getByRole('button', { name: '6 s' })).toHaveAttribute('aria-pressed', 'true')
+    vi.mocked(bridge.history).mockResolvedValue([record])
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }))
+    await waitFor(() => expect(within(history).queryByText('Draft')).not.toBeInTheDocument())
+    expect(within(history).getByText('Queued')).toBeInTheDocument()
+    expect(bridge.submit).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: 'Pan left', firstFrame: reference, seconds: 6 })
+    )
+  })
+
+  it('copies the selected video prompt and confirms record deletion below the player', async () => {
+    const finished: VideoTask = {
+      id: 'finished',
+      providerId: 'local',
+      modelId: 'video',
+      prompt: 'Zoom in.\nKeep the subject centered.',
+      status: 'failed',
+      recoverable: false,
+      createdAt: new Date().toISOString()
+    }
+    const running: VideoTask = { ...finished, id: 'running', prompt: 'Pan left', status: 'running' }
+    const history = vi.fn(async () => [finished, running])
+    const bridge = mockVideoBridge({
+      history,
+      remove: vi.fn(async () => {
+        history.mockResolvedValue([running])
+      })
+    })
+    const { container } = render(<VideoWorkbench active />)
+    fireEvent.click(screen.getByRole('button', { name: /Recent videos/ }))
+    const recent = screen.getByRole('complementary', { name: 'Recent videos' })
+    fireEvent.click(await within(recent).findByRole('button', { name: /Pan left/ }))
+    const actions = screen.getByRole('group', { name: 'Current video actions' })
+    expect(within(actions).queryByRole('button', { name: 'Delete record' })).not.toBeInTheDocument()
+    fireEvent.click(within(recent).getByRole('button', { name: /Zoom in/ }))
+    expect(container.querySelector('.video-player')?.nextElementSibling).toBe(actions)
+
+    const input = screen.getByLabelText('Prompt')
+    fireEvent.change(input, { target: { value: 'Current draft' } })
+    fireEvent.click(within(actions).getByRole('button', { name: 'Copy prompt' }))
+    await screen.findByText('Prompt copied')
+    expect(bridge.copyPrompt).toHaveBeenCalledExactlyOnceWith(finished.id)
+    expect(input).toHaveValue('Current draft')
+    expect(screen.queryByRole('button', { name: 'Reuse prompt' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Delete record' })).toHaveLength(1)
+
+    fireEvent.click(within(actions).getByRole('button', { name: 'Delete record' }))
+    expect(bridge.remove).not.toHaveBeenCalled()
+    fireEvent.click(within(actions).getByRole('button', { name: 'Cancel' }))
+    expect(bridge.remove).not.toHaveBeenCalled()
+    fireEvent.click(within(actions).getByRole('button', { name: 'Delete record' }))
+    fireEvent.click(within(actions).getByRole('button', { name: 'Confirm deletion' }))
+    await waitFor(() => expect(within(recent).queryByRole('button', { name: /Zoom in/ })).not.toBeInTheDocument())
+    expect(bridge.remove).toHaveBeenCalledExactlyOnceWith(finished.id)
+  })
+
+  it('accepts more than four reference images and stops at the selected model limit', async () => {
+    const channel = structuredClone(catalog[0])
+    channel.models[0].capabilities.maxReferences = 5
+    vi.mocked(window.imageCanvas!.catalog).mockResolvedValueOnce([channel])
+    const { container } = render(<Workbench />)
+    await waitFor(() => expect(screen.getByLabelText('Provider')).toHaveValue('a'))
+    const input = container.querySelector('input[type=file]')!
+    fireEvent.change(input, {
+      target: { files: Array.from({ length: 5 }, (_, index) => new File([png], `${index}.png`, { type: 'image/png' })) }
+    })
+    await waitFor(() => expect(container.querySelectorAll('.reference img')).toHaveLength(5))
+    expect(screen.getByRole('button', { name: /Add images/ })).toBeDisabled()
+  })
   it('shows upload failures as not submitted with safe request evidence, not a billing warning', async () => {
     const task: ImageCanvasTask = {
       id: 'preparation-failed',
@@ -252,7 +410,7 @@ describe('image workbench workflows', () => {
     expect(size.querySelectorAll('option')).toHaveLength(12)
   })
   it('starts a blank draft without restoring old results on polling or removing history', async () => {
-    const { readDraft, writeDraft } = await import('../../../../../../packages/image-workbench/src/draft')
+    const { readDraft, writeDraftHistory } = await import('../../../../../../packages/image-workbench/src/draft')
     const reference = 'data:image/png;base64,iVBORw0KGgo='
     vi.mocked(readDraft).mockResolvedValueOnce({
       ...emptyDraft,
@@ -304,51 +462,50 @@ describe('image workbench workflows', () => {
     expect(window.imageCanvas!.remove).not.toHaveBeenCalled()
     expect(window.imageCanvas!.submit).not.toHaveBeenCalled()
     await waitFor(() =>
-      expect(writeDraft).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          providerId: 'a',
-          modelId: model.id,
-          quality: 'high',
-          count: 1,
-          prompt: '',
-          references: [],
-          mask: undefined,
-          expansion: undefined,
-          comparisons: []
-        })
+      expect(writeDraftHistory).toHaveBeenLastCalledWith(
+        'image',
+        {
+          value: expect.objectContaining({
+            providerId: 'a',
+            modelId: model.id,
+            quality: 'high',
+            count: 1,
+            prompt: '',
+            references: [],
+            mask: undefined,
+            expansion: undefined,
+            comparisons: []
+          })
+        },
+        undefined
       )
     )
   })
-  it('ignores a late reference load from reuse after starting a new image', async () => {
+  it('copies the selected image prompt without editing the current draft', async () => {
     const record: ImageCanvasTask = {
-      id: 'previous-edit',
+      id: 'selected-image',
       providerId: 'a',
       modelId: model.id,
-      prompt: 'old prompt',
+      prompt: 'A peach on a plate.\nKeep the natural colors.',
       createdAt: new Date().toISOString(),
       status: 'completed',
-      assets: [],
-      referenceAssets: ['slow-reference']
+      assets: ['image']
     }
     vi.mocked(window.imageCanvas!.history).mockResolvedValue([record])
-    let finishRead!: (value: string) => void
-    vi.mocked(window.imageCanvas!.asset).mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finishRead = resolve
-        })
-    )
-    render(<Workbench />)
+    vi.mocked(window.imageCanvas!.asset).mockResolvedValue('data:image/png;base64,iVBORw0KGgo=')
+    const { container } = render(<Workbench />)
+    const actions = await screen.findByRole('group', { name: 'Current image actions' })
     await waitFor(() => expect(screen.getByLabelText('Provider')).toHaveValue('a'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Reuse parameters' }))
-    fireEvent.click(screen.getByRole('button', { name: /New image/ }))
-    await act(async () => {
-      finishRead('data:image/png;base64,iVBORw0KGgo=')
-    })
-    expect(screen.getByLabelText('Prompt')).toHaveValue('')
-    expect(screen.queryByRole('img')).not.toBeInTheDocument()
-    expect(screen.getByText('Text to image')).toBeInTheDocument()
-    expect(window.imageCanvas!.submit).not.toHaveBeenCalled()
+    const input = screen.getByLabelText('Prompt')
+    fireEvent.change(input, { target: { value: 'Current draft' } })
+    fireEvent.click(within(actions).getByRole('button', { name: 'Copy prompt' }))
+    await screen.findByText('Prompt copied')
+    expect(window.imageCanvas!.copyPrompt).toHaveBeenCalledExactlyOnceWith(record.id)
+    expect(input).toHaveValue('Current draft')
+    expect(container.querySelector('.gallery-stage')?.nextElementSibling).toBe(actions)
+    expect(within(actions).getByRole('button', { name: 'Delete record' })).toBeEnabled()
+    expect(screen.getAllByRole('button', { name: 'Delete record' })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Reuse parameters' })).not.toBeInTheDocument()
   })
   it('loads older history through a cursor beyond the first page', async () => {
     const record = (id: string): ImageCanvasTask => ({
@@ -452,7 +609,7 @@ describe('image workbench workflows', () => {
       expect(window.imageCanvas!.submitBatch).toHaveBeenCalledOnce()
     }
   )
-  it('browses, reuses and deletes a comparison batch as one history record', async () => {
+  it('browses, copies prompts and deletes a comparison batch as one history record', async () => {
     const tasks: ImageCanvasTask[] = [0, 1, 2, 3].map((index) => ({
       id: `child-${index}`,
       batchId: 'comparison-batch',
@@ -493,14 +650,14 @@ describe('image workbench workflows', () => {
     expect(within(gallery).getByRole('button', { name: 'Next image' })).toBeDisabled()
     fireEvent.keyDown(gallery, { key: 'ArrowLeft' })
     expect(within(gallery).getByText('3 / 4')).toBeInTheDocument()
-    fireEvent.keyDown(gallery, { key: 'ArrowLeft' })
-    fireEvent.click(screen.getByRole('button', { name: 'Reuse parameters' }))
-    await waitFor(() => expect(screen.getByLabelText('Images')).toHaveValue('2'))
-    expect(screen.getByLabelText('Provider')).toHaveValue('a')
-    expect(screen.getByLabelText('Gateway B · Image model')).toBeChecked()
-    expect(screen.queryByRole('button', { name: 'Remove reference 1' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Delete record' }))
-    await waitFor(() => expect(container.querySelectorAll('.history-item')).toHaveLength(0))
+    const actions = within(gallery).getByRole('group', { name: 'Current image actions' })
+    fireEvent.click(within(actions).getByRole('button', { name: 'Copy prompt' }))
+    await waitFor(() => expect(window.imageCanvas!.copyPrompt).toHaveBeenCalledWith(tasks[2].id))
+    fireEvent.click(within(actions).getByRole('button', { name: 'Delete record' }))
+    await waitFor(() => expect(container.querySelectorAll('.history-item')).toHaveLength(1))
+    expect(within(screen.getByRole('complementary', { name: 'Recent images' })).getByText('Draft')).toBeInTheDocument()
+    expect(screen.queryByText('Saved images: 3')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove reference 1' })).toBeInTheDocument()
     expect(vi.mocked(window.imageCanvas!.remove).mock.calls.map(([id]) => id)).toEqual(tasks.map((task) => task.id))
     expect(window.imageCanvas!.submit).not.toHaveBeenCalled()
   })

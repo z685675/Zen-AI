@@ -3,7 +3,7 @@ import '../../../src/renderer/src/assets/fonts/harmonyos/harmonyos.css'
 import '../../../src/renderer/src/assets/fonts/country-flag-fonts/flag.css'
 
 import type { ImageCanvasAppearance } from '@shared/config/imageCanvas'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useTranslation } from 'react-i18next'
 
@@ -32,7 +32,8 @@ window.imageCanvas?.onAppearance?.(applyAppearance)
 function MediaWorkspace() {
   const { t } = useTranslation()
   const [videoActive, setVideoActive] = useState(false)
-  const [firstFrame, setFirstFrame] = useState('')
+  const [incomingFrame, setIncomingFrame] = useState<{ data: string }>()
+  const clearIncomingFrame = useCallback(() => setIncomingFrame(undefined), [])
   return (
     <div className="media-workspace">
       <nav className="media-tabbar" aria-label={t('video.navigation')}>
@@ -45,14 +46,15 @@ function MediaWorkspace() {
       </nav>
       <div className="media-panel" hidden={videoActive}>
         <Workbench
+          active={!videoActive}
           onUseVideo={(data) => {
-            setFirstFrame(data)
+            setIncomingFrame({ data })
             setVideoActive(true)
           }}
         />
       </div>
       <div className="media-panel" hidden={!videoActive}>
-        <VideoWorkbench active={videoActive} firstFrame={firstFrame} onFirstFrame={setFirstFrame} />
+        <VideoWorkbench active={videoActive} incomingFrame={incomingFrame} onFrameReceived={clearIncomingFrame} />
       </div>
     </div>
   )

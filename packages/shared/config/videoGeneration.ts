@@ -58,6 +58,7 @@ export type VideoBridge = {
   recover: (id: string) => Promise<void>
   preview: (id: string) => Promise<Uint8Array>
   save: (id: string) => Promise<boolean>
+  copyPrompt: (id: string) => Promise<void>
   remove: (id: string) => Promise<void>
 }
 
@@ -68,5 +69,6 @@ export const videoChannels = {
   recover: 'video-workbench:recover',
   preview: 'video-workbench:preview',
   save: 'video-workbench:save',
+  copyPrompt: 'video-workbench:copy-prompt',
   remove: 'video-workbench:remove'
 } as const

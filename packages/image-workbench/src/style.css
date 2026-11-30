@@ -437,13 +437,6 @@ main {
   line-height: 1.7;
   color: var(--muted);
 }
-.task-info .actions {
-  margin-top: 12px;
-}
-.reuse-hint {
-  display: block;
-  margin-top: 8px;
-}
 .status-dot {
   display: inline-block;
   flex-shrink: 0;
@@ -1228,6 +1221,9 @@ main {
 }
 .gallery-actions button {
   font-size: 12px;
+}
+.gallery-actions .gallery-delete {
+  color: var(--danger);
 }
 .image-downloads {
   display: grid;

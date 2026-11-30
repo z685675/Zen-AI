@@ -122,6 +122,10 @@ export class VideoTasks {
     return this.entries.map((task) => publicTask(task, this.downloads.get(task.id)))
   }
 
+  prompt(id: string): string {
+    return this.task(id).prompt
+  }
+
   private persist(): void {
     writeFileSync(`${this.index}.tmp`, JSON.stringify(this.entries), { mode: 0o600 })
     renameSync(`${this.index}.tmp`, this.index)

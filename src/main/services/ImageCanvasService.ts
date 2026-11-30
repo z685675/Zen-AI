@@ -87,6 +87,10 @@ export class ImageCanvasService {
         return handler(input)
       })
     }
+    const copyPrompt = (prompt?: string) => {
+      if (!prompt?.trim()) throw new Error('prompt_unavailable')
+      clipboard.writeText(prompt)
+    }
     handle(channels.catalog, () => {
       this.catalogs.clear()
       return this.catalog()
@@ -114,6 +118,7 @@ export class ImageCanvasService {
       return this.store().recover(provider, id, assetId)
     })
     handle(channels.remove, (id) => this.store().remove(this.validId(id)))
+    handle(channels.copyPrompt, (id) => copyPrompt(this.store().task(this.validId(id))?.prompt))
     handle(videoChannels.catalog, () =>
       this.providers
         .filter((provider) => provider.videoModels?.length)
@@ -140,6 +145,7 @@ export class ImageCanvasService {
     })
     handle(videoChannels.preview, (id) => this.videoStore().preview(this.validId(id)))
     handle(videoChannels.remove, (id) => this.videoStore().remove(this.validId(id)))
+    handle(videoChannels.copyPrompt, (id) => copyPrompt(this.videoStore().prompt(this.validId(id))))
     handle(videoChannels.save, async (value) => {
       const id = this.validId(value)
       const source = this.videoStore().file(id)

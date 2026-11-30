@@ -21,6 +21,7 @@ const bridge: ImageCanvasBridge = {
     ipcRenderer.invoke(channels.configure, { providerId, modelId, settings }),
   remove: (id) => ipcRenderer.invoke(channels.remove, id),
   exportAsset: (id, action) => ipcRenderer.invoke(channels.exportAsset, { id, action }),
+  copyPrompt: (id) => ipcRenderer.invoke(channels.copyPrompt, id),
   onAppearance: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, appearance: ImageCanvasAppearance) => callback(appearance)
     ipcRenderer.on(channels.appearance, listener)
@@ -44,6 +45,7 @@ const video: VideoBridge = {
   recover: (id) => ipcRenderer.invoke(videoChannels.recover, id),
   preview: (id) => ipcRenderer.invoke(videoChannels.preview, id),
   save: (id) => ipcRenderer.invoke(videoChannels.save, id),
+  copyPrompt: (id) => ipcRenderer.invoke(videoChannels.copyPrompt, id),
   remove: (id) => ipcRenderer.invoke(videoChannels.remove, id)
 }
 contextBridge.exposeInMainWorld('videoWorkbench', video)

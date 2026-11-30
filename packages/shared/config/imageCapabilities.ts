@@ -6,7 +6,7 @@ import type {
   ImageCanvasProtocol,
   ImageCanvasRequest
 } from './imageCanvas'
-import { imageCanvasProtocols } from './imageCanvas'
+import { imageCanvasProtocols, MAX_IMAGE_REFERENCES } from './imageCanvas'
 import { commonImageSizePresets } from './imageSizePresets'
 
 export const imageRatios = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']
@@ -92,7 +92,7 @@ function builtinImageCapabilities(model: ImageCanvasModel): ImageCanvasCapabilit
       : [undefined]
     return {
       ...base,
-      maxReferences: 3,
+      maxReferences: /gemini-3-pro-image|gemini-3\.1-flash-image|gemini-nano-banana-2\.1/.test(name) ? 14 : 3,
       dimensions: imageRatios.flatMap((ratio) =>
         resolutions.map((resolution) => ({ ratio, size: ratio, ...(resolution ? { resolution } : {}) }))
       )
@@ -103,7 +103,7 @@ function builtinImageCapabilities(model: ImageCanvasModel): ImageCanvasCapabilit
     // common 2K combinations; user/channel configuration can add exact sizes.
     return {
       ...base,
-      maxReferences: 4,
+      maxReferences: /seedream-(?:4[.-][05]|5[.-]0-lite)(?:-|$)/.test(name) ? 14 : 4,
       dimensions: ['2048x2048', '2304x1728', '1728x2304', '2560x1440', '1440x2560'].map(imageDimension)
     }
   }
@@ -123,7 +123,7 @@ function builtinImageCapabilities(model: ImageCanvasModel): ImageCanvasCapabilit
       return {
         ...base,
         minReferences: profile === 'qwen-edit' ? 1 : 0,
-        maxReferences: 3,
+        maxReferences: name.startsWith('qwen-image-2.1-') ? 10 : 3,
         dimensions: ['auto', '1024x1024', '1536x1024', '1024x1536'].map(imageDimension)
       }
     return {
@@ -151,7 +151,7 @@ function builtinImageCapabilities(model: ImageCanvasModel): ImageCanvasCapabilit
     return {
       ...base,
       supportsMask: true,
-      maxReferences: 4,
+      maxReferences: MAX_IMAGE_REFERENCES,
       maxImages: 4,
       dimensions: ['auto', '1024x1024', '1536x1024', '1024x1536'].map(imageDimension),
       qualities: ['auto', 'low', 'medium', 'high'],
@@ -178,7 +178,7 @@ export function configuredImageCapabilities(settings: ImageCanvasModelConfigurat
     ![settings.minReferences, settings.maxReferences, settings.maxImages].every(Number.isInteger) ||
     settings.minReferences < 0 ||
     settings.maxReferences < settings.minReferences ||
-    settings.maxReferences > 4 ||
+    settings.maxReferences > MAX_IMAGE_REFERENCES ||
     settings.maxImages < 1 ||
     settings.maxImages > (['openai', 'openai-json'].includes(settings.protocol) ? 4 : 1)
   )

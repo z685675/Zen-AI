@@ -16,6 +16,7 @@ type Props = {
   onUseVideo?: (data: string) => void
   onNotice: (message: string) => void
   onError: (error: unknown) => void
+  onRemoveRecord?: () => Promise<void>
 }
 
 export function ResultGallery({
@@ -29,13 +30,14 @@ export function ResultGallery({
   onUseReference,
   onUseVideo,
   onNotice,
-  onError
+  onError,
+  onRemoveRecord
 }: Props) {
   const { t } = useTranslation()
   const [selectedAssetId, setSelectedAssetId] = useState<string>()
   const [images, setImages] = useState<Record<string, string>>({})
   const [failedImages, setFailedImages] = useState<Set<string>>(new Set())
-  const [viewingPrompt, setViewingPrompt] = useState<string | null>(null)
+  const [viewingPrompt, setViewingPrompt] = useState<ImageCanvasTask | null>(null)
   const selectedThumbnail = useRef<HTMLButtonElement>(null)
   // Pending and failed requests keep a slot so that completion never changes
   // which request is selected or makes a failed image disappear from a batch.
@@ -97,6 +99,14 @@ export function ResultGallery({
     try {
       const exported = await bridge.exportAsset(page.assetId, action)
       if (exported) onNotice(t(action === 'save' ? 'saved' : 'copied'))
+    } catch (error) {
+      onError(error)
+    }
+  }
+  const copyPrompt = async (task: ImageCanvasTask) => {
+    try {
+      await bridge.copyPrompt(task.id)
+      onNotice(t('promptCopied'))
     } catch (error) {
       onError(error)
     }
@@ -208,10 +218,7 @@ export function ResultGallery({
                     {page.task.prompt}
                   </p>
                   {(page.task.prompt.trim().length > 84 || page.task.prompt.includes('\n')) && (
-                    <button
-                      type="button"
-                      className="preview-prompt-more"
-                      onClick={() => setViewingPrompt(page.task.prompt)}>
+                    <button type="button" className="preview-prompt-more" onClick={() => setViewingPrompt(page.task)}>
                       {t('viewFullPrompt')}
                     </button>
                   )}
@@ -236,6 +243,9 @@ export function ResultGallery({
         <button type="button" disabled={!data} onClick={() => void exportImage('copy')}>
           {t('copy')}
         </button>
+        <button type="button" disabled={!page.task.prompt.trim()} onClick={() => void copyPrompt(page.task)}>
+          {t('copyPrompt')}
+        </button>
         {onUseVideo && (
           <button type="button" disabled={!data} onClick={() => data && onUseVideo(data)}>
             {t('video.useAsFirstFrame')}
@@ -249,9 +259,19 @@ export function ResultGallery({
           }}>
           {t('useReference')}
         </button>
+        {onRemoveRecord && (
+          <button type="button" className="gallery-delete" onClick={() => void onRemoveRecord()}>
+            {t('removeTask')}
+          </button>
+        )}
       </div>
       {viewingPrompt !== null && (
-        <PromptEditorModal readOnly value={viewingPrompt} onClose={() => setViewingPrompt(null)} />
+        <PromptEditorModal
+          readOnly
+          value={viewingPrompt.prompt}
+          onCopy={() => void copyPrompt(viewingPrompt)}
+          onClose={() => setViewingPrompt(null)}
+        />
       )}
     </section>
   )

@@ -14,7 +14,10 @@ import { useTranslation } from 'react-i18next'
 
 import { blobToDataUrl } from './browserImages'
 import { downloadSize } from './DownloadProgress'
+import { emptyVideoDraft, type VideoDraft } from './draft'
+import { DraftHistoryItem } from './DraftHistoryItem'
 import { PromptEditorModal } from './PromptEditorModal'
+import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
 
 declare global {
   interface Window {
@@ -42,14 +45,16 @@ function statusLabel(task: VideoTask) {
   return task.status === 'uncertain' && task.readyToDownload ? 'video.downloadPending' : `video.status.${task.status}`
 }
 
+const hasVideoDraft = ({ prompt, firstFrame }: VideoDraft) => !!prompt.trim() || !!firstFrame
+
 export function VideoWorkbench({
   active,
-  firstFrame,
-  onFirstFrame
+  incomingFrame,
+  onFrameReceived
 }: {
   active: boolean
-  firstFrame: string
-  onFirstFrame: (value: string) => void
+  incomingFrame?: { data: string }
+  onFrameReceived?: () => void
 }) {
   const { t, i18n } = useTranslation()
   const bridge = window.videoWorkbench
@@ -57,15 +62,9 @@ export function VideoWorkbench({
   const [history, setHistory] = useState<VideoTask[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
   const [selected, setSelected] = useState('')
-  const [modelKey, setModelKey] = useState('')
-  const [prompt, setPrompt] = useState('')
   const [promptEditorOpen, setPromptEditorOpen] = useState(false)
-  const [viewingPrompt, setViewingPrompt] = useState<string | null>(null)
-  const [ratio, setRatio] = useState<VideoRatio>('adaptive')
-  const [resolution, setResolution] = useState<number>()
-  const [width, setWidth] = useState('')
-  const [height, setHeight] = useState('')
-  const [seconds, setSeconds] = useState('')
+  const [viewingPrompt, setViewingPrompt] = useState<VideoTask | null>(null)
+  const [promptCopied, setPromptCopied] = useState(false)
   const [error, setError] = useState('')
   const [preview, setPreview] = useState<{ id: string; url?: string; failed?: boolean }>()
   const [busy, setBusy] = useState(false)
@@ -73,9 +72,63 @@ export function VideoWorkbench({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const action = useRef(false)
   const uploadVersion = useRef(0)
+  const upload = useRef<Promise<void>>(undefined)
+  const submitting = useRef(false)
   const input = useRef<HTMLInputElement>(null)
   const player = useRef<HTMLVideoElement>(null)
   const historyButton = useRef<HTMLButtonElement>(null)
+
+  const showError = useCallback(
+    (issue: unknown) => {
+      const message = issue instanceof Error ? issue.message : String(issue)
+      const localError = ['draft_storage_failed', 'prompt_unavailable'].find((code) => message.endsWith(code))
+      if (localError) {
+        setError(t('errors.' + localError))
+        return
+      }
+      const http = message.match(/video_http_(\d{3})/)
+      const code = videoErrorCodes.find((item) => message.endsWith(item))
+      setError(
+        http
+          ? t(http[1] === '415' ? 'video.unsupportedFormat' : 'video.http', { status: http[1] })
+          : t(code ? `video.errors.${code}` : 'video.unavailable')
+      )
+    },
+    [t]
+  )
+
+  const {
+    value: draft,
+    setValue: setDraft,
+    records: drafts,
+    activeId: activeDraft,
+    hydrated,
+    select: selectDraft,
+    submitted: submitDraft,
+    flush: flushDraft
+  } = useDraftHistory('video', emptyVideoDraft, hasVideoDraft, showError)
+  const { modelKey, prompt, firstFrame, ratio, resolution, width, height, seconds } = draft
+  const setPrompt = (text: string) => setDraft((current) => ({ ...current, prompt: text }))
+  const setFirstFrame = (data: string) => setDraft((current) => ({ ...current, firstFrame: data }))
+  const recent = [
+    ...drafts.map((draft) => ({ time: draft.updatedAt, draft })),
+    ...history.map((task) => ({ time: Date.parse(task.createdAt), task }))
+  ].sort((a, b) => b.time - a.time)
+
+  useEffect(() => {
+    if (!hydrated || !incomingFrame) return
+    uploadVersion.current++
+    setReading(false)
+    setDraft((current) => ({ ...current, firstFrame: incomingFrame.data }))
+    onFrameReceived?.()
+  }, [hydrated, incomingFrame, onFrameReceived, setDraft])
+  useWorkbenchFlush(async () => {
+    await upload.current
+    await flushDraft()
+  })
+  useEffect(() => {
+    if (!active) void flushDraft()
+  }, [active, flushDraft])
 
   const options = useMemo(
     () =>
@@ -108,32 +161,16 @@ export function VideoWorkbench({
     (size === undefined || videoSizePattern.test(size))
 
   const selectSize = (nextRatio: VideoRatio, shortSide?: number) => {
-    setRatio(nextRatio)
-    setResolution(shortSide)
-    if (nextRatio === 'adaptive' || shortSide === undefined) {
-      setWidth('')
-      setHeight('')
-      return
+    let width = ''
+    let height = ''
+    if (nextRatio !== 'adaptive' && shortSide !== undefined) {
+      const [horizontal, vertical] = nextRatio.split(':').map(Number)
+      const unit = shortSide / Math.min(horizontal, vertical)
+      width = String(Math.round((horizontal * unit) / 2) * 2)
+      height = String(Math.round((vertical * unit) / 2) * 2)
     }
-    const [horizontal, vertical] = nextRatio.split(':').map(Number)
-    const unit = shortSide / Math.min(horizontal, vertical)
-    setWidth(String(Math.round((horizontal * unit) / 2) * 2))
-    setHeight(String(Math.round((vertical * unit) / 2) * 2))
+    setDraft((current) => ({ ...current, ratio: nextRatio, resolution: shortSide, width, height }))
   }
-
-  const showError = useCallback(
-    (issue: unknown) => {
-      const message = issue instanceof Error ? issue.message : String(issue)
-      const http = message.match(/video_http_(\d{3})/)
-      const code = videoErrorCodes.find((item) => message.endsWith(item))
-      setError(
-        http
-          ? t(http[1] === '415' ? 'video.unsupportedFormat' : 'video.http', { status: http[1] })
-          : t(code ? `video.errors.${code}` : 'video.unavailable')
-      )
-    },
-    [t]
-  )
 
   useEffect(() => {
     if (!active) player.current?.pause()
@@ -188,28 +225,36 @@ export function VideoWorkbench({
     }
   }, [bridge, completedId])
 
-  const setFrame = async (file: File) => {
+  const readFrame = async (file: File) => {
     const version = ++uploadVersion.current
     setError('')
     setReading(true)
     try {
       if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 20 * 1024 * 1024) throw new Error('invalid_image')
       const data = await blobToDataUrl(file)
-      if (version === uploadVersion.current) onFirstFrame(data)
+      if (version === uploadVersion.current) setFirstFrame(data)
     } catch (issue) {
       if (version === uploadVersion.current) showError(issue)
     } finally {
       if (version === uploadVersion.current) setReading(false)
     }
   }
+  const setFrame = (file: File) => {
+    if (hydrated) upload.current = readFrame(file)
+  }
   const reset = () => {
-    ++uploadVersion.current
-    setReading(false)
-    setPrompt('')
+    if (!hydrated || submitting.current || reading) return
+    selectDraft({ ...draft, prompt: '', firstFrame: '' })
     setSelected('')
     setConfirmDelete(false)
     setError('')
-    onFirstFrame('')
+  }
+  const openDraft = (item: (typeof drafts)[number]) => {
+    if (reading || submitting.current) return
+    selectDraft(item.value, item.id)
+    setSelected('')
+    setConfirmDelete(false)
+    setError('')
   }
   const closeHistory = () => {
     setHistoryOpen(false)
@@ -231,6 +276,18 @@ export function VideoWorkbench({
     }
   }
 
+  const copyPrompt = async (id: string) => {
+    if (!bridge) return
+    setError('')
+    setPromptCopied(false)
+    try {
+      await bridge.copyPrompt(id)
+      setPromptCopied(true)
+    } catch (issue) {
+      showError(issue)
+    }
+  }
+
   return (
     <div className="workbench">
       <header className="topbar">
@@ -243,11 +300,15 @@ export function VideoWorkbench({
                 id="video-model"
                 aria-label={t('model')}
                 value={model?.key || ''}
-                disabled={!options.length}
+                disabled={!hydrated || !options.length}
                 onChange={(event) => {
-                  setModelKey(event.target.value)
-                  selectSize('adaptive')
-                  setSeconds('')
+                  const key = event.target.value
+                  setDraft((current) => ({
+                    ...emptyVideoDraft,
+                    modelKey: key,
+                    prompt: current.prompt,
+                    firstFrame: current.firstFrame
+                  }))
                 }}>
                 {!options.length && <option value="">{t('video.noModel')}</option>}
                 {!!options.length && !model && <option value="">{t('video.chooseModel')}</option>}
@@ -261,7 +322,7 @@ export function VideoWorkbench({
           </div>
         </div>
         <div className="actions">
-          <button type="button" className="primary" onClick={reset}>
+          <button type="button" className="primary" disabled={!hydrated || busy || reading} onClick={reset}>
             + {t('video.new')}
           </button>
           <button
@@ -271,7 +332,7 @@ export function VideoWorkbench({
             aria-expanded={historyOpen}
             onClick={() => setHistoryOpen((open) => !open)}>
             <span aria-hidden="true">◷</span> {t('video.history')}{' '}
-            {history.length > 0 && <span className="badge">{history.length}</span>}
+            {recent.length > 0 && <span className="badge">{recent.length}</span>}
           </button>
         </div>
       </header>
@@ -291,29 +352,41 @@ export function VideoWorkbench({
               </button>
             </header>
             <div className="history-list">
-              {!history.length && <p className="muted">{t('video.noHistory')}</p>}
-              {history.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`history-item${item.id === selected ? ' selected' : ''}`}
-                  aria-current={item.id === selected ? 'true' : undefined}
-                  onClick={() => {
-                    setSelected(item.id)
-                    setConfirmDelete(false)
-                    setError('')
-                  }}>
-                  <span className={`status-dot ${item.status}`} />
-                  <div>
-                    <strong>{item.prompt}</strong>
-                    <small>
-                      {t(statusLabel(item))}
-                      {item.seconds !== undefined && ` · ${t('video.secondsShort', { count: item.seconds })}`}
-                    </small>
-                    <small>{new Date(item.createdAt).toLocaleString(i18n.language)}</small>
-                  </div>
-                </button>
-              ))}
+              {!recent.length && <p className="muted">{t('video.noHistory')}</p>}
+              {recent.map((entry) => {
+                if ('draft' in entry)
+                  return (
+                    <DraftHistoryItem
+                      key={entry.draft.id}
+                      record={entry.draft}
+                      selected={entry.draft.id === activeDraft && !selected}
+                      onClick={() => openDraft(entry.draft)}
+                    />
+                  )
+                const item = entry.task
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`history-item${item.id === selected ? ' selected' : ''}`}
+                    aria-current={item.id === selected ? 'true' : undefined}
+                    onClick={() => {
+                      setSelected(item.id)
+                      setConfirmDelete(false)
+                      setError('')
+                    }}>
+                    <span className={`status-dot ${item.status}`} />
+                    <div>
+                      <strong>{item.prompt}</strong>
+                      <small>
+                        {t(statusLabel(item))}
+                        {item.seconds !== undefined && ` · ${t('video.secondsShort', { count: item.seconds })}`}
+                      </small>
+                      <small>{new Date(item.createdAt).toLocaleString(i18n.language)}</small>
+                    </div>
+                  </button>
+                )
+              })}
             </div>
           </aside>
         )}
@@ -380,13 +453,49 @@ export function VideoWorkbench({
             )}
           </div>
           {task && (
+            <div className="gallery-actions" role="group" aria-label={t('video.actions')}>
+              <button type="button" disabled={!task.prompt.trim()} onClick={() => void copyPrompt(task.id)}>
+                {t('copyPrompt')}
+              </button>
+              {!activeStatuses.includes(task.status) &&
+                (confirmDelete ? (
+                  <>
+                    <button
+                      type="button"
+                      className="gallery-delete"
+                      disabled={busy}
+                      onClick={() =>
+                        void perform(async (api) => {
+                          await api.remove(task.id)
+                          setSelected((current) => (current === task.id ? '' : current))
+                          setConfirmDelete(false)
+                        })
+                      }>
+                      {t('video.confirmDelete')}
+                    </button>
+                    <button type="button" disabled={busy} onClick={() => setConfirmDelete(false)}>
+                      {t('video.cancel')}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="gallery-delete"
+                    disabled={busy}
+                    onClick={() => setConfirmDelete(true)}>
+                    {t('removeTask')}
+                  </button>
+                ))}
+            </div>
+          )}
+          {task && (
             <div className="video-details">
               <div className="video-prompt-preview">
                 <p className="video-prompt-text" title={task.prompt}>
                   {task.prompt}
                 </p>
                 {(task.prompt.trim().length > 100 || task.prompt.includes('\n')) && (
-                  <button type="button" className="preview-prompt-more" onClick={() => setViewingPrompt(task.prompt)}>
+                  <button type="button" className="preview-prompt-more" onClick={() => setViewingPrompt(task)}>
                     {t('viewFullPrompt')}
                   </button>
                 )}
@@ -442,33 +551,6 @@ export function VideoWorkbench({
                     {t('video.download')}
                   </button>
                 )}
-                <button type="button" onClick={() => setPrompt(task.prompt)}>
-                  {t('video.reuse')}
-                </button>
-                {!activeStatuses.includes(task.status) &&
-                  (confirmDelete ? (
-                    <>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          void perform(async (api) => {
-                            await api.remove(task.id)
-                            setSelected('')
-                            setConfirmDelete(false)
-                          })
-                        }>
-                        {t('video.confirmDelete')}
-                      </button>
-                      <button type="button" onClick={() => setConfirmDelete(false)}>
-                        {t('video.cancel')}
-                      </button>
-                    </>
-                  ) : (
-                    <button type="button" onClick={() => setConfirmDelete(true)}>
-                      {t('video.delete')}
-                    </button>
-                  ))}
               </div>
             </div>
           )}
@@ -482,7 +564,8 @@ export function VideoWorkbench({
           className="composer video-form"
           onSubmit={(event) => {
             event.preventDefault()
-            if (!model || !prompt.trim() || !validParameters || reading) return
+            if (!hydrated || !model || !prompt.trim() || !validParameters || reading || action.current) return
+            submitting.current = true
             void perform(async (api) => {
               const task = await api.submit({
                 id: crypto.randomUUID(),
@@ -493,14 +576,17 @@ export function VideoWorkbench({
                 seconds: duration,
                 ...(firstFrame ? { firstFrame } : {})
               })
+              if (task.status !== 'failed') submitDraft(draft)
               setSelected(task.id)
               setConfirmDelete(false)
+            }).finally(() => {
+              submitting.current = false
             })
           }}>
           <h2>{t('video.settings')}</h2>
           <div className="video-heading">
             <strong>{t('video.firstFrame')}</strong>
-            <button type="button" onClick={() => input.current?.click()}>
+            <button type="button" disabled={!hydrated} onClick={() => input.current?.click()}>
               {t('video.upload')}
             </button>
           </div>
@@ -512,7 +598,7 @@ export function VideoWorkbench({
             onChange={(event) => {
               const file = event.target.files?.[0]
               event.target.value = ''
-              if (file) void setFrame(file)
+              if (file) setFrame(file)
             }}
           />
           <div
@@ -521,7 +607,7 @@ export function VideoWorkbench({
             onDrop={(event) => {
               event.preventDefault()
               const file = event.dataTransfer.files[0]
-              if (file) void setFrame(file)
+              if (file) setFrame(file)
             }}>
             {firstFrame ? (
               <>
@@ -531,7 +617,7 @@ export function VideoWorkbench({
                   onClick={() => {
                     ++uploadVersion.current
                     setReading(false)
-                    onFirstFrame('')
+                    setFirstFrame('')
                   }}>
                   {t('video.clearFrame')}
                 </button>
@@ -546,6 +632,7 @@ export function VideoWorkbench({
               type="button"
               className={`prompt-expand-btn${prompt.length > 90 || prompt.includes('\n') ? ' emphasized' : ''}`}
               title={t('expandPrompt')}
+              disabled={!hydrated}
               onClick={() => setPromptEditorOpen(true)}>
               <span aria-hidden="true">⤢</span>
               <span>{t('expandPrompt')}</span>
@@ -556,6 +643,7 @@ export function VideoWorkbench({
             rows={4}
             maxLength={5000}
             value={prompt}
+            disabled={!hydrated}
             onChange={(event) => setPrompt(event.target.value)}
             placeholder={t('video.promptPlaceholder')}
           />
@@ -605,9 +693,8 @@ export function VideoWorkbench({
                 placeholder={t('video.width')}
                 value={width}
                 onChange={(event) => {
-                  setWidth(event.target.value)
-                  setRatio('adaptive')
-                  setResolution(undefined)
+                  const width = event.target.value
+                  setDraft((current) => ({ ...current, width, ratio: 'adaptive', resolution: undefined }))
                 }}
               />
               <span aria-hidden="true">×</span>
@@ -619,9 +706,8 @@ export function VideoWorkbench({
                 placeholder={t('video.height')}
                 value={height}
                 onChange={(event) => {
-                  setHeight(event.target.value)
-                  setRatio('adaptive')
-                  setResolution(undefined)
+                  const height = event.target.value
+                  setDraft((current) => ({ ...current, height, ratio: 'adaptive', resolution: undefined }))
                 }}
               />
             </div>
@@ -634,7 +720,7 @@ export function VideoWorkbench({
                   key={value}
                   type="button"
                   aria-pressed={value === duration}
-                  onClick={() => setSeconds(String(value))}>
+                  onClick={() => setDraft((current) => ({ ...current, seconds: String(value) }))}>
                   {t('video.secondsShort', { count: value })}
                 </button>
               ))}
@@ -646,7 +732,10 @@ export function VideoWorkbench({
                   min={1}
                   placeholder={t('video.defaultSeconds')}
                   value={seconds}
-                  onChange={(event) => setSeconds(event.target.value)}
+                  onChange={(event) => {
+                    const seconds = event.target.value
+                    setDraft((current) => ({ ...current, seconds }))
+                  }}
                 />
               </label>
             </div>
@@ -654,7 +743,7 @@ export function VideoWorkbench({
           <button
             className="primary video-submit"
             type="submit"
-            disabled={busy || reading || !bridge || !model || !prompt.trim() || !validParameters}>
+            disabled={!hydrated || busy || reading || !bridge || !model || !prompt.trim() || !validParameters}>
             {t('video.generate')}
           </button>
         </form>
@@ -668,8 +757,21 @@ export function VideoWorkbench({
           onClose={() => setPromptEditorOpen(false)}
         />
       )}
+      {promptCopied && (
+        <div role="status" className="toast">
+          <span>{t('promptCopied')}</span>
+          <button type="button" aria-label={t('close')} onClick={() => setPromptCopied(false)}>
+            ×
+          </button>
+        </div>
+      )}
       {viewingPrompt !== null && (
-        <PromptEditorModal readOnly value={viewingPrompt} onClose={() => setViewingPrompt(null)} />
+        <PromptEditorModal
+          readOnly
+          value={viewingPrompt.prompt}
+          onCopy={() => void copyPrompt(viewingPrompt.id)}
+          onClose={() => setViewingPrompt(null)}
+        />
       )}
     </div>
   )
