@@ -158,7 +158,8 @@ describe('HTML PPTX tools through Assistant MCP', () => {
 
   it('publishes verified editable output, numbers conflicts and registers the returned PPTX for delivery', async () => {
     const onFileWrite = vi.fn(async () => {})
-    const client = await connect({ onFileWrite })
+    const onPptxExport = vi.fn()
+    const client = await connect({ onFileWrite, onPptxExport })
     const args = { html_path: 'deck.html', output_path: 'result.pptx' }
     const first = await client.call(exportPptx, args)
     expect(first.isError, JSON.stringify(first.data)).toBeFalsy()
@@ -174,6 +175,12 @@ describe('HTML PPTX tools through Assistant MCP', () => {
     const second = await client.call(exportPptx, args)
     expect(second.data.path).toBe(path.join(workspace, 'result (1).pptx'))
     expect(onFileWrite).toHaveBeenCalledWith(second.data.path)
+    expect(onPptxExport).toHaveBeenLastCalledWith({
+      path: second.data.path,
+      format: 'pptx',
+      size: second.data.size,
+      verified: true
+    })
     const delivery = await client.call('present_files', { file_paths: [second.data.path], final: true })
     expect(delivery.isError).toBeFalsy()
     expect(delivery.data.files).toEqual([expect.objectContaining({ path: second.data.path })])

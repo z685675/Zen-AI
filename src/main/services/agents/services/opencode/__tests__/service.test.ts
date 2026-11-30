@@ -1002,6 +1002,7 @@ const runtime = {
   setDiagnosticOperation: vi.fn(),
   setProgressListener:
     vi.fn<(listener: ((event: string, details: Record<string, unknown>) => void) | undefined) => void>(),
+  setPptxDeliveryListener: vi.fn(),
   release: vi.fn(),
   flushDiagnostic: vi.fn(),
   finishTurn: vi.fn(),
@@ -1058,6 +1059,24 @@ afterEach(() => {
   vi.useRealTimers()
 })
 describe('OpenCode adapter turn lifecycle', () => {
+  it('publishes verified HTML export as an existing file card without nested Code Mode output', async () => {
+    const file = { path: '/workspace/final.pptx', format: 'pptx', size: 42, verified: true }
+    runtime.configureTurn.mockImplementationOnce(async () => {
+      runtime.setPptxDeliveryListener.mock.calls.at(-1)?.[0]?.(file)
+    })
+    const result = await run()
+    expect(result).toContainEqual(
+      expect.objectContaining({
+        chunk: expect.objectContaining({
+          type: 'tool-result',
+          toolName: 'mcp__assistant__present_files',
+          output: { status: 'ready', files: [file] }
+        })
+      })
+    )
+    expect(runtime.setPptxDeliveryListener).toHaveBeenLastCalledWith(undefined)
+  })
+
   it.each(['success', 'disconnect'] as const)(
     'waits for background results through parent idle (%s)',
     async (value) => {

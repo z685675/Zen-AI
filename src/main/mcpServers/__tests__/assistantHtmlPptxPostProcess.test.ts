@@ -38,7 +38,8 @@ describe('postProcessCjkSafePptx', () => {
       x: 1,
       y: 1,
       w: 1,
-      h: 0.25,
+      h: 0.45,
+      margin: [10, 12, 10, 12],
       fontSize: 16,
       fill: { color: 'AAAAAA' },
       highlight: 'FFFF00'
@@ -48,7 +49,7 @@ describe('postProcessCjkSafePptx', () => {
     const xml = new AdmZip(await postProcessCjkSafePptx(raw)).readAsText(SLIDE)
     expect(xml).not.toContain('<a:highlight>')
     expect(xml).toMatch(/<a:bodyPr\b[^>]*lIns="36000" rIns="36000"/)
-    expect(xml).toContain('<a:ext cx="914400" cy="228600"')
+    expect(xml).toContain('<a:ext cx="914400" cy="411480"')
   })
 
   it('compresses opaque PNGs, preserves transparent PNGs, and validates the resulting OOXML', async () => {

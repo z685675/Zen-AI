@@ -5,9 +5,26 @@ description: Create, edit, analyze, validate, and polish real PowerPoint/PPTX sl
 
 # PPTX
 
-Create presentation files that are usable, visually structured, and not just title-plus-bullet pages.
+## Choose an editing or creation path
 
-## Operating Rules
+1. **Create a presentation from scratch.** Use the HTML workflow for an editable PPTX.
+2. **Create a new topic using a reference PPTX or screenshot.** Use the HTML workflow. For a PPTX, call `mcp__assistant__inspect_pptx_template` with `render_reference_preview: true`. Use its design language, representative pages and suitable brand assets. For a screenshot, use the visible palette, composition and spacing. Build the new topic's argument and use relevant visuals.
+3. **Edit selected pages in an existing PPTX or strictly preserve its official Slide Master.** Call `mcp__assistant__inspect_pptx_template` and use `mcp__assistant__create_file` with `pptx_template: { file_path, mode }`. Use `edit-copy` for selected-page changes and `new-deck` for a new sequence that must retain native masters and layouts. Write a separate output copy.
+
+If the HTML tools are unavailable, use the built-in `create_file` PPTX workflow. Use `pptx_style_reference` for approximate style inheritance on that path. See [Reference workflows](references/reference-workflows.md) for template mapping and the built-in fallback.
+
+## HTML workflow
+
+1. Plan the audience, decision, page count and one takeaway per slide. Read [HTML design system](references/html-design-system.md).
+2. Save a UTF-8 deck at `.zen-slides/<slug>.html` inside the task workspace. Use locally available brand images and topic-relevant assets. Keep the HTML source for revisions.
+3. Call `mcp__assistant__preview_html_slides` with the HTML path. Inspect `warnings` and `audit`. In OpenCode Code Mode, use native `read` on `preview_image_path` if the selected model has vision. Request `pages` for full-size views of specific slides. With vision disabled or unavailable, use the textual audit and continue to export. For reference thumbnails, read the returned paths with vision or use `design_language` and the available brand assets.
+4. Review legibility, visual balance and clipping. Correct only the affected slides and rerun preview to confirm the fixes. For a follow-up edit, update the affected section in the existing `.zen-slides/<slug>.html` and re-export.
+5. Call `mcp__assistant__export_html_to_pptx` with `html_path` and an authorized `output_path`. Check the returned slide count, OOXML verification, and requested editable text, native tables and notes. Use the exact returned PPTX path, including any automatically assigned version number.
+6. Register only the final PPTX with `mcp__assistant__present_files`. Keep HTML, previews and reference assets out of the delivery card.
+
+## Built-in PPTX workflow
+
+Apply the built-in workflow below when the request needs native template editing or when the HTML tools are unavailable. The HTML workflow uses its own layout audit and export verification.
 
 - Start with the communication goal: audience, setting, decision needed, page count, and tone.
 - If the user only gave rough material, create a slide plan or deck spec before generating the file.
@@ -49,7 +66,7 @@ Create presentation files that are usable, visually structured, and not just tit
 - Use `scripts/prepare_deck_template.py` to list templates or prepare an editable template spec.
 - If deck-spec validation fails, revise the spec before generation. Do not generate a file from a weak spec.
 
-## Performance Policy
+## Built-in workflow performance
 
 - Use a one-pass normal path: plan once, generate one final PPTX, then validate once. Do not create separate draft and final files unless the user asked for both.
 - For simple decks with up to 4 slides and no polished/high-stakes requirement, skip strict deck-spec validation and generate directly from a compact in-memory plan.
@@ -61,7 +78,7 @@ Create presentation files that are usable, visually structured, and not just tit
 - Prepare independent visual assets in parallel and generate only visuals that have a clear role in the slide argument.
 - Use `render_validation: "auto"` for routine generation. For polished, high-stakes, image-bearing, or custom decks, use `render_validation: "required"`; this uses headless LibreOffice when available and can use installed Microsoft PowerPoint on Windows to export a validation PDF. Do not claim rendered validation passed when the tool reports `unavailable`.
 
-## Deck Workflow
+## Built-in deck workflow
 
 1. Define audience, goal, thesis, desired impression, constraints, and whether a supplied screenshot/PPTX is an approximate style reference or a native template/edit source.
 2. Build a JSON deck spec with slide fields compatible with `create_file`.
@@ -81,7 +98,7 @@ Call `mcp__assistant__python_execute` with `script_path: "<skill-root>/scripts/v
 8. If validation fails with a supported deterministic OOXML defect, repair once into a new file and revalidate. For content or layout failures, fix the spec or generator and regenerate once. Never retry unchanged input.
 9. Verify the `.pptx` exists, is nonzero size, and has the expected slide count. For high-stakes compatibility testing, also verify that PowerPoint opens it without a repair prompt.
 
-## PPTX Integrity Guardrails
+## Built-in PPTX integrity checks
 
 - A `.pptx` is a ZIP-based OOXML package. Valid XML alone is insufficient: relationship targets, relationship IDs, slide IDs, and every slide's `p:cNvPr` shape IDs must also be valid and unique.
 - Every slide must have exactly one internal `slideLayout` relationship, and every referenced slide layout must have exactly one `slideMaster` relationship. Missing or duplicate layout/master relationships are blocking generator defects.

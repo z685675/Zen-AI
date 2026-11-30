@@ -82,6 +82,23 @@ describe('assistant file changes', () => {
     expect(trash).not.toHaveBeenCalled()
   })
 
+  it('hides slide preview cache writes while tracking editable HTML source and the PPTX', async () => {
+    const { workspace, store, turn } = await fixture()
+    const slides = path.join(workspace, '.zen-slides')
+    const cache = path.join(slides, '_preview', 'run')
+    const preview = path.join(cache, 'contact-sheet.png')
+    const source = path.join(slides, 'deck.html')
+    const deck = path.join(workspace, 'deck.pptx')
+    await fs.mkdir(cache, { recursive: true })
+    await turn.begin('write-html', [preview, source])
+    await fs.writeFile(preview, 'preview')
+    await fs.writeFile(source, '<section>Slides</section>')
+    await turn.finish('write-html')
+    await turn.productWrite(preview)
+    await fs.writeFile(deck, 'PPTX')
+    await turn.productWrite(deck)
+    expect((await store.list()).map(({ path }) => path).sort()).toEqual([source, deck].sort())
+  })
   it('returns bounded metadata for unsupported binary files without exposing bytes', async () => {
     const { workspace, store, roots, turn } = await fixture()
     const file = path.join(workspace, 'sample.bin')

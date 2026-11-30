@@ -13,7 +13,7 @@ import { postProcessCjkSafePptx } from './assistantHtmlPptxPostProcess'
 import { auditAndPreviewHtmlSlides, exportHtmlToPptxBuffer } from './assistantHtmlPptxRenderer'
 import { renderOfficeBufferToPdf } from './assistantOfficeRender'
 import { verifyGeneratedOutput } from './assistantOutputValidation'
-import type { AssistantProductOptions } from './assistantProductTools'
+import type { AssistantPptxDelivery, AssistantProductOptions } from './assistantProductTools'
 
 const htmlProperties = {
   html_path: { type: 'string', description: 'Authorized HTML deck path in the task workspace.' },
@@ -151,7 +151,17 @@ export async function callHtmlPptxTool(
     approve: product.approveOverwrite,
     onWrite: product.onFileWrite
   })
-  const file = { path: saved.path, format: 'pptx', size: buffer.length, verified: verification.passed }
+  const file: AssistantPptxDelivery = {
+    path: saved.path,
+    format: 'pptx',
+    size: buffer.length,
+    verified: verification.passed
+  }
+  try {
+    product.onPptxExport?.(file)
+  } catch {
+    // A delivery observer must not turn a committed file into a tool failure.
+  }
   return textResult({
     status: 'created',
     ...saved,

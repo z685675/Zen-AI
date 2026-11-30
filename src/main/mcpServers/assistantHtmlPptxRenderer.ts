@@ -3,9 +3,10 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { toAsarUnpackedPath } from '../utils'
 import { app, BrowserWindow, session } from 'electron'
 import sharp from 'sharp'
+
+import { toAsarUnpackedPath } from '../utils'
 
 export interface HtmlSlideAuditItem {
   slide: number

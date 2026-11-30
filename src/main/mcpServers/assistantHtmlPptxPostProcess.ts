@@ -21,7 +21,8 @@ function polishTextShape(shape: string): string {
   const x = Number(xValue)
   const cx = Number(width)
   const fontSize = Math.max(0, ...Array.from(shape.matchAll(/\bsz="(\d+)"/g), (match) => Number(match[1])))
-  if (!fontSize || Number(height) > (fontSize / 100) * 12700 * 2.15) return shape
+  if (!fontSize) return shape
+  const singleLineHeight = (fontSize / 100) * 12700 * 2.15
 
   const outline = properties.match(/<a:ln\b[^>]*>[\s\S]*?<\/a:ln>/)?.[0] ?? ''
   const fillPattern = /<a:(?:solidFill|gradFill|blipFill|pattFill|grpFill)\b/
@@ -29,12 +30,18 @@ function polishTextShape(shape: string): string {
   const hasBoxBorder = fillPattern.test(outline)
   if (hasBoxFill || hasBoxBorder) {
     if (Array.from(text.replace(/&(?:#\d+|#x[\da-f]+|\w+);/gi, 'x')).length > 36) return shape
-    return shape.replace(/<a:bodyPr\b([^>]*?)(\/?)>/, (_, attrs: string, close: string) => {
+    return shape.replace(/<a:bodyPr\b([^>]*?)(\/?)>/, (tag, attrs: string, close: string) => {
+      const verticalInsets = [...attrs.matchAll(/\b(?:tIns|bIns)="(\d+)"/g)].reduce(
+        (total, [, inset]) => total + Number(inset),
+        0
+      )
+      if (Number(height) - verticalInsets > singleLineHeight) return tag
       const cleaned = attrs.replace(/\s+(?:lIns|rIns)="[^"]*"/g, '')
       return '<a:bodyPr' + cleaned + ' lIns="36000" rIns="36000"' + close + '>'
     })
   }
 
+  if (Number(height) > singleLineHeight) return shape
   const align = shape.match(/<a:pPr\b[^>]*\balgn="(ctr|r)"/)?.[1]
   const large = fontSize >= 3600
   const growth = Math.max(Math.round(cx * (large ? 0.22 : 0.14)), large ? 280000 : 150000)
