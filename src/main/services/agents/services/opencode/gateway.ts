@@ -138,7 +138,7 @@ export async function createOpenCodeGateway(baseURL: string, record: TransportEv
         if (!characters) return
         toolInputCharacters += characters
         lastToolInputAt = new Date().toISOString()
-        // Native 1.19.4 does not publish pending argument deltas. This control
+        // The gateway also measures argument growth at the provider boundary. This control
         // signal observes their growth without changing its execution loop.
         transport('tool-input-progress', { runtime: 'opencode', requestId, characters, ...activity() })
       })

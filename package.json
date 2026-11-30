@@ -61,7 +61,7 @@
     "models:sync": "tsx scripts/sync-model-capacity-catalog.ts",
     "smoke:codex": "tsx scripts/codex-runtime-smoke.ts",
     "smoke:opencode": "tsx --tsconfig tsconfig.node.json scripts/opencode-runtime-smoke.ts",
-    "smoke:opencode:attachments": "tsx scripts/opencode-attachment-smoke.ts",
+    "smoke:opencode:attachments": "tsx --tsconfig tsconfig.node.json scripts/opencode-attachment-smoke.ts",
     "quality:inventory": "tsx scripts/quality/run.ts inventory",
     "quality:changed": "tsx scripts/quality/run.ts changed",
     "quality:offline": "tsx scripts/quality/run.ts offline",

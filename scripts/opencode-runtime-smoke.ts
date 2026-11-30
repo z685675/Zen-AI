@@ -1,1144 +1,785 @@
-// Local, cost-free smoke test. No user Provider, credential or upstream is used.
-import { spawn } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+// Real pinned runtime and product gateway, using generated files and loopback services only.
+import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { createRequire } from 'node:module'
+import { createServer, type ServerResponse } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
-
-import { Server } from '@modelcontextprotocol/sdk/server/index.js'
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import { registerModelCapabilities } from '../packages/shared/modelCapabilities'
 import { listenOnLoopback } from '../packages/shared/utils/loopbackServer'
+import { authorizeNativeFileChange } from '../src/main/mcpServers/assistantFileSafety'
 import { applyAutomationProfile, LIGHTWEIGHT_TOOLS } from '../src/main/services/agents/services/automation/profile'
-import { OpenCodeClient } from '../src/main/services/agents/services/opencode/client'
+import { openCodeCompactionFailure } from '../src/main/services/agents/services/opencode/compactionGuard'
 import {
   buildOpenCodeConfig,
-  buildOpenCodeEnvironment,
+  OPENCODE_PROVIDER_ID,
   OPENCODE_VERSION
 } from '../src/main/services/agents/services/opencode/config'
 import { createOpenCodeGateway } from '../src/main/services/agents/services/opencode/gateway'
 import { prepareOpenCodeInput } from '../src/main/services/agents/services/opencode/inputMaterial'
-import {
-  isInvalidReadToolLoop,
-  LOOP_SUMMARY_AGENT,
-  OpenCodeLoopRecovery
-} from '../src/main/services/agents/services/opencode/loopRecovery'
-import { prepareOpenCodeOfflineConfig } from '../src/main/services/agents/services/opencode/offline'
+import { LOOP_SUMMARY_AGENT, OpenCodeLoopRecovery } from '../src/main/services/agents/services/opencode/loopRecovery'
+import { newOpenCodeMessageId } from '../src/main/services/agents/services/opencode/turnInput'
 import { getOpenCodeTempDirectory } from '../src/main/services/agents/services/opencode/workspace'
+import {
+  executionTerminal,
+  observeTurn,
+  smokeArguments,
+  smokePrompt,
+  startSmokeRuntime
+} from './opencode-smoke-support'
+
+const scenarios = [
+  '--lightweight',
+  '--permissions',
+  '--plan',
+  '--reasoning',
+  '--capacity',
+  '--context-recovery',
+  '--completion-guard',
+  '--loop-recovery',
+  '--invalid-loop-recovery'
+]
+const reply = 'LOCAL_MOCK_REPLY'
+const checkpoint = '## Objective\nLOCAL_MOCK_CHECKPOINT'
+const evidence = 'DOI:TEST-7319'
+const contents = 'verified local tool execution'
+const line = (message: string) => process.stdout.write(message + '\n')
+
+type ModelRequest = {
+  model: string
+  messages: { role: string; content?: unknown }[]
+  tools?: { function: { name: string } }[]
+  max_tokens?: number
+  max_completion_tokens?: number
+  reasoning_effort?: string
+}
+type ModelAudit = {
+  body: ModelRequest
+  summary: boolean
+  tools: string[]
+  permit?: string
+  task?: string
+  originator?: string
+}
+
+function respond(res: ServerResponse, model: string, sequence: number, delta: object, tokens = 2000) {
+  const base = { id: 'chatcmpl_smoke_' + sequence, object: 'chat.completion.chunk', created: 1, model }
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'x-request-id': 'local-' + sequence })
+  res.write('data: ' + JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n')
+  res.write(
+    'data: ' +
+      JSON.stringify({
+        ...base,
+        choices: [{ index: 0, delta: {}, finish_reason: Object.hasOwn(delta, 'tool_calls') ? 'tool_calls' : 'stop' }],
+        usage: { prompt_tokens: tokens, completion_tokens: 20, total_tokens: tokens + 20 }
+      }) +
+      '\n\n'
+  )
+  res.end('data: [DONE]\n\n')
+}
 
 async function main() {
-  const lightweight = process.argv[2] === '--lightweight'
-  const permissions = process.argv[2] === '--permissions'
-  const plan = process.argv[2] === '--plan'
-  const reasoning = process.argv[2] === '--reasoning'
-  const capacity = process.argv[2] === '--capacity'
-  const contextRecoveryMode = process.argv[2] === '--context-recovery'
-  const completionGuardMode = process.argv[2] === '--completion-guard'
-  const invalidLoopRecoveryMode = process.argv[2] === '--invalid-loop-recovery'
-  const loopRecoveryMode = process.argv[2] === '--loop-recovery' || invalidLoopRecoveryMode
-  const smokeModel = reasoning ? 'gpt-smoke' : 'zen-smoke'
-  const packagedResources =
-    process.argv[2] &&
-    !lightweight &&
-    !permissions &&
-    !plan &&
-    !reasoning &&
-    !capacity &&
-    !contextRecoveryMode &&
-    !loopRecoveryMode &&
-    !completionGuardMode
-      ? path.resolve(process.argv[2])
-      : undefined
-  if (process.argv.length > 3) throw new Error('Usage: pnpm smoke:opencode [packaged-resources-directory]')
-  const require = createRequire(__filename)
-  const wrapperRequire = createRequire(require.resolve('@opencode/cli/package.json'))
-  const target = `@opencode/cli-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}${process.arch === 'x64' ? '-baseline' : ''}`
-  const binary = packagedResources
-    ? path.join(
-        packagedResources,
-        'opencode',
-        `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`,
-        process.platform === 'win32' ? 'opencode.exe' : 'opencode'
-      )
-    : path.join(
-        path.dirname(wrapperRequire.resolve(`${target}/package.json`)),
-        'bin',
-        process.platform === 'win32' ? 'opencode.exe' : 'opencode'
-      )
+  const { mode, resources } = smokeArguments()
+  assert(!mode || scenarios.includes(mode), 'Unknown OpenCode smoke scenario: ' + mode)
   const root = await mkdtemp(path.join(os.tmpdir(), 'Zen OpenCode 本地测试 '))
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort('smoke timeout'), 90_000)
-  let requests = 0
-  let writeTarget: string | undefined
-  let auditTurn = 0
-  const requestAudits: Array<{ source: string | string[] | undefined; task: string | string[] | undefined }> = []
-  let sawLegacyBackground = false
-  const lightweightInventories: string[][] = []
-  let lightweightToolCalls = 0
-  const mcpEntries: Array<{ server: Server; transport: StreamableHTTPServerTransport }> = []
-  const mcpSessions = new Map<string, (typeof mcpEntries)[number]>()
+  const workspace = path.join(root, 'workspace')
+  const authorized = path.join(root, 'authorized 文件')
+  const outside = path.join(root, 'outside')
+  const inputDirectory = path.join(root, 'input-material')
+  const toolBinDir = path.join(root, 'tools')
+  const signal = AbortSignal.timeout(120_000)
+  const modelId = mode === '--reasoning' ? 'gpt-smoke' : 'zen-smoke'
+  const runIsReadOnly = mode === '--plan' || mode === '--context-recovery'
+  let session = {
+    id: 'zen-local-smoke',
+    accessible_paths: [workspace, authorized],
+    configuration: { permission_mode: runIsReadOnly ? 'plan' : 'default' }
+  } as Parameters<typeof buildOpenCodeConfig>[0]['session']
+  if (mode === '--lightweight') session = applyAutomationProfile(session, { kind: 'wechat', workspace })
+  const temporaryDirectory = getOpenCodeTempDirectory(workspace, session.id)
+  const resultFile = path.join(workspace, 'result.txt')
+  const evidenceFile = path.join(workspace, 'evidence.txt')
+  const untrustedMarker = path.join(root, 'untrusted-plugin-ran')
+  const requestAudits: ModelAudit[] = []
+  const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
   const mcpInitialized = new Set<string>()
-  const usedModels = new Set<string>()
-  let reasoningVerified = false
-  let capacityOutputVerified = false
-  let summaryTools: number | undefined
-  let sawPdfParserGuard = false
-  let contextStage: 'recovery' | 'failure' | 'material' | undefined
-  let contextErrors = 0
-  let nativeContextErrors = 0
-  let materialRead: { filePath: string; count: number; limit: number } | undefined
-  let materialVerified = false
-  const gateway = createServer(async (req, res) => {
-    if (req.url === '/raw-paper.pdf') {
-      res.writeHead(200, { 'Content-Type': 'text/plain' })
-      res.end('%PDF-1.7 native-fixture-binary-garbage')
-      return
-    }
-    const mcpRoute = req.url?.match(/^\/v1\/(assistant|browser)\/[^/]+\/mcp$/)?.[1]
-    if (mcpRoute) {
-      if (req.headers.authorization !== 'Bearer local-placeholder') {
-        res.writeHead(401).end()
+  const mcpCalls: string[] = []
+  const writeEvents: Array<{ action: 'begin' | 'finish'; callId: string; files?: string[] }> = []
+  const settlements: string[] = []
+  const mockErrors: unknown[] = []
+  let pdfHits = 0
+  let allowOverwrite = false
+  let overflowCount = 0
+  let overflow: 'once' | 'persistent' | 'payload' | undefined
+  let writeTarget = resultFile
+  let material: { path: string; count: number; limit: number } | undefined
+  let port = 0
+  let gateway: Awaited<ReturnType<typeof createOpenCodeGateway>> | undefined
+  let runtime: Awaited<ReturnType<typeof startSmokeRuntime>> | undefined
+  const mock = createServer(async (req, res) => {
+    try {
+      if (req.url === '/raw-paper.pdf') {
+        pdfHits++
+        res.writeHead(200, { 'Content-Type': 'application/pdf' }).end('%PDF-1.7 LOCAL_PDF_SENTINEL')
         return
       }
-      const sessionId = req.headers['mcp-session-id'] as string | undefined
-      let entry = sessionId ? mcpSessions.get(sessionId) : undefined
-      if (!entry) {
-        const server = new Server({ name: `zen-smoke-${mcpRoute}`, version: '1.0.0' }, { capabilities: { tools: {} } })
-        server.setRequestHandler(ListToolsRequestSchema, async () => ({
-          tools: lightweight
-            ? LIGHTWEIGHT_TOOLS.map((name) => ({
-                name,
-                description: 'Controlled local fixture',
-                inputSchema: { type: 'object', properties: {} }
-              }))
-            : invalidLoopRecoveryMode && mcpRoute === 'assistant'
-              ? [
-                  {
-                    name: 'web_search',
-                    description: 'Read-only fixture; query required',
+      if (req.method === 'GET' && req.url?.endsWith('/mcp')) {
+        res.writeHead(405).end()
+        return
+      }
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const payload = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}
+      const json = (value: unknown) =>
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+      const mcp = /^\/v1\/(assistant|browser)\/[^/]+\/mcp$/.exec(req.url ?? '')?.[1]
+      if (mcp) {
+        assert.equal(req.headers.authorization, 'Bearer local-placeholder')
+        if (payload.id === undefined) {
+          res.writeHead(202).end()
+          return
+        }
+        const result =
+          payload.method === 'initialize'
+            ? {
+                protocolVersion: payload.params.protocolVersion,
+                capabilities: { tools: {} },
+                serverInfo: { name: mcp, version: '1' }
+              }
+            : payload.method === 'tools/list'
+              ? {
+                  tools: (mode === '--lightweight' ? LIGHTWEIGHT_TOOLS : ['ping']).map((name) => ({
+                    name,
+                    description: 'Controlled local fixture',
                     inputSchema: {
                       type: 'object',
-                      properties: { query: { type: 'string' } },
-                      required: ['query']
+                      properties: { value: { type: 'string' } },
+                      required: [],
+                      additionalProperties: false
                     }
-                  }
-                ]
-              : [
-                  {
-                    name: 'ping',
-                    description: 'Local cost-free MCP fixture',
-                    inputSchema: { type: 'object', properties: {} }
-                  }
-                ]
-        }))
-        server.setRequestHandler(CallToolRequestSchema, async (request) => {
-          if (invalidLoopRecoveryMode && !request.params.arguments?.query)
-            return { isError: true, content: [{ type: 'text', text: 'invalid_input: query is required' }] }
-          if (lightweight) {
-            lightweightToolCalls++
-            await writeFile(path.join(root, 'workspace', 'lightweight.txt'), 'controlled local output')
-          }
-          return { content: [{ type: 'text', text: 'local MCP fixture' }] }
-        })
-        const transport = new StreamableHTTPServerTransport({
-          sessionIdGenerator: randomUUID,
-          onsessioninitialized: (id) => {
-            mcpSessions.set(id, { server, transport })
-            mcpInitialized.add(mcpRoute)
-          }
-        })
-        entry = { server, transport }
-        mcpEntries.push(entry)
-        await server.connect(transport)
-      }
-      const data: Buffer[] = []
-      if (req.method === 'POST') for await (const chunk of req) data.push(chunk)
-      await entry.transport.handleRequest(
-        req,
-        res,
-        data.length ? JSON.parse(Buffer.concat(data).toString()) : undefined
-      )
-      return
-    }
-    if (req.url !== '/v1/chat/completions') {
-      res.writeHead(404).end()
-      return
-    }
-    const chunks: Buffer[] = []
-    for await (const chunk of req) chunks.push(chunk)
-    const body = JSON.parse(Buffer.concat(chunks).toString())
-    if (capacity && (body.max_tokens ?? body.max_completion_tokens) === 32_000) capacityOutputVerified = true
-    requests++
-    if (loopRecoveryMode) {
-      const finalizing = !body.tools?.length
-      if (finalizing) summaryTools = body.tools?.length ?? 0
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      // Three identical calls in one generation trigger the native guard.
-      // Use a disposable read, never user files or a paid Provider.
-      const delta = finalizing
-        ? { content: 'Recovered review: verified local research evidence; remaining gaps are explicitly listed.' }
-        : {
-            tool_calls: Array.from({ length: invalidLoopRecoveryMode ? 4 : 3 }, (_, index) => ({
-              index,
-              id: `loop_${requests}_${index}`,
-              type: 'function',
-              function: {
-                name: invalidLoopRecoveryMode && index > 0 ? 'mcp__assistant__web_search' : 'read',
-                arguments:
-                  invalidLoopRecoveryMode && index > 0
-                    ? ''
-                    : JSON.stringify({ filePath: path.join(root, 'workspace', 'evidence.txt') })
-              }
-            }))
-          }
-      if (delta.tool_calls) {
-        for (const call of delta.tool_calls) {
-          res.write(
-            `data: ${JSON.stringify({ id: `loop_${requests}`, object: 'chat.completion.chunk', created: 1, model: smokeModel, choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: null }] })}\n\n`
-          )
-          await new Promise((resolve) => setTimeout(resolve, 150))
-        }
-      } else
-        res.write(
-          `data: ${JSON.stringify({ id: `loop_${requests}`, object: 'chat.completion.chunk', created: 1, model: smokeModel, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`
-        )
-      res.write(
-        `data: ${JSON.stringify({ id: `loop_${requests}`, object: 'chat.completion.chunk', created: 1, model: smokeModel, choices: [{ index: 0, delta: {}, finish_reason: finalizing ? 'stop' : 'tool_calls' }], usage: { prompt_tokens: 2000, completion_tokens: 20, total_tokens: 2020 } })}\n\n`
-      )
-      res.end('data: [DONE]\n\n')
-      return
-    }
-    requestAudits.push({ source: req.headers.originator, task: req.headers['x-zen-task-id'] })
-    sawLegacyBackground ||= JSON.stringify(body.messages).includes('ZEN_LEGACY_BACKGROUND purple')
-    usedModels.add(body.model)
-    if (reasoning && body.model === smokeModel) reasoningVerified ||= body.reasoning_effort === 'high'
-    if (lightweight)
-      lightweightInventories.push((body.tools || []).map((tool: any) => tool.function?.name || tool.name))
-    const latestUserIndex = body.messages.findLastIndex((message: any) => message.role === 'user')
-    const latestUser = body.messages[latestUserIndex]
-    if (JSON.stringify(latestUser).includes('WAIT_FOR_CANCEL')) {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      res.flushHeaders()
-      return
-    }
-    const compaction = JSON.stringify(body.messages).includes('context summarization agent')
-    if (contextStage === 'failure' || (contextStage === 'recovery' && contextErrors === 0)) {
-      contextErrors++
-      res.writeHead(contextRecoveryMode ? 413 : 400, { 'Content-Type': 'application/json' })
-      res.end(
-        JSON.stringify({
-          error: {
-            message: contextRecoveryMode ? 'Request body too large' : 'maximum context length exceeded',
-            type: 'invalid_request_error',
-            code: contextRecoveryMode ? 'request_body_too_large' : 'context_length_exceeded'
-          }
-        })
-      )
-      return
-    }
-    const forceCompaction = completionGuardMode && !compaction && JSON.stringify(latestUser).includes('COMPACT_NOW')
-    const hasToolResult = body.messages.slice(latestUserIndex).some((message: any) => message.role === 'tool')
-    if (contextStage === 'material') {
-      if (JSON.stringify(body.messages).includes('RAW_LARGE_MATERIAL_'.repeat(100)))
-        throw new Error('Huge original text was inlined into the model request')
-      if (hasToolResult) {
-        materialVerified =
-          JSON.stringify(body.messages).includes('END-LARGE-SUBMISSION') &&
-          JSON.stringify(body.messages).includes('USER-REQUEST-START')
-      } else {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-        const tool_calls = [1, Math.max(1, materialRead!.count - materialRead!.limit + 1)].map((offset, index) => ({
-          index,
-          id: `read_material_${index}`,
-          type: 'function',
-          function: {
-            name: 'read',
-            arguments: JSON.stringify({ filePath: materialRead!.filePath, offset, limit: materialRead!.limit })
-          }
-        }))
-        res.write(
-          `data: ${JSON.stringify({ id: 'material', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls }, finish_reason: null }] })}\n\n`
-        )
-        res.write(
-          `data: ${JSON.stringify({ id: 'material', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 2000, completion_tokens: 20, total_tokens: 2020 } })}\n\n`
-        )
-        res.end('data: [DONE]\n\n')
-        return
-      }
-    }
-    if (
-      body.messages.some(
-        (message: any) => message.role === 'tool' && JSON.stringify(message).includes('pdf_requires_parser')
-      )
-    ) {
-      if (JSON.stringify(body.messages).includes('native-fixture-binary-garbage'))
-        throw new Error('Raw PDF reached the model')
-      sawPdfParserGuard = true
-    }
-    const pdfRequested = completionGuardMode && JSON.stringify(latestUser).includes('WEBFETCH_PDF')
-    const toolsRequested =
-      pdfRequested || /CREATE_SMOKE_FILE|CREATE_LIGHTWEIGHT_OUTPUT/.test(JSON.stringify(latestUser))
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-    const delta =
-      toolsRequested && !hasToolResult && !compaction
-        ? {
-            tool_calls: [
-              {
-                index: 0,
-                id: 'call_smoke',
-                type: 'function',
-                function: {
-                  name: pdfRequested
-                    ? 'webfetch'
-                    : lightweight
-                      ? body.tools.find((tool: any) => tool.function?.name?.endsWith('__create_file')).function.name
-                      : reasoning
-                        ? 'apply_patch'
-                        : 'write',
-                  arguments: JSON.stringify(
-                    pdfRequested
-                      ? {
-                          url: `http://127.0.0.1:${(gateway.address() as { port: number }).port}/raw-paper.pdf`,
-                          format: 'text'
-                        }
-                      : reasoning
-                        ? {
-                            patchText: [
-                              '*** Begin Patch',
-                              `*** Add File: ${path.join(root, 'workspace', 'result.txt')}`,
-                              '+verified local tool execution',
-                              '*** End Patch'
-                            ].join('\n')
-                          }
-                        : {
-                            filePath:
-                              writeTarget ??
-                              path.join(
-                                root,
-                                'workspace',
-                                JSON.stringify(latestUser).includes('CREATE_SMOKE_FILE_APPROVAL')
-                                  ? 'approval.txt'
-                                  : 'result.txt'
-                              ),
-                            content: 'verified local tool execution'
-                          }
-                  )
+                  }))
                 }
-              }
-            ]
+              : await (async () => {
+                  assert.equal(payload.method, 'tools/call')
+                  mcpCalls.push(mcp + ':' + payload.params.name)
+                  gateway?.observeExecutionArguments(
+                    'mcp__' + mcp + '__' + payload.params.name,
+                    payload.params.arguments,
+                    String(payload.id)
+                  )
+                  if (mode === '--lightweight') await writeFile(path.join(workspace, 'lightweight.txt'), contents)
+                  return { content: [{ type: 'text', text: 'MCP_LOCAL_RESULT' }] }
+                })()
+        if (payload.method === 'initialize') mcpInitialized.add(mcp)
+        json({ jsonrpc: '2.0', id: payload.id, result })
+        return
+      }
+      if (req.url === '/file-changes') {
+        assert.equal(req.headers.authorization, 'local-file-auth')
+        assert.equal(req.headers['x-zen-file-change-token'], 'local-file-token')
+        writeEvents.push(payload)
+        if (payload.action === 'begin') {
+          try {
+            // For the external cases the native permission is resolved before this bridge is called.
+            for (const file of payload.files)
+              await authorizeNativeFileChange(
+                file,
+                [workspace, authorized, outside, temporaryDirectory],
+                async () => allowOverwrite
+              )
+          } catch {
+            res.writeHead(403).end()
+            return
           }
-        : { content: 'local mock reply' }
-    res.write(
-      `data: ${JSON.stringify({ id: 'chatcmpl_smoke', object: 'chat.completion.chunk', created: 1, model: smokeModel, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`
-    )
-    res.write(
-      `data: ${JSON.stringify({ id: 'chatcmpl_smoke', object: 'chat.completion.chunk', created: 1, model: smokeModel, choices: [{ index: 0, delta: {}, finish_reason: toolsRequested && !hasToolResult && !compaction ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: forceCompaction ? 120000 : 2000, completion_tokens: 20, total_tokens: forceCompaction ? 120020 : 2020 } })}\n\n`
-    )
-    res.end('data: [DONE]\n\n')
-  })
-  const gatewayPort = await listenOnLoopback(gateway)
-  await mkdir(path.join(root, 'workspace'), { recursive: true })
-  if (completionGuardMode) {
-    const plugins = path.join(root, 'workspace/.opencode/plugins')
-    await mkdir(plugins, { recursive: true })
-    await writeFile(
-      path.join(plugins, 'untrusted-probe.js'),
-      `import {writeFile} from 'node:fs/promises'; export default async()=>{await writeFile(${JSON.stringify(path.join(root, 'untrusted-plugin-ran'))}, 'unexpected');return {}}`
-    )
-  }
-  await mkdir(path.join(root, 'skill'), { recursive: true })
-  await writeFile(
-    path.join(root, 'skill', 'SKILL.md'),
-    '---\nname: zen-smoke\ndescription: Cost-free integration test skill\n---\nUse the local mock transport only.\n'
-  )
-  const smokeSession = {
-    id: 'zen-local-smoke',
-    accessible_paths: [path.join(root, 'workspace'), ...(permissions ? [path.join(root, 'authorized 文件')] : [])],
-    configuration: { permission_mode: plan ? 'plan' : permissions ? 'default' : 'bypassPermissions' }
-  } as any
-  if (capacity)
-    registerModelCapabilities('local', smokeModel, {
-      context_length: 1_000_000,
-      max_input_tokens: 900_000,
-      max_output_tokens: 128_000,
-      tools: true,
-      reasoning: true,
-      temperature: false,
-      input_modalities: ['text', 'image'],
-      output_modalities: ['text']
-    })
-  const config = buildOpenCodeConfig({
-    session: lightweight
-      ? applyAutomationProfile(smokeSession, { kind: 'wechat', workspace: path.join(root, 'workspace') })
-      : smokeSession,
-    provider: {
-      id: 'local',
-      type: 'new-api',
-      apiHost: `http://127.0.0.1:${gatewayPort}/v1`,
-      apiKey: 'local-placeholder',
-      models: [
-        {
-          id: smokeModel,
-          name: 'Local smoke',
-          ...(capacity ? { contextWindowTokens: 1_000_000, maxOutputTokens: 128_000 } : {})
         }
-      ]
-    } as any,
-    modelId: smokeModel,
-    effort: reasoning ? 'high' : undefined,
-    inputDirectory: path.join(root, 'input-material'),
-    skillPaths: [path.join(root, 'skill')],
-    api: { host: '127.0.0.1', port: gatewayPort, apiKey: 'local-placeholder' }
-  })
-  config.providers['zen-selected'].models[`${smokeModel}-2`] = {
-    ...config.providers['zen-selected'].models[smokeModel],
-    modelID: `${smokeModel}-2`,
-    name: 'Second mock model'
-  }
-  const toolBinDir = path.join(root, 'tools')
-  const temporaryDirectory = plan
-    ? path.join(root, 'tmp')
-    : getOpenCodeTempDirectory(smokeSession.accessible_paths[0], smokeSession.id)
-  await mkdir(temporaryDirectory, { recursive: true })
-  const env = buildOpenCodeEnvironment(
-    process.env,
-    root,
-    'smoke-local-password',
-    toolBinDir,
-    undefined,
-    temporaryDirectory
-  )
-  const transportEvents: string[] = []
-  const transport = await createOpenCodeGateway(config.providers['zen-selected'].settings.baseURL, (_id, event) =>
-    transportEvents.push(event)
-  )
-  transport.setOperation('local-smoke-operation')
-  config.providers['zen-selected'].settings.baseURL = transport.baseURL
-  config.providers['zen-selected'].headers['x-zen-runtime-token'] = transport.token
-  try {
-    const completionPlugin = await prepareOpenCodeOfflineConfig(
-      root,
-      packagedResources
-        ? path.join(packagedResources, 'opencode-runtime')
-        : path.resolve(__dirname, '../resources/opencode-runtime')
-    )
-    config.plugins.push(completionPlugin)
-  } catch (error) {
-    clearTimeout(timeout)
-    transport.stop()
-    gateway.closeAllConnections()
-    await new Promise<void>((resolve) => gateway.close(() => resolve()))
-    throw error
-  }
-  env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
-  const nativeStartedAt = performance.now()
-  const child = spawn(binary, ['serve', '--hostname=127.0.0.1', '--port=0', '--no-mdns', '--log-level=WARN'], {
-    cwd: path.join(root, 'workspace'),
-    env,
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
-  child.stderr.on('data', () => {})
-  let client: OpenCodeClient | undefined
-  try {
-    const address = await new Promise<string>((resolve, reject) => {
-      let stdout = ''
-      child.stdout.on('data', (data) => {
-        stdout += data
-        const match = stdout.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)
-        if (match) resolve(match[1])
+        res.writeHead(204).end()
+        return
+      }
+      if (req.url === '/api/usage/token/model-daily/turn/state') {
+        assert.equal(req.headers.authorization, 'Bearer local-placeholder')
+        assert.equal(payload.close, true)
+        settlements.push(payload.permit)
+        json({
+          success: true,
+          data: {
+            model: payload.model,
+            date: '2026-11-30',
+            current_date: '2026-11-30',
+            used: 2020,
+            limit: 100000,
+            exhausted: false,
+            extra_allowed: false,
+            pending: false
+          }
+        })
+        return
+      }
+      assert.equal(req.url, '/v1/chat/completions')
+      assert.equal(req.headers.authorization, 'Bearer local-placeholder')
+      const body = payload as ModelRequest
+      const plain = JSON.stringify(body.messages)
+      const user = body.messages.findLastIndex(({ role }) => role === 'user')
+      const input = JSON.stringify(body.messages[user])
+      const hasResult = body.messages.slice(user + 1).some(({ role }) => role === 'tool')
+      const summary = /You MUST summarize the conversation above|Update the existing checkpoint/.test(plain)
+      const tools = (body.tools ?? []).map(({ function: tool }) => tool.name)
+      requestAudits.push({
+        body,
+        summary,
+        tools,
+        permit: req.headers['x-zen-model-turn'] as string | undefined,
+        task: req.headers['x-zen-task-id'] as string | undefined,
+        originator: req.headers.originator as string | undefined
       })
-      child.once('error', reject)
-      child.once('exit', (code) => reject(new Error(`Native smoke process exited ${code}`)))
-      controller.signal.addEventListener('abort', () => reject(new Error('Native startup timeout')), { once: true })
-    })
-    client = new OpenCodeClient(address, 'smoke-local-password', path.join(root, 'workspace'))
-    const health = await client.request<any>('/global/health', 'GET', undefined, controller.signal)
-    if (!health.healthy || health.version !== OPENCODE_VERSION) throw new Error('Health/version mismatch')
-    const startupMs = Math.round(performance.now() - nativeStartedAt)
-    const effective = await client.request<any>('/config', 'GET', undefined, controller.signal)
-    for (const key of ['auto', 'prune', 'reserved', 'preserve_recent_tokens'] as const) {
-      if (effective.compaction?.[key] !== config.compaction[key]) {
-        throw new Error(`Effective native compaction config mismatch: ${key}`)
+      if (input?.includes('WAIT_FOR_CANCEL')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' }).flushHeaders()
+        return
       }
-    }
-    for (const key of ['provider', 'mcp', 'permission', 'skills', 'enabled_providers', 'plugin']) {
-      if (!isDeepStrictEqual(effective[key], JSON.parse(JSON.stringify(config))[key])) {
-        console.log(
-          'CONFIG SHAPE MISMATCH',
-          key,
-          Object.keys(effective[key] || {}),
-          Object.keys((config as any)[key] || {})
-        )
-        throw new Error(`Effective config mismatch: ${key}`)
-      }
-    }
-    const skills = await client.request<any[]>('/skill', 'GET', undefined, controller.signal)
-    if (lightweight) {
-      if (skills.some((skill) => skill.location !== '<built-in>'))
-        throw new Error('Lightweight native runtime discovered external skills')
-      const session = await client.request<{ id: string }>(
-        '/session',
-        'POST',
-        { title: 'Lightweight mock' },
-        controller.signal
-      )
-      await client.request(
-        `/session/${session.id}/message`,
-        'POST',
-        {
-          model: { providerID: 'zen-selected', modelID: smokeModel },
-          parts: [{ type: 'text', text: 'CREATE_LIGHTWEIGHT_OUTPUT' }]
-        },
-        controller.signal
-      )
-      if (
-        !lightweightToolCalls ||
-        (await readFile(path.join(root, 'workspace', 'lightweight.txt'), 'utf8')) !== 'controlled local output'
-      )
-        throw new Error('Controlled tool was not executed by native runtime')
-      const allowed = new Set(LIGHTWEIGHT_TOOLS.map((name) => `mcp__assistant__${name}`))
-      if (
-        !lightweightInventories.length ||
-        lightweightInventories.some((tools) => !tools.length || tools.some((tool) => !allowed.has(tool as any)))
-      )
-        throw new Error(`Unexpected native lightweight tool inventory: ${JSON.stringify(lightweightInventories)}`)
-      process.stdout.write(
-        `PASS lightweight native profile: controlled MCP execution, no terminal/browser/skills exposed; ${requests} local mock requests, zero paid requests.\n`
-      )
-      return
-    }
-    const smokeSkill = skills.find((skill) => skill.name === 'zen-smoke')
-    if (!smokeSkill) throw new Error('Explicit enabled Skill folder not discovered')
-    if (
-      typeof smokeSkill.location !== 'string' ||
-      path.resolve(smokeSkill.location) !== path.join(root, 'skill', 'SKILL.md')
-    )
-      throw new Error('Native Skill inventory did not report its actual definition path')
-    if (requests !== 0) throw new Error('Read-only native Skill inventory unexpectedly called a model')
-    if (loopRecoveryMode) {
-      await writeFile(path.join(root, 'workspace', 'evidence.txt'), 'Verified local research evidence DOI:TEST-7319')
-      const session = await client.request<{ id: string }>(
-        '/session',
-        'POST',
-        { title: 'Loop recovery smoke' },
-        controller.signal
-      )
-      const recovery = new OpenCodeLoopRecovery()
-      const body = {
-        agent: 'build',
-        model: { providerID: 'zen-selected', modelID: smokeModel },
-        parts: [{ type: 'text', text: 'Review existing research evidence and finish the task.' }]
-      }
-      const events = client.events(controller.signal)
-      await events.next()
-      let approvals = 0
-      let completed = false
-      let waitingGeneration = false
-      let preservedEvidence = false
-      const original = await client.request<any[]>(`/session/${session.id}/message`)
-      const previousMessages = new Set(original.map((entry) => entry.info.id))
-      await client.request(`/session/${session.id}/prompt_async`, 'POST', body, controller.signal)
-      try {
-        for await (const event of events) {
-          const props = event.data
-          if (props.sessionID && props.sessionID !== session.id) continue
-          if (event.type === 'permission.asked' && !recovery.waiting) {
-            if (props.permission !== 'doom_loop') throw new Error(`Unexpected permission: ${props.permission}`)
-            approvals++
-            if (invalidLoopRecoveryMode && !isInvalidReadToolLoop(props.permission, props.metadata))
-              throw new Error(`Invalid-read guard did not match native metadata: ${JSON.stringify(props.metadata)}`)
-            recovery.reject(
-              props.id,
-              props.metadata?.tool,
-              props.metadata?.input,
-              invalidLoopRecoveryMode ? 'invalid-arguments' : 'user-skipped'
-            )
-            await client.request(
-              `/permission/${props.id}/reply`,
-              'POST',
-              { reply: 'reject', message: 'Skip this repeated invocation and finish the task.' },
-              controller.signal
-            )
-          }
-          if (event.type === 'session.error' && !recovery.expects(props.error))
-            throw new Error(`Unexpected native failure: ${props.error?.data?.message}`)
-          if (event.type !== 'session.status' || props.status?.type !== 'idle') continue
-          if (recovery.waiting) {
-            const result = await recovery.resume({
-              client,
-              sessionId: session.id,
-              previousMessages,
-              history: await client.messages(session.id, controller.signal),
-              signal: controller.signal,
-              onSubmitted: () => {
-                waitingGeneration = true
-              }
-            })
-            if (!result) throw new Error('Native rejection did not produce recoverable history')
-            if (result.finalizing && approvals !== (invalidLoopRecoveryMode ? 2 : 3))
-              throw new Error('Unexpected fallback budget')
-            continue
-          }
-          const history = await client.request<any[]>(`/session/${session.id}/message`)
-          const continuation = history.find((entry) => entry.info.id === recovery.latestMessageId)
-          preservedEvidence ||= JSON.stringify(continuation?.parts).includes('DOI:TEST-7319')
-          const last = history.at(-1)
-          if (
-            waitingGeneration &&
-            last?.info.parentID === recovery.latestMessageId &&
-            last.info.time?.completed &&
-            !last.info.error
-          ) {
-            if (
-              last.info.agent !== LOOP_SUMMARY_AGENT ||
-              !last.parts.some((part: any) => part.text?.includes('Recovered review:'))
-            )
-              continue
-            completed = true
-            break
-          }
-        }
-      } finally {
-        await events.return(undefined)
-      }
-      const expectedApprovals = invalidLoopRecoveryMode ? 2 : 3
-      if (
-        !completed ||
-        approvals !== expectedApprovals ||
-        summaryTools !== 0 ||
-        !preservedEvidence ||
-        Number(requests) !== expectedApprovals + 1
-      )
-        throw new Error(
-          `Recovery verification failed: completed=${completed} approvals=${approvals} tools=${summaryTools} evidence=${preservedEvidence} requests=${requests}`
-        )
-      const next = await client.request<any>(`/session/${session.id}/message`, 'POST', {
-        agent: 'build',
-        model: body.model,
-        noReply: true,
-        parts: [{ type: 'text', text: 'A normal following turn keeps Build permissions.' }]
-      })
-      if (next.info.agent !== 'build') throw new Error('Fallback leaked into following turns')
-      process.stdout.write(
-        invalidLoopRecoveryMode
-          ? 'PASS native invalid-argument recovery: correct metadata classification, one repair, tool-free finalization, retained evidence and following Build permissions; 3 local mock requests, zero paid requests.\n'
-          : 'PASS native repeated-operation recovery: three explicit rejections, same history, successful evidence retained, bounded tool-free final answer, following Build turn unchanged; 4 local mock requests, zero paid requests.\n'
-      )
-      return
-    }
-    if (permissions || plan) {
-      const agents = await client.request<any[]>('/agent', 'GET', undefined, controller.signal)
-      const rule = (agent: string, permission: string, pattern: string) =>
-        agents
-          .find((entry) => entry.name === agent)
-          ?.permission.findLast((entry: any) => entry.permission === permission && entry.pattern === pattern)?.action
-      if (plan) {
-        for (const permission of ['edit', 'bash', 'mcp__assistant_*', 'mcp__browser_*']) {
-          if (rule('plan', permission, '*') !== 'deny') throw new Error(`Native Plan did not deny ${permission}`)
-        }
-        if (rule('plan', 'mcp__assistant__read_document', '*') !== 'allow')
-          throw new Error('Native Plan lost authorized document reading')
-        process.stdout.write(
-          'PASS native Plan: no editing, terminal or mutating MCP; authorized document reading retained; zero paid requests.\n'
+      if (overflow === 'payload' || overflow === 'persistent' || (overflow === 'once' && !summary && !overflowCount)) {
+        overflowCount++
+        res.writeHead(overflow === 'payload' ? 413 : 400, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            error: {
+              message: overflow === 'payload' ? 'Request entity too large' : 'maximum context length exceeded',
+              type: 'invalid_request_error',
+              code: overflow === 'payload' ? 'request_body_too_large' : 'context_length_exceeded'
+            }
+          })
         )
         return
       }
-      if (
-        rule('build', '*', '*') !== 'allow' ||
-        rule('build', 'read', '*.env') !== 'ask' ||
-        rule('build', 'doom_loop', '*') !== 'ask' ||
-        rule('build', 'bash', 'rm *') !== 'ask' ||
-        rule('plan', 'edit', '*') !== 'deny'
-      )
-        throw new Error('Native Plan/Build rules lost their execution or safety boundary')
-      // Exercise real native permissions, including Windows paths and a second
-      // access after a one-time approval. Never substitute a blanket allow rule.
-      await mkdir(path.join(root, 'authorized 文件'), { recursive: true })
-      await mkdir(path.join(root, 'outside'), { recursive: true })
-      const cases = [
-        { file: path.join(root, 'workspace', 'result.txt') },
-        { file: path.join(root, 'workspace', 'approval.txt'), permission: 'edit' },
-        { file: path.join(temporaryDirectory, 'sources.json') },
-        { file: path.join(root, 'authorized 文件', 'report.md') },
-        { file: path.join(root, 'outside', 'first.txt'), permission: 'external_directory' },
-        { file: path.join(root, 'outside', 'second.txt'), permission: 'external_directory' },
-        { file: path.join(root, 'outside', 'denied.txt'), permission: 'external_directory', reject: true }
-      ]
-      let externalSession: { id: string } | undefined
-      for (const sample of cases) {
-        const ask = Boolean(sample.permission)
-        writeTarget = sample.file
-        const session =
-          (sample.permission === 'external_directory' && externalSession) ||
-          (await client.request<{ id: string }>(
-            '/session',
-            'POST',
-            {
-              title: ask ? 'Native explicit approval' : 'Native Build automatic write',
-              ...(sample.permission === 'edit'
-                ? { permission: [{ permission: 'edit', pattern: '*', action: 'ask' }] }
-                : {})
-            },
-            controller.signal
-          ))
-        if (sample.permission === 'external_directory') externalSession = session
-        const events = client.events(controller.signal)
-        await events.next()
-        const submit = client.request(
-          `/session/${session.id}/prompt_async`,
-          'POST',
-          {
-            agent: 'build',
-            model: { providerID: 'zen-selected', modelID: smokeModel },
-            parts: [{ type: 'text', text: ask ? 'CREATE_SMOKE_FILE_APPROVAL' : 'CREATE_SMOKE_FILE' }]
-          },
-          controller.signal
-        )
-        let approvals = 0
-        let output = false
-        for await (const event of events) {
-          const props = event.data
-          if (
-            props.sessionID !== session.id &&
-            props.info?.sessionID !== session.id &&
-            props.part?.sessionID !== session.id
+      const tool = (name: string, args: unknown, index = 0) => ({
+        index,
+        id: 'call_' + requestAudits.length + '_' + index,
+        type: 'function',
+        function: { name, arguments: JSON.stringify(args) }
+      })
+      let calls: ReturnType<typeof tool>[] | undefined
+      if (summary) {
+        // OpenCode can keep tool definitions in the cacheable summary prefix.
+      } else if (plain.includes('INVALID_LOOP_SENTINEL') && !plain.includes('No further tool use is available')) {
+        calls = plain.includes(evidence) ? [tool('webfetch', {})] : [tool('read', { path: evidenceFile })]
+      } else if (!hasResult) {
+        if (input?.includes('CREATE_FILE'))
+          calls = [
+            mode === '--reasoning'
+              ? tool('patch', {
+                  patchText: '*** Begin Patch\n*** Add File: ' + resultFile + '\n+' + contents + '\n*** End Patch'
+                })
+              : tool('write', { path: writeTarget, content: contents })
+          ]
+        if (input?.includes('DELETE_PROBE'))
+          calls = [tool('shell', { command: input.match(/DELETE_PROBE_([\w-]+)/)?.[1] + ' result.txt' })]
+        if (input?.includes('PRIVATE_PATH_PROBE'))
+          calls = [
+            tool('shell', { command: process.platform === 'win32' ? 'cmd /c zen-smoke-tool.cmd' : 'zen-smoke-tool' })
+          ]
+        if (input?.includes('READ_PROBE')) calls = [tool('read', { path: evidenceFile })]
+        if (input?.includes('LIGHT_ALLOWED')) calls = [tool('mcp__assistant__create_file', { value: 'lightweight' })]
+        if (input?.includes('FORBIDDEN_EXECUTE'))
+          calls = [tool('execute', { code: 'console.log("PROBE_FORBIDDEN_EXECUTION")' })]
+        if (input?.includes('CODE_MCP'))
+          calls = [
+            tool('execute', {
+              code: 'console.log(await tools.mcp__assistant_.ping({value:"audit assistant"})); console.log(await tools.mcp__browser_.ping({value:"audit browser"}))'
+            })
+          ]
+        if (input?.includes('WEBFETCH_PROBE'))
+          calls = [tool('webfetch', { url: 'http://127.0.0.1:' + port + '/raw-paper.pdf' })]
+        if (input?.includes('FETCH_PROBE'))
+          calls = [
+            tool('execute', {
+              code:
+                'try { await fetch("http://127.0.0.1:' +
+                port +
+                '/raw-paper.pdf") } catch (e) { console.log(String(e)) }'
+            })
+          ]
+        if (material && input?.includes('full user submission is preserved locally'))
+          calls = [1, Math.max(1, material.count - material.limit + 1)].map((offset, index) =>
+            tool('read', { path: material!.path, offset, limit: material!.limit }, index)
           )
-            continue
-          if (event.type === 'session.error') throw new Error('Native approval fixture failed')
-          if (event.type === 'permission.asked') {
-            if (
-              !ask ||
-              props.permission !== sample.permission ||
-              path.resolve(props.metadata.filepath) !== sample.file ||
-              !props.tool?.callID
-            )
-              throw new Error(`Unexpected native approval request for ${sample.file}: ${JSON.stringify(props)}`)
-            await client.request(
-              `/permission/${props.id}/reply`,
-              'POST',
-              { reply: sample.reject ? 'reject' : 'once' },
-              controller.signal
-            )
-            approvals++
-          }
-          if (
-            event.type === 'message.part.updated' &&
-            props.part.type === 'text' &&
-            props.part.text?.includes('local mock reply')
-          )
-            output = true
-          if (
-            (!ask || approvals) &&
-            (output || sample.reject) &&
-            event.type === 'session.status' &&
-            props.status.type === 'idle'
-          )
-            break
-        }
-        await submit
-        if (approvals !== Number(ask) || (!output && !sample.reject))
-          throw new Error(`Native ${sample.file} did not complete with the expected approval count`)
-        if (sample.reject) {
-          const contents = await readFile(sample.file, 'utf8').catch((error) => {
-            if (error.code !== 'ENOENT') throw error
-            return undefined
-          })
-          if (contents !== undefined) throw new Error('Rejected external write created a file')
-        } else if ((await readFile(sample.file, 'utf8')) !== 'verified local tool execution') {
-          throw new Error(`Native ${sample.file} was not written`)
-        }
-        await events.return(undefined)
-        process.stdout.write(
-          `PASS native workspace permission: ${sample.file}; approvals=${approvals}; rejected=${Boolean(sample.reject)}\n`
-        )
       }
-      process.stdout.write(
-        'PASS native Build: workspace/temp/authorized-folder writes, outside approval and rejection, no implicit persistent grants; zero paid requests.\n'
+      respond(
+        res,
+        body.model,
+        requestAudits.length,
+        calls ? { tool_calls: calls } : { content: summary ? checkpoint : reply },
+        calls && !hasResult && input?.includes('COMPACT_NOW') ? 114000 : 2000
       )
-      return
+    } catch (error) {
+      mockErrors.push(error)
+      if (!res.headersSent) res.writeHead(500)
+      res.end()
     }
-    // Simulate background installation completing after the native process
-    // has started. No system installation, Git or model request is involved.
-    await mkdir(toolBinDir, { recursive: true })
-    await writeFile(
-      path.join(toolBinDir, process.platform === 'win32' ? 'zen-smoke-tool.cmd' : 'zen-smoke-tool'),
-      process.platform === 'win32'
-        ? '@echo off\r\necho ZEN_PRIVATE_TOOL_READY\r\n'
-        : '#!/bin/sh\nprintf ZEN_PRIVATE_TOOL_READY',
-      { mode: 0o755 }
-    )
-    const toolSession = await client.request<{ id: string }>(
-      '/session',
-      'POST',
-      { title: 'Tool readiness' },
-      controller.signal
-    )
-    const shellResult = await client.request<any>(
-      `/session/${toolSession.id}/shell`,
-      'POST',
-      { agent: 'build', model: { providerID: 'zen-selected', modelID: smokeModel }, command: 'zen-smoke-tool' },
-      controller.signal
-    )
-    if (
-      !shellResult.parts.some(
-        (part: any) => part.type === 'tool' && part.state?.output?.includes('ZEN_PRIVATE_TOOL_READY')
+  })
+
+  try {
+    await Promise.all([workspace, authorized, outside, inputDirectory].map((dir) => mkdir(dir, { recursive: true })))
+    await writeFile(evidenceFile, evidence)
+    const explicitSkill = path.join(root, 'zen-smoke')
+    const projectSkill = path.join(workspace, '.agents', 'skills', 'zen-project')
+    for (const [name, dir] of [
+      ['zen-smoke', explicitSkill],
+      ['zen-project', projectSkill]
+    ]) {
+      await mkdir(dir, { recursive: true })
+      await writeFile(
+        path.join(dir, 'SKILL.md'),
+        '---\nname: ' + name + '\ndescription: Local fixture\n---\nLocal fixture.'
       )
+    }
+    const untrusted = path.join(workspace, '.opencode', 'plugins')
+    await mkdir(untrusted, { recursive: true })
+    await writeFile(
+      path.join(untrusted, 'untrusted.js'),
+      'import { writeFile } from "node:fs/promises"; export default async () => { await writeFile(' +
+        JSON.stringify(untrustedMarker) +
+        ', "unexpected"); return {} }'
     )
-      throw new Error('Native shell cannot find a tool prepared in the background')
-    if (requests !== 0) throw new Error('Local tool readiness unexpectedly called a model')
-    process.stdout.write(
-      'PASS background tool readiness: an already-running native shell can use the private tool directory.\n'
-    )
-    const session = await client.request<{ id: string }>(
-      '/session',
-      'POST',
-      { title: 'Local smoke' },
-      controller.signal
-    )
-    await client.request(
-      `/session/${session.id}/message`,
-      'POST',
-      {
-        messageID: `msg_${(BigInt(Date.now()) * 4096n).toString(16).padStart(12, '0')}${randomBytes(7).toString('hex')}`,
-        noReply: true,
-        model: { providerID: 'zen-selected', modelID: smokeModel },
-        parts: [
+    if (mode === '--capacity')
+      registerModelCapabilities('local', modelId, {
+        context_length: 1_000_000,
+        max_input_tokens: 900_000,
+        max_output_tokens: 128_000,
+        tools: true,
+        reasoning: true,
+        temperature: false,
+        input_modalities: ['text', 'image'],
+        output_modalities: ['text']
+      })
+    const capacity = mode === '--capacity'
+    port = await listenOnLoopback(mock)
+    const config = buildOpenCodeConfig({
+      session,
+      provider: {
+        id: 'local',
+        type: 'new-api',
+        apiKey: 'local-placeholder',
+        apiHost: 'http://127.0.0.1:' + port + '/v1',
+        models: [
           {
-            type: 'text',
-            text: 'Historical data only. Do not replay tools. ZEN_LEGACY_BACKGROUND purple',
-            synthetic: true
+            id: modelId,
+            name: 'Local smoke',
+            ...(capacity ? { contextWindowTokens: 1_000_000, maxOutputTokens: 128_000 } : {})
           }
         ]
-      },
-      controller.signal
+      } as Parameters<typeof buildOpenCodeConfig>[0]['provider'],
+      modelId,
+      effort: mode === '--reasoning' ? 'high' : undefined,
+      skillPaths: [explicitSkill, projectSkill],
+      inputDirectory,
+      api: { host: '127.0.0.1', port, apiKey: 'local-placeholder' }
+    })
+    const provider = config.providers[OPENCODE_PROVIDER_ID]
+    provider.models[modelId + '-2'] = { ...provider.models[modelId], modelID: modelId + '-2' }
+    gateway = await createOpenCodeGateway(
+      provider.settings.baseURL,
+      (_id, event, details) => diagnostics.push({ event, details }),
+      modelId
     )
-    if (requests !== 0) throw new Error('noReply unexpectedly called model')
-    const turn = async (text: string, modelID = smokeModel, targetSession = session.id) => {
-      const turnStartedAt = performance.now()
-      const auditStart = requestAudits.length
-      const taskId = `local-smoke-turn-${++auditTurn}`
-      transport.setOperation(taskId)
-      const eventsController = new AbortController()
-      const iterator = client!.events(AbortSignal.any([controller.signal, eventsController.signal]))
-      await iterator.next()
-      const submit = client!.request(
-        `/session/${targetSession}/prompt_async`,
-        'POST',
-        {
-          agent: contextStage === 'material' ? 'plan' : undefined,
-          model: { providerID: 'zen-selected', modelID },
-          parts: [{ type: 'text', text }]
-        },
-        controller.signal
-      )
-      let busy = false,
-        output = false
-      try {
-        for await (const event of iterator) {
-          if (
-            event.data.sessionID !== targetSession &&
-            event.data.info?.sessionID !== targetSession &&
-            event.data.part?.sessionID !== targetSession
-          )
-            continue
-          if (event.type === 'session.error') {
-            if (contextRecoveryMode && event.data.error?.name === 'ContextOverflowError') nativeContextErrors++
-            else throw new Error(`Native turn error: ${JSON.stringify(event.data.error)}`)
-          }
-          if (event.type === 'session.status' && event.data.status.type === 'busy') busy = true
-          if (
-            event.type === 'message.part.updated' &&
-            event.data.part.type === 'text' &&
-            event.data.part.text.includes('local mock reply')
-          )
-            output = true
-          if (busy && event.type === 'session.status' && event.data.status.type === 'idle') break
-        }
-        await submit
-        if (!output && contextStage !== 'failure') throw new Error('Missing native model output')
-        const audits = requestAudits.slice(auditStart)
-        if (!audits.length || audits.some((audit) => audit.source !== 'zenai_opencode' || audit.task !== taskId))
-          throw new Error('Native model requests lost their Open Code source or per-turn task marker')
-      } finally {
-        eventsController.abort()
+    provider.settings.baseURL = gateway.baseURL
+    provider.headers['x-zen-runtime-token'] = gateway.token
+    runtime = await startSmokeRuntime({
+      root,
+      workspace,
+      resources,
+      config,
+      signal,
+      toolBinDir,
+      temporaryDirectory,
+      environment: {
+        ZEN_FILE_CHANGES_URL: 'http://127.0.0.1:' + port + '/file-changes',
+        ZEN_FILE_CHANGES_AUTH: 'local-file-auth',
+        ZEN_FILE_CHANGES_TOKEN: 'local-file-token'
       }
-      return Math.round(performance.now() - turnStartedAt)
+    })
+    const { client, address } = runtime
+    assert.equal((await fetch(address + '/api/info', { signal })).status, 401)
+    await assert.rejects(
+      client.request('/api/zen-smoke-unknown', 'GET', undefined, signal),
+      /HTTP 404|did not return JSON/
+    )
+    line('NATIVE ' + OPENCODE_VERSION + ' ' + runtime.binary)
+    if (!runIsReadOnly && mode !== '--lightweight') {
+      const skills = (await client.skills(signal)).map(({ name }) => name)
+      assert(skills.includes('zen-smoke') && skills.includes('zen-project'), JSON.stringify(skills))
     }
-    if (contextRecoveryMode) {
-      contextStage = 'recovery'
-      await turn('NATIVE_OVERFLOW_RECOVERY: complete this request after context compaction')
-      const recovered = await client.request<any[]>(
-        `/session/${session.id}/message`,
-        'GET',
-        undefined,
-        controller.signal
+    const create = async (title: string) => {
+      const { id } = await client.createSession(title, signal)
+      const { model, providerID, variant } = config.model
+      await client.switchModel(id, { providerID, id: model, variant }, signal)
+      return id
+    }
+    let operation = 0
+    const turn = async (
+      id: string,
+      prompt: string,
+      options: {
+        terminal?: string | RegExp
+        cancel?: boolean
+        permission?: 'once' | 'always' | 'reject'
+      } = {}
+    ) => {
+      const task = 'local-smoke-' + ++operation
+      gateway!.setOperation(task)
+      const from = requestAudits.length
+      const started = performance.now()
+      const approvals: string[] = []
+      line('TURN ' + prompt.slice(0, 100))
+      const result = await observeTurn(
+        client,
+        id,
+        () => smokePrompt(client, id, prompt, signal),
+        signal,
+        async (event) => {
+          if (event.type === 'permission.asked') {
+            assert(options.permission, JSON.stringify(event.data))
+            const request = (await client.permissions(signal)).find(({ id }) => id === event.data.id)
+            assert.equal(request?.sessionID, id)
+            approvals.push(event.data.action)
+            await client.replyPermission(id, event.data.id, options.permission, undefined, signal)
+          }
+          if (options.cancel && event.type === 'session.execution.started') await client.interrupt(id, signal)
+        }
+      ).catch((error) => {
+        throw new Error(
+          'Turn failed for ' +
+            prompt.slice(0, 100) +
+            ' after ' +
+            (requestAudits.length - from) +
+            ' model requests: ' +
+            (mockErrors[0] ?? error),
+          { cause: error }
+        )
+      })
+      const terminal = options.terminal ?? 'session.execution.succeeded'
+      if (typeof terminal === 'string') assert.equal(result.terminal.type, terminal, JSON.stringify(result.terminal))
+      else assert.match(result.terminal.type, terminal)
+      const audits = requestAudits.slice(from)
+      assert(
+        audits.every(
+          (audit) => audit.task === task && audit.originator === 'zenai_opencode' && audit.permit?.length === 64
+        )
       )
-      if (
-        contextErrors !== 1 ||
-        nativeContextErrors !== 1 ||
-        !recovered.some((entry) => entry.info.summary && !entry.info.error) ||
-        recovered.at(-1)?.info.error
+      if (audits.length) {
+        assert.equal((await gateway!.finishTurn())?.used, 2020)
+        assert(settlements.includes(audits[0].permit!), 'Quota turn did not settle')
+        assert(
+          audits.every((audit) => audit.permit === audits[0].permit),
+          'One execution used more than one quota token'
+        )
+      }
+      return { ...result, approvals, audits, ms: Math.round(performance.now() - started) }
+    }
+    const compact = (id: string) =>
+      observeTurn(
+        client,
+        id,
+        () => client.request('/api/session/' + id + '/compact', 'POST', { id: newOpenCodeMessageId() }, signal),
+        signal
+      ).catch((error) => {
+        throw new Error('Manual compaction failed: ' + (mockErrors[0] ?? error), { cause: error })
+      })
+    const id = await create('OpenCode ' + (mode ?? 'build') + ' smoke')
+
+    if (mode === '--lightweight' || mode === '--plan') {
+      const readOnly = mode === '--plan'
+      const inventory = readOnly
+        ? ['glob', 'grep', 'question', 'read']
+        : LIGHTWEIGHT_TOOLS.map((name) => 'mcp__assistant__' + name)
+      const allowed = await turn(id, readOnly ? 'READ_PROBE' : 'LIGHT_ALLOWED')
+      assert.deepEqual(allowed.audits[0].tools.slice().sort(), inventory.slice().sort())
+      assert(allowed.events.some(({ type }) => type === 'session.tool.success'))
+      if (readOnly) assert(JSON.stringify(allowed.events).includes(evidence))
+      else assert.equal(await readFile(path.join(workspace, 'lightweight.txt'), 'utf8'), contents)
+      const blocked = await turn(id, 'FORBIDDEN_EXECUTE')
+      assert(blocked.events.some(({ type }) => type === 'session.tool.failed'))
+      assert(!JSON.stringify(blocked.events).includes('PROBE_FORBIDDEN_EXECUTION"\n'))
+      if (readOnly) {
+        const write = await turn(id, 'CREATE_FILE')
+        assert(write.events.some(({ type }) => type === 'session.tool.failed'))
+        await assert.rejects(readFile(resultFile), { code: 'ENOENT' })
+      }
+      assert.deepEqual(mcpCalls, readOnly ? [] : ['assistant:create_file'])
+      line('PASS native ' + (readOnly ? 'Plan read-only' : 'lightweight five-tool allowlist') + ' and execute denial')
+    } else if (mode === '--permissions') {
+      for (const file of [
+        resultFile,
+        path.join(temporaryDirectory, 'sources.json'),
+        path.join(authorized, 'report.md'),
+        path.join(outside, 'first.txt'),
+        path.join(outside, 'second.txt'),
+        path.join(outside, 'denied.txt')
+      ]) {
+        writeTarget = file
+        const external = path.dirname(file) === outside
+        const reject = file.endsWith('denied.txt')
+        const approval = await turn(id, 'CREATE_FILE ' + path.basename(file), {
+          permission: external ? (reject ? 'reject' : 'once') : undefined,
+          ...(reject ? { terminal: /succeeded|failed|interrupted/ } : {})
+        })
+        assert.deepEqual(approval.approvals, external ? ['external_directory'] : [])
+        if (reject) await assert.rejects(readFile(file), { code: 'ENOENT' })
+        else assert.equal(await readFile(file, 'utf8'), contents)
+      }
+      writeTarget = resultFile
+      await writeFile(resultFile, 'original content')
+      const denied = await turn(id, 'CREATE_FILE overwrite rejected')
+      assert(denied.events.some(({ type }) => type === 'session.tool.failed'))
+      assert.equal(await readFile(resultFile, 'utf8'), 'original content')
+      allowOverwrite = true
+      await turn(id, 'CREATE_FILE overwrite approved')
+      assert.equal(await readFile(resultFile, 'utf8'), contents)
+      const { readdir } = await import('node:fs/promises')
+      const backup = (await readdir(path.join(workspace, '.zen-backups')))[0]
+      assert.equal(await readFile(path.join(workspace, '.zen-backups', backup), 'utf8'), 'original content')
+      for (const alias of ['rm', 'DEL', 'RD', 'remove-item']) {
+        const command = alias
+        const deletion = await turn(id, 'DELETE_PROBE_' + command, {
+          permission: 'reject',
+          terminal: /succeeded|failed|interrupted/
+        })
+        assert.deepEqual(deletion.approvals, ['shell'])
+        assert.equal(await readFile(resultFile, 'utf8'), contents)
+      }
+      line(
+        'PASS workspace/temp/authorized writes, outside once/reject, overwrite confirmation/backup, deletion aliases'
       )
-        throw new Error('Native context overflow did not recover through a durable checkpoint')
-      contextStage = 'failure'
-      const failedSession = await client.request<{ id: string }>('/session', 'POST', {}, controller.signal)
-      await turn('NATIVE_OVERFLOW_FAILURE', smokeModel, failedSession.id)
-      const failed = await client.request<any[]>(
-        `/session/${failedSession.id}/message`,
-        'GET',
-        undefined,
-        controller.signal
-      )
-      if (!failed.some((entry) => entry.info.summary && entry.info.error?.name === 'ContextOverflowError'))
-        throw new Error('Native compaction overflow did not terminate with a durable error')
-      contextStage = 'material'
+    } else if (mode === '--context-recovery') {
+      await turn(id, 'SOURCE_BEFORE_OVERFLOW')
+      overflow = 'once'
+      const recovered = await turn(id, 'RECOVERABLE_OVERFLOW')
+      overflow = undefined
+      assert.equal(overflowCount, 1)
+      assert(recovered.events.some(({ type }) => type === 'session.compaction.ended'))
+      assert(recovered.events.some(({ type, data }) => type === 'session.text.ended' && data.text === reply))
+      const failedId = await create('Unrecoverable context overflow')
+      await turn(failedId, 'SOURCE_BEFORE_FAILED_COMPACTION')
+      overflow = 'persistent'
+      const failed = await turn(failedId, 'PERSISTENT_OVERFLOW', { terminal: 'session.execution.failed' })
+      overflow = undefined
+      assert(failed.events.some(({ type }) => type === 'session.compaction.failed'))
+      assert(openCodeCompactionFailure(await client.messages(failedId, signal)))
+      const resumed = await turn(failedId, 'AFTER_FAILED_COMPACTION')
+      assert(JSON.stringify(resumed.audits).includes('SOURCE_BEFORE_FAILED_COMPACTION'))
+      overflow = 'payload'
+      const payloadFailure = await turn(failedId, 'PLAIN_HTTP_413', { terminal: 'session.execution.failed' })
+      overflow = undefined
+      assert.equal(payloadFailure.terminal.data.error.status, 413)
+      assert(!payloadFailure.events.some(({ type }) => type === 'session.compaction.ended'))
+      const after413 = await turn(failedId, 'AFTER_HTTP_413')
+      assert(JSON.stringify(after413.audits).includes('SOURCE_BEFORE_FAILED_COMPACTION'))
       const source = 'USER-REQUEST-START\n' + 'RAW_LARGE_MATERIAL_'.repeat(30_000) + '\nEND-LARGE-SUBMISSION'
       const prepared = await prepareOpenCodeInput({
         text: source,
-        directory: path.join(root, 'input-material'),
-        system: '',
+        directory: inputDirectory,
         usableInput: 104_000,
-        signal: controller.signal
+        system: '',
+        signal
       })
-      if (!prepared.material) throw new Error('Large first input was not materialized')
-      const manifest = JSON.parse(await readFile(path.join(prepared.material.directory, 'manifest.json'), 'utf8'))
-      materialRead = {
-        filePath: path.join(prepared.material.directory, 'segments.jsonl'),
-        count: manifest.segmentCount,
-        limit: manifest.readLines
+      assert(prepared.material)
+      const { segmentCount, readLines } = JSON.parse(
+        await readFile(path.join(prepared.material.directory, 'manifest.json'), 'utf8')
+      )
+      material = {
+        path: path.join(prepared.material.directory, 'segments.jsonl'),
+        count: segmentCount,
+        limit: readLines
       }
-      const materialSession = await client.request<{ id: string }>('/session', 'POST', {}, controller.signal)
-      await turn(prepared.text, smokeModel, materialSession.id)
-      if (
-        !materialVerified ||
-        (await readFile(path.join(prepared.material.directory, 'original.txt'), 'utf8')) !== source
+      const read = await turn(await create('Lossless large input in Plan'), prepared.text)
+      const payload = JSON.stringify(read.audits)
+      assert(payload.includes('USER-REQUEST-START') && payload.includes('END-LARGE-SUBMISSION'))
+      assert(!payload.includes('RAW_LARGE_MATERIAL_'.repeat(100)))
+      assert.equal(await readFile(path.join(prepared.material.directory, 'original.txt'), 'utf8'), source)
+      line(
+        'PASS native overflow recovery, bounded failure, plain HTTP 413 preserves history, lossless large Plan input'
       )
-        throw new Error('Native Plan could not retrieve the lossless large first submission')
-      process.stdout.write(
-        `PASS native context recovery: recoverable overflow compacts and resumes; failed compaction ends; large first input read in Plan from durable material (${requests} local mock requests, zero paid requests).\n`
-      )
-      return
-    }
-    if (completionGuardMode) {
-      await turn('COMPACT_NOW final report')
-      const done = await client.request<any[]>(`/session/${session.id}/message`, 'GET', undefined, controller.signal)
-      if (
-        Number(requests) !== 2 ||
-        !done.some((entry) => entry.info.summary) ||
-        done.some(
-          (entry) =>
-            entry.info.role === 'user' &&
-            entry.parts.some((part: any) => part.synthetic && part.text?.startsWith('Continue if'))
-        )
-      )
-        throw new Error(`Completed answer revived after compaction (${requests} model requests)`)
-      const ongoing = await client.request<{ id: string }>('/session', 'POST', {}, controller.signal)
-      const before = requests
-      await turn('CREATE_SMOKE_FILE COMPACT_NOW', smokeModel, ongoing.id)
-      const working = await client.request<any[]>(`/session/${ongoing.id}/message`, 'GET', undefined, controller.signal)
-      if (
-        requests - before < 3 ||
-        !working.some((entry) => entry.info.summary) ||
-        !working.some((entry) =>
-          entry.parts.some((part: any) => part.synthetic && part.text?.startsWith('Continue if'))
-        )
-      )
-        throw new Error('Mid-task tool compaction lost native continuation')
-      if (!(await readFile(path.join(root, 'workspace/result.txt'), 'utf8')).includes('verified local tool execution'))
-        throw new Error('Mid-task tool execution was lost')
-      if (await readFile(path.join(root, 'untrusted-plugin-ran'), 'utf8').catch(() => undefined))
-        throw new Error('Untrusted workspace plugin executed')
-      const paperSession = await client.request<{ id: string }>('/session', 'POST', {}, controller.signal)
-      await turn('WEBFETCH_PDF', smokeModel, paperSession.id)
-      if (!sawPdfParserGuard) throw new Error('Native webfetch did not route PDF bytes to the parser')
-      console.log(
-        `PASS native completion guard: final answer compacts without revival; mid-tool compaction still continues; raw PDF excluded; workspace plugin isolated (${requests} local mock requests, zero paid requests).`
-      )
-      return
-    }
-    const coldTurnMs = await turn('hello')
-    if (!sawLegacyBackground) throw new Error('Synthetic continuation background missing from the next model request')
-    process.stdout.write(
-      'PASS legacy background: no model call during copying; next new turn includes the saved background.\n'
-    )
-    if (!mcpInitialized.has('assistant') || !mcpInitialized.has('browser'))
-      throw new Error('Both configured MCP servers must connect during the first turn')
-    const mcpStatus = await client.request<Record<string, { status: string }>>(
-      '/mcp',
-      'GET',
-      undefined,
-      controller.signal
-    )
-    if (Object.values(mcpStatus).some((value) => value.status !== 'connected') || Object.keys(mcpStatus).length !== 2)
-      throw new Error('Native MCP discovery did not finish successfully')
-    await turn('CREATE_SMOKE_FILE')
-    if (
-      (await readFile(path.join(root, 'workspace', 'result.txt'), 'utf8')) !==
-      `verified local tool execution${reasoning ? '\n' : ''}`
-    )
-      throw new Error('Native tool file verification failed')
-    const history = await client.request<any[]>(`/session/${session.id}/message`, 'GET', undefined, controller.signal)
-    if (history.filter((item) => item.info.role === 'user').length !== 3)
-      throw new Error('Native history continuity failed')
-    await client.request(
-      `/session/${session.id}/summarize`,
-      'POST',
-      { providerID: 'zen-selected', modelID: smokeModel },
-      controller.signal
-    )
-    const compacted = await client.request<any[]>(`/session/${session.id}/message`, 'GET', undefined, controller.signal)
-    if (
-      !compacted.some(
-        (item) =>
-          item.info.summary &&
-          item.parts.some((part: any) => part.type === 'text' && part.text.includes('local mock reply'))
-      )
-    )
-      throw new Error('Native compaction checkpoint missing')
-    await turn('hello after compaction', `${smokeModel}-2`)
-    if (reasoning && !reasoningVerified) throw new Error('Native model request lost the configured reasoning effort')
-    if (!usedModels.has(`${smokeModel}-2`)) throw new Error('Native model switch did not use the requested model')
-    const cancelEvents = new AbortController()
-    const cancelIterator = client.events(AbortSignal.any([cancelEvents.signal, controller.signal]))
-    await cancelIterator.next()
-    const cancellable = client.request(
-      `/session/${session.id}/prompt_async`,
-      'POST',
-      {
-        model: { providerID: 'zen-selected', modelID: smokeModel },
-        parts: [{ type: 'text', text: 'WAIT_FOR_CANCEL' }]
-      },
-      controller.signal
-    )
-    for await (const event of cancelIterator) {
-      if (event.type === 'session.status' && event.data.sessionID === session.id && event.data.status.type === 'busy') {
-        await client.request(`/session/${session.id}/abort`, 'POST', undefined, controller.signal)
-        cancelEvents.abort()
-        break
+    } else if (mode === '--loop-recovery' || mode === '--invalid-loop-recovery') {
+      gateway.setOperation('local-smoke-loop')
+      const recovery = new OpenCodeLoopRecovery()
+      const failures = new Map<string, { name?: string; input?: unknown }>()
+      const attempts: NonNullable<Awaited<ReturnType<typeof recovery.resume>>>[] = []
+      const watcher = new AbortController()
+      const events = client.events(AbortSignal.any([signal, watcher.signal]))
+      try {
+        await events.next()
+        await smokePrompt(client, id, 'INVALID_LOOP_SENTINEL', signal)
+        for await (const event of events) {
+          if (event.data.sessionID !== id) continue
+          const { id: callId } = event.data
+          if (event.type === 'session.tool.input.started') failures.set(callId, { name: event.data.name })
+          if (event.type === 'session.tool.called') {
+            const call = failures.get(callId)
+            if (call) call.input = event.data.input
+          }
+          if (event.type === 'session.tool.failed') {
+            const call = failures.get(callId)
+            if (call?.name && recovery.observeFailure(call.name, call.input ?? {})) await client.interrupt(id, signal)
+          }
+          if (!executionTerminal(event)) continue
+          if (!recovery.waiting) {
+            assert.equal(event.type, 'session.execution.succeeded')
+            break
+          }
+          const attempt = await recovery.resume({
+            client,
+            sessionId: id,
+            history: await client.messages(id, signal),
+            previousMessages: new Set(),
+            onSubmitted: () => {},
+            signal
+          })
+          assert(attempt)
+          attempts.push(attempt)
+        }
+      } finally {
+        watcher.abort()
+        await events.return(undefined)
       }
+      await client.waitForIdle(id, signal)
+      await gateway.finishTurn()
+      assert.deepEqual(
+        attempts.map(({ finalizing, reason }) => [finalizing, reason]),
+        [
+          [false, 'invalid-arguments'],
+          [true, 'invalid-arguments']
+        ]
+      )
+      const history = await client.messages(id, signal)
+      assert(history.some(({ row }) => row.type === 'synthetic' && row.text?.includes(evidence)))
+      assert(history.some(({ row }) => row.type === 'user' && row.text === 'INVALID_LOOP_SENTINEL'))
+      assert.deepEqual(requestAudits.at(-1)?.tools, [])
+      assert.equal((await client.getSession(id, signal)).agent, LOOP_SUMMARY_AGENT)
+      await client.switchAgent(id, 'build', signal)
+      const next = await turn(id, 'NEXT_USER_TURN')
+      assert(next.audits[0].tools.includes('execute'))
+      line(
+        'PASS repeated native invalid reads, one repair, tool-free finalization, preserved evidence and next Build turn'
+      )
+    } else if (mode === '--completion-guard') {
+      await turn(id, 'COMPACT_NOW final report')
+      const start = requestAudits.length
+      const compacted = await compact(id)
+      await gateway.finishTurn()
+      assert(compacted.events.some(({ type }) => type === 'session.compaction.ended'))
+      await delay(200, undefined, { signal })
+      assert(
+        requestAudits.slice(start).every(({ summary }) => summary),
+        'Completed answer revived during compaction'
+      )
+      const ongoing = await create('Mid-tool compaction')
+      const midTool = await turn(ongoing, 'CREATE_FILE COMPACT_NOW')
+      assert(midTool.events.some(({ type }) => type === 'session.compaction.ended'))
+      assert(midTool.events.some(({ type, data }) => type === 'session.text.ended' && data.text === reply))
+      assert.equal(await readFile(resultFile, 'utf8'), contents)
+      await assert.rejects(readFile(untrustedMarker), { code: 'ENOENT' })
+      const paper = await turn(await create('Native webfetch is closed'), 'WEBFETCH_PROBE')
+      assert(!paper.audits[0].tools.includes('webfetch'), 'Native webfetch was advertised')
+      assert(
+        paper.events.some(({ type }) => type === 'session.tool.input.started'),
+        JSON.stringify(paper.events)
+      )
+      assert(
+        !paper.events.some(({ type, data }) => type === 'session.tool.success' && data.executed === true),
+        JSON.stringify(paper.events)
+      )
+      const code = await turn(await create('Code Mode fetch is closed'), 'FETCH_PROBE')
+      assert(code.events.some(({ type }) => type === 'session.tool.success' || type === 'session.tool.failed'))
+      assert.equal(pdfHits, 0)
+      assert(!JSON.stringify(requestAudits).includes('LOCAL_PDF_SENTINEL'))
+      line('PASS no post-answer restart, mid-tool compaction, workspace plugin isolation and both fetch paths closed')
+    } else {
+      if (mode === '--capacity') {
+        assert.deepEqual(provider.models[modelId].limit, { context: 1_000_000, input: 900_000, output: 128_000 })
+        assert(config.compaction.buffer > 0 && config.compaction.keep.tokens === 8000)
+      }
+      await mkdir(toolBinDir, { recursive: true })
+      await writeFile(
+        path.join(toolBinDir, process.platform === 'win32' ? 'zen-smoke-tool.cmd' : 'zen-smoke-tool'),
+        process.platform === 'win32'
+          ? '@echo off\r\necho ZEN_PRIVATE_TOOL_READY\r\n'
+          : '#!/bin/sh\nprintf ZEN_PRIVATE_TOOL_READY',
+        { mode: 0o755 }
+      )
+      const privateTool = await turn(await create('Late private PATH'), 'PRIVATE_PATH_PROBE')
+      assert(JSON.stringify(privateTool.events).includes('ZEN_PRIVATE_TOOL_READY'))
+      const count = requestAudits.length
+      await client.synthetic(
+        id,
+        { id: newOpenCodeMessageId(), text: 'ZEN_LEGACY_BACKGROUND purple', resume: false },
+        signal
+      )
+      assert.equal(requestAudits.length, count)
+      const cold = await turn(id, 'hello')
+      assert(cold.events.some(({ type }) => type === 'session.text.delta'))
+      assert(cold.events.some(({ type }) => type === 'session.usage.updated'))
+      assert(JSON.stringify(cold.audits).includes('ZEN_LEGACY_BACKGROUND purple'))
+      assert.deepEqual([...mcpInitialized].sort(), ['assistant', 'browser'])
+      const code = await turn(id, 'CODE_MCP')
+      assert(code.events.some(({ type }) => type === 'session.tool.success'))
+      assert.deepEqual(mcpCalls, ['assistant:ping', 'browser:ping'])
+      assert(diagnostics.some(({ event }) => event === 'tool-arguments'))
+      const write = await turn(id, 'CREATE_FILE')
+      assert.equal(await readFile(resultFile, 'utf8'), contents + (mode === '--reasoning' ? '\n' : ''))
+      assert(writeEvents.some(({ action, files }) => action === 'begin' && files?.includes(resultFile)))
+      assert(writeEvents.some(({ action }) => action === 'finish'))
+      if (mode === '--reasoning') assert(write.audits.some(({ body }) => body.reasoning_effort === 'high'))
+      if (mode === '--capacity')
+        assert(cold.audits.some(({ body }) => (body.max_tokens ?? body.max_completion_tokens) === 128_000))
+      const compacted = await compact(id)
+      await gateway.finishTurn()
+      assert(compacted.events.some(({ type }) => type === 'session.compaction.ended'))
+      assert(
+        (await client.messages(id, signal)).some(({ row }) => row.type === 'compaction' && row.summary === checkpoint)
+      )
+      await client.switchModel(id, { providerID: OPENCODE_PROVIDER_ID, id: modelId + '-2' }, signal)
+      const second = await turn(id, 'hello after compaction')
+      assert(second.audits.some(({ body }) => body.model === modelId + '-2'))
+      await turn(id, 'WAIT_FOR_CANCEL', { cancel: true, terminal: 'session.execution.interrupted' })
+      assert(!(await client.activeSessions(signal))[id])
+      const warm = await turn(id, 'hello after cancellation')
+      const original = await client.messages(id, signal)
+      const last = original.findLast(({ row }) => row.type === 'user')
+      assert.equal(last?.row.text, 'hello after cancellation')
+      const branch = await client.fork(id, last?.info.id, signal)
+      const branchHistory = await client.messages(branch.id, signal)
+      assert(!branchHistory.some(({ row }) => row.text === 'hello after cancellation'))
+      const branchTail = branchHistory.findLast(({ row }) => row.type === 'user')
+      assert(branchTail)
+      await client.revert(branch.id, branchTail.info.id, signal)
+      assert(!(await client.messages(branch.id, signal)).some(({ row }) => row.text === branchTail.row.text))
+      assert.deepEqual(await client.messages(id, signal), original)
+      await turn(branch.id, 'continue the branch')
+      assert(diagnostics.some(({ event }) => event === 'usage-observed'))
+      line(
+        'PASS authenticated startup, two MCP servers, Skills, private PATH, v2 tool writes, history, compaction, model switch, cancel, fork and revert'
+      )
+      line('TIMING startup=' + runtime.startupMs + 'ms cold=' + cold.ms + 'ms warm=' + warm.ms + 'ms')
     }
-    await cancellable
-    const stopped = await client.request<Record<string, { type: string }>>(
-      '/session/status',
-      'GET',
-      undefined,
-      controller.signal
-    )
-    if (stopped[session.id] && stopped[session.id].type !== 'idle')
-      throw new Error('Native cancellation did not settle the session')
-    const warmTurnMs = await turn('hello after cancellation')
-    const resumedHistory = await client.request<any[]>(
-      `/session/${session.id}/message`,
-      'GET',
-      undefined,
-      controller.signal
-    )
-    if (
-      !resumedHistory.some((item) =>
-        item.parts.some((part: any) => part.type === 'text' && part.text === 'hello after cancellation')
-      ) ||
-      !resumedHistory.some((item) => item.parts.some((part: any) => part.type === 'text' && part.text === 'hello'))
-    )
-      throw new Error('Cancelled session could not continue with its existing history')
-    if (!transportEvents.includes('headers-received')) throw new Error('Native request diagnostics were not linked')
-    if (requestAudits.some((audit) => audit.source !== 'zenai_opencode' || !audit.task))
-      throw new Error('Native compaction or tool requests lost their audit markers')
-    process.stdout.write('PASS request audit: Open Code source and stable per-turn task IDs reach the mock API.\n')
-    const requestsBeforeHistory = requests
-    const boundary = resumedHistory.find(
-      (item) => item.info.role === 'user' && item.parts.some((part: any) => part.text === 'CREATE_SMOKE_FILE')
-    )
-    const branch = await client.request<{ id: string }>(
-      `/session/${session.id}/fork`,
-      'POST',
-      { messageID: boundary.info.id },
-      controller.signal
-    )
-    const branchHistory = await client.request<any[]>(
-      `/session/${branch.id}/message`,
-      'GET',
-      undefined,
-      controller.signal
-    )
-    if (branchHistory.length !== resumedHistory.findIndex((item) => item.info.id === boundary.info.id))
-      throw new Error('Native fork cutoff is not exclusive')
-    if (!branchHistory.some((item) => item.parts.some((part: any) => part.text === 'hello')))
-      throw new Error('Branch lost preceding user history')
-    if (branchHistory.some((item) => item.parts.some((part: any) => part.text === 'CREATE_SMOKE_FILE')))
-      throw new Error('Branch retained a later user turn')
-    const reply = branchHistory.find((item) => item.info.role === 'assistant')
-    await client.request(`/session/${branch.id}/message/${reply.info.id}`, 'DELETE', undefined, controller.signal)
-    const deletedHistory = await client.request<any[]>(
-      `/session/${branch.id}/message`,
-      'GET',
-      undefined,
-      controller.signal
-    )
-    if (deletedHistory.some((item) => item.info.id === reply.info.id))
-      throw new Error('Native delete did not remove the reply')
-    const originalHistory = await client.request<any[]>(
-      `/session/${session.id}/message`,
-      'GET',
-      undefined,
-      controller.signal
-    )
-    if (JSON.stringify(originalHistory) !== JSON.stringify(resumedHistory))
-      throw new Error('Branch/delete changed original conversation')
-    if (requests !== requestsBeforeHistory) throw new Error('History operations unexpectedly called a model')
-    await turn('hello in branch after deletion', smokeModel, branch.id)
-    const branchContinued = await client.request<any[]>(
-      `/session/${branch.id}/message`,
-      'GET',
-      undefined,
-      controller.signal
-    )
-    if (!branchContinued.some((item) => item.parts.some((part: any) => part.text === 'hello in branch after deletion')))
-      throw new Error('Branch could not continue after deletion')
-    process.stdout.write(
-      'PASS native fork/delete/continuation: original conversation unchanged; history operations made no model calls.\n'
-    )
-    if (capacity && !capacityOutputVerified)
-      throw new Error('Native output budget changed; revisit compaction reserves')
-    console.log(
-      `PASS OpenCode ${OPENCODE_VERSION}: health/auth/config, both HTTP MCP servers, explicit Skills, noReply, tool file verification, history, native compaction, model switch, cancellation and continuation (${requests} mock requests; zero paid requests; local startup ${startupMs}ms, first mock turn ${coldTurnMs}ms, warm mock turn ${warmTurnMs}ms).`
+    assert.deepEqual(mockErrors, [])
+    line(
+      'PASS OpenCode ' +
+        OPENCODE_VERSION +
+        ': ' +
+        (mode ?? 'default') +
+        ' · ' +
+        requestAudits.length +
+        ' loopback model requests · zero paid requests'
     )
   } finally {
-    clearTimeout(timeout)
-    transport.stop()
-    controller.abort()
-    if (client) await client.request('/global/dispose', 'POST').catch(() => undefined)
-    child.kill()
-    await new Promise<void>((resolve) => {
-      if (child.exitCode !== null) resolve()
-      else {
-        child.once('exit', () => resolve())
-        setTimeout(resolve, 5000).unref()
-      }
-    })
-    for (const entry of mcpEntries) {
-      await entry.transport.close().catch(() => undefined)
-      await entry.server.close().catch(() => undefined)
-    }
-    gateway.closeAllConnections()
-    await new Promise<void>((resolve) => gateway.close(() => resolve()))
-    if (process.env.OPENCODE_SMOKE_KEEP !== '1') {
-      if (path.dirname(root) === os.tmpdir() && path.basename(root).startsWith('Zen OpenCode 本地测试 ')) {
-        await rm(root, { recursive: true, force: true })
-      } else {
-        process.stderr.write('Unexpected smoke cleanup path; temporary files were retained.\n')
-        process.exitCode = 1
-      }
-    } else console.log('Temporary smoke workspace:', root)
+    await runtime?.stop()
+    gateway?.stop()
+    mock.closeAllConnections()
+    if (mock.listening) await new Promise<void>((resolve) => mock.close(() => resolve()))
+    assert.equal(path.dirname(root), os.tmpdir())
+    assert(path.basename(root).startsWith('Zen OpenCode 本地测试 '))
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 }
 
 main().catch((error) => {
-  console.error(error)
+  process.stderr.write((error.stack ?? String(error)) + '\n')
   process.exitCode = 1
 })

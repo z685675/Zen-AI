@@ -9,6 +9,27 @@ const webGuidance = 'Use mcp__assistant__read_webpage for webpage text or mcp__a
 const deleteCommand = /(?:^|[;&|()])\s*(?:(?:cmd(?:\.exe)?\s+\/[ck]|(?:powershell|pwsh)(?:\.exe)?\s+-(?:command|c))\s+)?["']?(?:(?:[^"'\s]*[\\/])|(?:[^"']*[\\/](?=[a-z.-]+(?:\.exe)?["'])))?(?:rm|rmdir|del|erase|rd|remove-item|ri)(?:\.exe)?(?=$|[\s"';&|()])/i
 const maxWebBytes = 16 * 1024
 
+function attachmentLabel(mime, filename) {
+  return '[Attached ' + (mime ?? 'file') + (filename ? ': ' + filename : '') + ']'
+}
+
+function summarizeToolContent(item) {
+  if (item.type === 'file') return { type: 'text', text: attachmentLabel(item.mime, item.name) }
+  return item
+}
+
+function summarizePart(part) {
+  if (part.type === 'media')
+    return { type: 'text', text: attachmentLabel(part.media.mediaType, part.filename) }
+  if (part.type !== 'tool-result') return part
+  const result = part.result
+  if (result.type === 'content')
+    return { ...part, result: { ...result, value: result.value.map(summarizeToolContent) } }
+  if (result.type === 'error' && Array.isArray(result.value?.content))
+    return { ...part, result: { ...result, value: { ...result.value, content: result.value.content.map(summarizeToolContent) } } }
+  return part
+}
+
 function fileTargets(tool, input, directory) {
   if (tool === 'patch') {
     if (typeof input?.patchText !== 'string') return []
@@ -81,6 +102,15 @@ export default Plugin.define({
     await ctx.session.hook('prompt', ({ sessionID, metadata }) => {
       const turn = turns.get(sessionID)
       if (turn && metadata?.zenSteered !== true) turn.count = 0
+    })
+
+    // Keep compaction text-only across providers. The native checkpoint, kept tail and
+    // original attachment rows are still managed by OpenCode.
+    await ctx.session.hook('compaction', (event) => {
+      event.messages = event.messages.map((message) => ({
+        ...message,
+        content: message.content.map(summarizePart)
+      }))
     })
 
     await ctx.session.hook('context', (event) => {

@@ -351,8 +351,8 @@ describe('ErrorDiagnosticPackageService', () => {
               snapshotStatus: observed ? 'collected' : 'unavailable',
               evidence: observed ? { events } : undefined,
               environment: {
-                executables: { opencode: { expectedVersion: '1.18.35', exists: true } },
-                componentVersions: { 'opencode-ai': '1.18.35' }
+                executables: { opencode: { expectedVersion: '2.4.2', exists: true } },
+                componentVersions: { '@opencode/cli': '2.4.2' }
               }
             }),
             saveDiagnosticPackage: save

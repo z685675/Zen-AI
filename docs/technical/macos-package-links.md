@@ -8,7 +8,7 @@
 
 ## 处理边界
 
-- 原生 OpenCode 从平台包复制到专用资源目录运行。安装包不再包含不用的 `opencode-ai` CLI 包装层或 `node_modules/.bin` 入口；开发时仍可使用这些依赖。
+- 原生 OpenCode 从平台包复制到专用资源目录运行。安装包不再包含用于开发的 `@opencode/cli` 包装层或 `node_modules/.bin` 入口；开发时仍可使用这些依赖。
 - 将 `Contents/Resources` 中的有效链接转为实际文件/目录，保留文件内容和执行权限。
 - 只允许复制当前 bundle 或项目 `node_modules`、`resources` 中的依赖。检查嵌套链接，拒绝越界、缺失或循环目标。
 - 若 `app.asar.unpacked/node_modules` 中的相对链接因移动而失效，只从构建树查找同一依赖的同一路径，不猜测任意目标或静默删除。

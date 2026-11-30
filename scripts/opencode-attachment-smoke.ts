@@ -1,28 +1,29 @@
-// pnpm exec tsx scripts/opencode-attachment-smoke.ts [packaged-resources-directory]
+// pnpm smoke:opencode:attachments [packaged-resources-directory]
 // Real pinned native executable, isolated HOME/config, generated fixtures, loopback mock only.
 // A FAIL is intentional evidence, not an expected-failure exemption. No runtime behavior is patched.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import sharp from 'sharp'
 
-import { OpenCodeClient, type OpenCodeEvent } from '../src/main/services/agents/services/opencode/client'
+import { type OpenCodeEvent } from '../src/main/services/agents/services/opencode/client'
 import { openCodeCompactionFailure } from '../src/main/services/agents/services/opencode/compactionGuard'
-import { buildOpenCodeEnvironment, OPENCODE_VERSION } from '../src/main/services/agents/services/opencode/config'
-import { prepareOpenCodeOfflineConfig } from '../src/main/services/agents/services/opencode/offline'
+import { buildOpenCodeConfig, OPENCODE_VERSION } from '../src/main/services/agents/services/opencode/config'
+import type { HistoryEntry } from '../src/main/services/agents/services/opencode/protocol'
+import { newOpenCodeMessageId } from '../src/main/services/agents/services/opencode/turnInput'
+import { executionTerminal, smokeArguments, startSmokeRuntime } from './opencode-smoke-support'
 
 export const IMAGE_LIMIT = 5 * 1024 * 1024
 const EVENT_LIMIT = 64 * 1024 * 1024
 const TEMP_PREFIX = 'zen-opencode-attachments-'
-const MODEL = { providerID: 'attachment-smoke', modelID: 'local-only' }
-type Message = { info: Record<string, any>; parts: Array<Record<string, any>> }
+const MODEL = 'local-only'
+type Attachment = { data: string; mime: string }
+type AttachmentHistory = HistoryEntry['row'] & { files?: Attachment[] }
 type Audit = { kind: 'summary' | 'turn'; bytes: number; body: Record<string, any> }
 
 // Independent observer: lets us distinguish native delivery from the product client's frame guard.
@@ -51,14 +52,11 @@ export async function* decodeEvents(chunks: AsyncIterable<Uint8Array>, limit = E
   if (buffer.trim()) throw new Error('Observer event stream ended with an incomplete frame')
 }
 
-export function hasCompletedSummary(messages: Message[]) {
+export function hasCompletedSummary(
+  messages: Array<{ row: Pick<HistoryEntry['row'], 'type' | 'status' | 'summary' | 'error'> }>
+) {
   return messages.some(
-    ({ info, parts }) =>
-      info.role === 'assistant' &&
-      info.summary === true &&
-      Boolean(info.finish) &&
-      !info.error &&
-      parts.some((part) => part.type === 'text' && part.text?.trim())
+    ({ row }) => row.type === 'compaction' && row.status === 'completed' && !row.error && row.summary?.trim()
   )
 }
 
@@ -119,23 +117,9 @@ function imageUrls(body: Audit['body']) {
 }
 
 async function main() {
-  assert(process.argv.length <= 3, 'Usage: pnpm exec tsx scripts/opencode-attachment-smoke.ts [resources]')
-  const resources = process.argv[2] ? path.resolve(process.argv[2]) : undefined
-  const require = createRequire(__filename)
-  const wrapperRequire = createRequire(require.resolve('@opencode/cli/package.json'))
-  const platform = process.platform === 'win32' ? 'windows' : process.platform
-  const executable = process.platform === 'win32' ? 'opencode.exe' : 'opencode'
-  const binary = resources
-    ? path.join(resources, 'opencode', `${platform}-${process.arch}`, executable)
-    : path.join(
-        path.dirname(
-          wrapperRequire.resolve(
-            `@opencode/cli-${platform}-${process.arch}${process.arch === 'x64' ? '-baseline' : ''}/package.json`
-          )
-        ),
-        'bin',
-        executable
-      )
+  const { createOpenCodeGateway } = await import('../src/main/services/agents/services/opencode/gateway')
+  const { mode: argument, resources } = smokeArguments()
+  assert.equal(argument, undefined, 'Usage: pnpm smoke:opencode:attachments [resources]')
   const root = await mkdtemp(path.join(os.tmpdir(), TEMP_PREFIX))
   const workspace = path.join(root, 'workspace')
   const controller = new AbortController()
@@ -144,7 +128,7 @@ async function main() {
   const unexpectedRoutes: string[] = []
   const results: Array<{ name: string; status: 'PASS' | 'FAIL'; detail: unknown }> = []
   let mode: 'normal' | 'read-pdf' | 'fail-summary' = 'normal'
-  let summaryReply = 'LOCAL_SUMMARY_CHECKPOINT'
+  let summaryReply = '## Objective\nLOCAL_SUMMARY_CHECKPOINT'
   const pdfPath = path.join(workspace, 'large-9.9MB.pdf')
   const mock = createServer((req, res) => {
     void (async () => {
@@ -154,13 +138,16 @@ async function main() {
         return
       }
       assert.equal(req.headers.authorization, 'Bearer local-placeholder')
+      assert.equal(req.headers['x-zen-task-id'], 'attachment-smoke')
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(chunk)
       const raw = Buffer.concat(chunks)
       const body = JSON.parse(raw.toString())
-      assert.equal(body.model, MODEL.modelID)
+      assert.equal(body.model, MODEL)
       const serialized = JSON.stringify(body.messages)
-      const summary = serialized.includes('<conversation>') && serialized.includes('anchored summary')
+      const summary =
+        serialized.includes('You MUST summarize the conversation above') ||
+        serialized.includes('Update the existing checkpoint')
       audits.push({ kind: summary ? 'summary' : 'turn', bytes: raw.length, body })
       if (summary && mode === 'fail-summary') {
         res
@@ -176,14 +163,14 @@ async function main() {
                 index: 0,
                 id: 'call_local_read_pdf',
                 type: 'function',
-                function: { name: 'read', arguments: JSON.stringify({ filePath: pdfPath }) }
+                function: { name: 'read', arguments: JSON.stringify({ path: pdfPath }) }
               }
             ]
           }
         : { content: summary ? summaryReply : 'LOCAL_MOCK_REPLY' }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const chunk = (value: unknown) => res.write(`data: ${JSON.stringify(value)}\n\n`)
-      const base = { id: 'chatcmpl_local', object: 'chat.completion.chunk', created: 1, model: MODEL.modelID }
+      const base = { id: 'chatcmpl_local', object: 'chat.completion.chunk', created: 1, model: MODEL }
       chunk({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })
       chunk({
         ...base,
@@ -197,16 +184,8 @@ async function main() {
       res.end()
     })
   })
-  let child: ReturnType<typeof spawn> | undefined
-  let client: OpenCodeClient | undefined
-  let address = ''
-  let stderr = ''
-  const password = 'local-smoke-password'
-  const headers = {
-    Authorization: `Basic ${Buffer.from(`zen-ai:${password}`).toString('base64')}`,
-    'Content-Type': 'application/json',
-    'x-opencode-directory': encodeURIComponent(workspace)
-  }
+  let gateway: Awaited<ReturnType<typeof createOpenCodeGateway>> | undefined
+  let runtime: Awaited<ReturnType<typeof startSmokeRuntime>> | undefined
   const check = async (name: string, run: () => Promise<unknown>) => {
     try {
       const detail = await run()
@@ -221,93 +200,56 @@ async function main() {
   }
   try {
     await mkdir(workspace, { recursive: true })
-    await prepareOpenCodeOfflineConfig(
-      root,
-      resources ? path.join(resources, 'opencode-runtime') : path.resolve(__dirname, '../resources/opencode-runtime')
-    )
     mock.listen(0, '127.0.0.1')
     await once(mock, 'listening')
     const port = (mock.address() as { port: number }).port
-    // Deliberately do not inherit proxies, credentials, MCPs, project config or user providers.
-    const env = buildOpenCodeEnvironment(process.env, root, password)
-    await mkdir(env.TMPDIR!, { recursive: true })
-    for (const key of Object.keys(env)) if (/^(?:https?|all)_proxy$/i.test(key)) delete env[key]
-    env.NO_PROXY = '*'
-    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
-      model: `${MODEL.providerID}/${MODEL.modelID}`,
-      small_model: `${MODEL.providerID}/${MODEL.modelID}`,
-      enabled_providers: [MODEL.providerID],
-      autoupdate: false,
-      share: 'disabled',
-      plugin: [],
-      snapshot: false,
-      lsp: false,
-      formatter: false,
-      mcp: {},
-      instructions: [],
-      skills: { paths: [], urls: [] },
-      agent: { title: { disable: true } },
-      permission: { '*': 'deny', read: 'allow' },
-      compaction: { auto: true, prune: true, reserved: 24000, preserve_recent_tokens: 8000 },
+    const config = buildOpenCodeConfig({
+      session: {
+        id: 'attachment-smoke',
+        accessible_paths: [workspace],
+        configuration: { permission_mode: 'default' }
+      } as Parameters<typeof buildOpenCodeConfig>[0]['session'],
       provider: {
-        [MODEL.providerID]: {
-          npm: '@ai-sdk/openai-compatible',
-          name: 'Loopback attachment smoke only',
-          env: [],
-          options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: 'local-placeholder' },
-          models: {
-            [MODEL.modelID]: {
-              id: MODEL.modelID,
-              name: 'Local mock',
-              attachment: true,
-              tool_call: true,
-              limit: { context: 128000, output: 16000 },
-              // Match the product config: PDF media is not declared as a supported model input.
-              modalities: { input: ['text', 'image'], output: ['text'] }
-            }
-          }
-        }
-      }
+        id: 'attachment-smoke',
+        type: 'new-api',
+        apiKey: 'local-placeholder',
+        apiHost: `http://127.0.0.1:${port}/v1`,
+        models: [{ id: MODEL, name: 'Local mock', contextWindowTokens: 128_000, maxOutputTokens: 16_000 }]
+      } as Parameters<typeof buildOpenCodeConfig>[0]['provider'],
+      modelId: MODEL,
+      skillPaths: [],
+      api: { host: '127.0.0.1', port, apiKey: 'local-placeholder' }
     })
-    child = spawn(binary, ['serve', '--hostname=127.0.0.1', '--port=0', '--no-mdns', '--pure', '--log-level=WARN'], {
-      cwd: workspace,
-      env,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    })
-    child.stderr!.on('data', (data) => {
-      stderr = (stderr + data).slice(-6000)
-    })
-    address = await new Promise<string>((resolve, reject) => {
-      let stdout = ''
-      const abort = () => reject(controller.signal.reason)
-      controller.signal.addEventListener('abort', abort, { once: true })
-      child!.stdout!.on('data', (data) => {
-        stdout += data
-        const match = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(stdout)
-        if (match) {
-          controller.signal.removeEventListener('abort', abort)
-          resolve(match[1])
-        }
-      })
-      child!.once('error', reject)
-      child!.once('exit', (code) => reject(new Error(`Native process exited ${code}: ${stderr}`)))
-    })
-    client = new OpenCodeClient(address, password, workspace)
-    const health = await client.request<any>('/global/health', 'GET', undefined, controller.signal)
-    assert.equal(health.version, OPENCODE_VERSION)
-    assert(health.healthy)
-    process.stdout.write(`NATIVE ${health.version} ${binary}\n`)
-    const session = async (title: string) =>
-      (await client!.request<{ id: string }>('/session', 'POST', { title }, controller.signal)).id
-    const history = (id: string) =>
-      client!.request<Message[]>(`/session/${id}/message`, 'GET', undefined, controller.signal)
+    // The attachment harness has no MCP fixture. Its native read is the only tool it requests.
+    config.mcp = undefined
+    const provider = config.providers['zen-selected']
+    gateway = await createOpenCodeGateway(provider.settings.baseURL, () => {})
+    gateway.setOperation('attachment-smoke')
+    provider.settings.baseURL = gateway.baseURL
+    provider.headers['x-zen-runtime-token'] = gateway.token
+    runtime = await startSmokeRuntime({ root, workspace, resources, config, signal: controller.signal })
+    const { client, address, binary, password } = runtime
+    process.stdout.write(`NATIVE ${OPENCODE_VERSION} ${binary}\n`)
+    const headers = {
+      Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`,
+      Accept: 'text/event-stream'
+    }
+    const session = async (title: string) => (await client.createSession(title, controller.signal)).id
+    const history = (id: string) => client.messages(id, controller.signal)
+    const compact = (id: string) =>
+      client.request(`/api/session/${id}/compact`, 'POST', { id: newOpenCodeMessageId() }, controller.signal)
+    const pdfAttachment = (event: OpenCodeEvent) =>
+      event.type === 'session.tool.success' &&
+      event.data.content?.find((file: any) => file.type === 'file' && file.mime === 'application/pdf')
     const observed = async (id: string, submit: () => Promise<unknown>, productObserver = false) => {
       const local = new AbortController()
       const timer = setTimeout(() => local.abort(new Error('Native operation exceeded 35 seconds')), 35000)
       const signal = AbortSignal.any([local.signal, controller.signal])
-      const stream = await fetch(`${address}/event`, { headers, signal })
-      assert(stream.ok && stream.body, 'Native observer handshake failed')
+      const stream = await fetch(`${address}/api/event`, { headers, signal })
+      assert(
+        stream.ok && stream.body && stream.headers.get('content-type')?.startsWith('text/event-stream'),
+        'Native observer handshake failed'
+      )
       const reader = stream.body.getReader()
       async function* chunks() {
         while (true) {
@@ -326,40 +268,37 @@ async function main() {
       try {
         await iterator.next() // native server.connected handshake precedes submission
         if (productObserver) {
-          const productIterator = client!.events(signal)
+          const productIterator = client.events(signal)
           await productIterator.next()
           productTask = (async () => {
             try {
               for await (const event of productIterator) {
-                if (event.data.part?.state?.attachments?.some((file: any) => file.mime === 'application/pdf'))
-                  productSawPdf = true
+                if (event.data.sessionID === id && pdfAttachment(event)) productSawPdf = true
               }
             } catch (error) {
               if (!signal.aborted) productError = error instanceof Error ? error.message : String(error)
             }
           })()
         }
-        // Start consuming before submission: /summarize is synchronous; /prompt_async returns 204.
         const consume = (async () => {
-          let busy = false
           for await (const { event, bytes } of iterator) {
-            const properties = event.data
-            if (properties.sessionID !== id && properties.info?.sessionID !== id && properties.part?.sessionID !== id)
-              continue
+            if (event.data.sessionID !== id) continue
             maxEventBytes = Math.max(maxEventBytes, bytes)
-            const part = properties.part
-            if (part?.type === 'tool' && part.state.status === 'completed') {
-              const pdf = part.state.attachments?.find((file: any) => file.mime === 'application/pdf')
-              if (pdf) completedPdfBytes = Buffer.from(pdf.url.split(',')[1], 'base64').length
-            }
-            // Never keep event attachment/base64 bodies in reports.
-            if (event.type === 'session.error' || event.type === 'session.compacted') events.push(event)
-            if (event.type === 'session.status' && properties.status.type === 'busy') busy = true
-            if (busy && event.type === 'session.status' && properties.status.type === 'idle') return
+            const pdf = pdfAttachment(event)
+            if (pdf) completedPdfBytes = Buffer.from(pdf.uri.split(',')[1], 'base64').length
+            // Keep only terminal/compaction events, without attachment bodies.
+            if (executionTerminal(event) || event.type.startsWith('session.compaction.')) events.push(event)
+            if (executionTerminal(event)) return
           }
-          throw new Error('Native event stream ended before idle')
+          throw new Error('Native event stream ended before completion')
         })()
         await Promise.all([consume, submit()])
+        await client.waitForIdle(id, signal)
+        if (productObserver && completedPdfBytes) {
+          const deadline = Date.now() + 3000
+          while (!productSawPdf && !productError && Date.now() < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 10))
+        }
         return { maxEventBytes, completedPdfBytes, events, productError, productSawPdf }
       } finally {
         clearTimeout(timer)
@@ -369,17 +308,18 @@ async function main() {
         await productTask
       }
     }
-    const turn = async (id: string, parts: unknown[], productObserver = false) => {
+    const turn = async (
+      id: string,
+      text: string,
+      files: Array<{ uri: string; name: string }> = [],
+      productObserver = false
+    ) => {
       const result = await observed(
         id,
-        () => client!.request(`/session/${id}/prompt_async`, 'POST', { model: MODEL, parts }, controller.signal),
+        () => client.prompt(id, { id: newOpenCodeMessageId(), text, files }, controller.signal),
         productObserver
       )
-      assert.equal(
-        result.events.filter((event) => event.type === 'session.error').length,
-        0,
-        JSON.stringify(result.events)
-      )
+      assert.equal(result.events.at(-1)?.type, 'session.execution.succeeded', JSON.stringify(result.events))
       const messages = await history(id)
       assert(
         messages.some((message) => message.parts.some((part) => part.text === 'LOCAL_MOCK_REPLY')),
@@ -388,8 +328,8 @@ async function main() {
       return result
     }
     // Deterministic high-entropy pixels exercise both dimension and encoded-byte limits.
-    const width = 3200,
-      height = 2400
+    const width = 2600,
+      height = 2200
     const pixels = Buffer.alloc(width * height * 3)
     let seed = 0x12345678
     for (let index = 0; index < pixels.length; index++) {
@@ -414,37 +354,31 @@ async function main() {
       writeFile(pdfPath, pdf),
       writeFile(textPath, 'MULTI_FILE_TEXT_SENTINEL')
     ])
-    const file = (filePath: string, mime: string) => ({
-      type: 'file',
-      mime,
-      filename: path.basename(filePath),
-      url: pathToFileURL(filePath).href
-    })
+    const file = (filePath: string) => ({ name: path.basename(filePath), uri: pathToFileURL(filePath).href })
     for (const [name, source, mime, input] of [
-      ['PNG file URL', png, 'image/png', file(pngPath, 'image/png')],
+      ['PNG file URL', png, 'image/png', file(pngPath)],
       [
         'JPEG data URL',
         jpeg,
         'image/jpeg',
         {
-          type: 'file',
-          mime: 'image/jpeg',
-          filename: 'oversized.jpg',
-          url: `data:image/jpeg;base64,${jpeg.toString('base64')}`
+          name: 'oversized.jpg',
+          uri: `data:image/jpeg;base64,${jpeg.toString('base64')}`
         }
       ]
     ] as const) {
       await check(`oversized ${name}`, async () => {
         assert(source.toString('base64').length > IMAGE_LIMIT, 'Fixture must exceed encoded limit')
+        assert(source.length <= 20 * 1024 * 1024, 'Fixture must fit the native input cap before resize')
         const id = await session(name)
         const start = audits.length
-        await turn(id, [{ type: 'text', text: `Inspect ${mime}` }, input])
+        await turn(id, `Inspect ${mime}`, [input])
         const urls = audits.slice(start).flatMap((audit) => imageUrls(audit.body))
         assert.equal(urls.length, 1, 'Model must receive exactly one image')
         const output = await assertResized(urls[0])
-        const saved = (await history(id)).flatMap((message) => message.parts).find((part) => part.type === 'file')
+        const saved = (await history(id)).flatMap(({ row }) => (row as AttachmentHistory).files ?? [])[0]
         assert(saved, 'Normalized file not persisted')
-        await assertResized(saved.url)
+        await assertResized(`data:${saved.mime};base64,${saved.data}`)
         return {
           inputBytes: source.length,
           inputBase64Bytes: source.toString('base64').length,
@@ -456,12 +390,7 @@ async function main() {
     await check('multi-file PNG + JPEG + text', async () => {
       const id = await session('Multi-file')
       const start = audits.length
-      await turn(id, [
-        { type: 'text', text: 'Inspect all files' },
-        file(pngPath, 'image/png'),
-        file(jpegPath, 'image/jpeg'),
-        file(textPath, 'text/plain')
-      ])
+      await turn(id, 'Inspect all files', [file(pngPath), file(jpegPath), file(textPath)])
       const requests = audits.slice(start)
       const urls = requests.flatMap((audit) => imageUrls(audit.body))
       assert.equal(urls.length, 2)
@@ -478,7 +407,7 @@ async function main() {
       mode = 'read-pdf'
       const start = audits.length
       try {
-        pdfObservation = await turn(pdfSession, [{ type: 'text', text: `READ_LARGE_PDF ${pdfPath}` }], true)
+        pdfObservation = await turn(pdfSession, `READ_LARGE_PDF ${pdfPath}`, [], true)
         assert.equal(pdfObservation.completedPdfBytes, pdf.length, 'Native tool did not attach the complete PDF')
         assert(pdfObservation.maxEventBytes > 8_000_000, 'Expected a PDF event larger than the old client guard')
         const providerRequests = audits.slice(start)
@@ -507,16 +436,14 @@ async function main() {
     })
     await check('native compaction strips base64 and retains recent turns / paths', async () => {
       // Force media into the old head while leaving short recent turns eligible for the 8000-token tail.
-      await turn(pdfSession, [{ type: 'text', text: 'OLD_IMAGE_FOR_SUMMARY' }, file(pngPath, 'image/png')])
+      await turn(pdfSession, 'OLD_IMAGE_FOR_SUMMARY', [file(pngPath)])
       for (const text of ['RECENT_TURN_ONE exact decision purple', `RECENT_TURN_TWO keep path ${textPath}`]) {
-        await turn(pdfSession, [{ type: 'text', text }])
+        await turn(pdfSession, text)
       }
       const before = await history(pdfSession)
       const start = audits.length
-      summaryReply = `LOCAL_SUMMARY_CHECKPOINT\nRelevant files: ${pdfPath}\n${pngPath}`
-      const result = await observed(pdfSession, () =>
-        client!.request(`/session/${pdfSession}/summarize`, 'POST', MODEL, controller.signal)
-      )
+      summaryReply = `## Objective\nLOCAL_SUMMARY_CHECKPOINT\nRECENT_TURN_ONE exact decision purple\nRelevant files: ${pdfPath}\n${pngPath}`
+      const result = await observed(pdfSession, () => compact(pdfSession))
       const summaries = audits.slice(start).filter((audit) => audit.kind === 'summary')
       assert.equal(summaries.length, 1, 'Expected exactly one summary model request')
       assertTextOnlySummary(summaries[0].body)
@@ -527,7 +454,7 @@ async function main() {
       )
       assert(serialized.includes('[Attached application/pdf:'), 'Tool PDF attachment descriptor lost')
       assert(
-        result.events.some((event) => event.type === 'session.compacted'),
+        result.events.some((event) => event.type === 'session.compaction.ended'),
         'Successful compaction event missing'
       )
       const after = await history(pdfSession)
@@ -537,13 +464,18 @@ async function main() {
         'Compaction deleted stored history'
       )
       assert(
-        after.some((message) => message.parts.some((part) => part.type === 'compaction' && part.tail_start_id)),
+        after.some(({ row }) => row.type === 'compaction' && row.status === 'completed'),
         'Retained-tail checkpoint missing'
       )
       const nextStart = audits.length
-      await turn(pdfSession, [{ type: 'text', text: 'AFTER_COMPACTION' }])
+      await turn(pdfSession, 'AFTER_COMPACTION')
       const next = JSON.stringify(audits.slice(nextStart).map((audit) => audit.body.messages))
       assert(next.includes('LOCAL_SUMMARY_CHECKPOINT'))
+      assert(serialized.includes('RECENT_TURN_ONE'), 'Summary input lost the earlier decision')
+      assert(
+        /<recent-context>[\s\S]*RECENT_TURN_TWO/.test(next),
+        'Latest exchange missing from the retained native tail'
+      )
       assert(
         next.includes('RECENT_TURN_ONE') && next.includes('RECENT_TURN_TWO'),
         'Next model request lost recent turns'
@@ -562,12 +494,12 @@ async function main() {
     })
     await check('failed native compaction never reports success / hides history', async () => {
       const id = await session('Failed compaction')
-      await turn(id, [{ type: 'text', text: 'FAILURE_HISTORY_SENTINEL' }])
+      await turn(id, 'FAILURE_HISTORY_SENTINEL')
       const start = audits.length
       mode = 'fail-summary'
       let result: Awaited<ReturnType<typeof observed>>
       try {
-        result = await observed(id, () => client!.request(`/session/${id}/summarize`, 'POST', MODEL, controller.signal))
+        result = await observed(id, () => compact(id))
       } finally {
         mode = 'normal'
       }
@@ -577,15 +509,18 @@ async function main() {
       )
       const messages = await history(id)
       assert(!hasCompletedSummary(messages), 'Failed summary falsely accepted as a completed checkpoint')
-      const failed = messages.find((message) => message.info.summary && message.info.error)
+      const failed = messages.find(({ row }) => row.type === 'compaction' && row.status === 'failed' && row.error)
       assert(failed, 'Failed summary did not persist its error')
-      assert(!result.events.some((event) => event.type === 'session.compacted'), 'Failed compaction emitted success')
       assert(
-        result.events.some((event) => event.type === 'session.error'),
+        !result.events.some((event) => event.type === 'session.compaction.ended'),
+        'Failed compaction emitted success'
+      )
+      assert(
+        result.events.some((event) => event.type === 'session.compaction.failed'),
         'Failed compaction emitted no error'
       )
       const nextStart = audits.length
-      await turn(id, [{ type: 'text', text: 'CONTINUE_AFTER_FAILED_COMPACTION' }])
+      await turn(id, 'CONTINUE_AFTER_FAILED_COMPACTION')
       assert(
         JSON.stringify(audits.slice(nextStart).map((audit) => audit.body.messages)).includes(
           'FAILURE_HISTORY_SENTINEL'
@@ -593,26 +528,26 @@ async function main() {
         'Failed compaction hid original context'
       )
       return {
-        summaryFlagOnFailedMessage: failed.info.summary,
-        error: failed.info.error.name,
+        checkpointStatus: failed.row.status,
+        error: failed.row.error?.type,
         successEventAbsent: true,
         historyStillSent: true
       }
     })
-    await check('failed empty native compaction keeps original context', async () => {
+    await check('empty native compaction is discarded without losing original context', async () => {
       const id = await session('Empty compaction guard')
-      await turn(id, [{ type: 'text', text: 'EMPTY_SUMMARY_ORIGINAL_SENTINEL' }])
+      await turn(id, 'EMPTY_SUMMARY_ORIGINAL_SENTINEL')
       summaryReply = ''
       try {
-        await observed(id, () => client!.request(`/session/${id}/summarize`, 'POST', MODEL, controller.signal))
+        await observed(id, () => compact(id))
       } finally {
-        summaryReply = 'LOCAL_SUMMARY_CHECKPOINT'
+        summaryReply = '## Objective\nLOCAL_SUMMARY_CHECKPOINT'
       }
-      const after = await client!.messages(id, controller.signal)
+      const after = await history(id)
       assert(openCodeCompactionFailure(after), 'Expected native empty-summary failure')
       assert(after.some(({ parts }) => parts.some((part) => part.text === 'EMPTY_SUMMARY_ORIGINAL_SENTINEL')))
       const start = audits.length
-      await turn(id, [{ type: 'text', text: 'CONTINUE_AFTER_EMPTY_SUMMARY' }])
+      await turn(id, 'CONTINUE_AFTER_EMPTY_SUMMARY')
       assert(
         JSON.stringify(audits.slice(start).map((audit) => audit.body.messages)).includes(
           'EMPTY_SUMMARY_ORIGINAL_SENTINEL'
@@ -623,20 +558,17 @@ async function main() {
     })
     await check('loopback mock / native still healthy', async () => {
       assert.deepEqual(unexpectedRoutes, [])
-      assert((await client!.request<any>('/global/health')).healthy)
+      assert.equal((await client.request<{ version: string }>('/api/info')).version, OPENCODE_VERSION)
       return { mockRequests: audits.length, paidRequests: 0, provider: 'loopback-only', unexpectedRoutes }
     })
     process.stdout.write(
-      `RESULT ${JSON.stringify({ version: health.version, results, mockRequests: audits.length, paidRequests: 0 })}\n`
+      `RESULT ${JSON.stringify({ version: OPENCODE_VERSION, results, mockRequests: audits.length, paidRequests: 0 })}\n`
     )
   } finally {
     clearTimeout(timeout)
     controller.abort()
-    if (client) await client.request('/global/dispose', 'POST').catch(() => undefined)
-    if (child && child.exitCode === null) {
-      child.kill()
-      await Promise.race([once(child, 'exit'), new Promise((resolve) => setTimeout(resolve, 5000).unref())])
-    }
+    await runtime?.stop()
+    gateway?.stop()
     mock.closeAllConnections()
     if (mock.listening) await new Promise<void>((resolve) => mock.close(() => resolve()))
     assertScopedTemp(root)

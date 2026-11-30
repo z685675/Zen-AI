@@ -83,13 +83,21 @@ export async function collectMainDiagnostic(id: string) {
     return text.includes(id) || (typeof sessionId === 'string' && text.includes(sessionId))
   })
   const componentVersions: Record<string, unknown> = {}
-  for (const name of ['opencode-ai', '@openai/codex-sdk', '@anthropic-ai/claude-agent-sdk', '@anthropic-ai/sdk']) {
+  for (const name of ['@openai/codex-sdk', '@anthropic-ai/claude-agent-sdk', '@anthropic-ai/sdk']) {
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'node_modules', name, 'package.json'), 'utf8'))
       componentVersions[name] = pkg.version
     } catch {
       componentVersions[name] = 'unavailable'
     }
+  }
+  try {
+    const manifest = app.isPackaged
+      ? path.join(process.resourcesPath, 'opencode-runtime', 'package.json')
+      : path.join(app.getAppPath(), 'node_modules', '@opencode', 'cli', 'package.json')
+    componentVersions['@opencode/cli'] = JSON.parse(fs.readFileSync(manifest, 'utf8')).version
+  } catch {
+    componentVersions['@opencode/cli'] = 'unavailable'
   }
   const executables: Record<string, unknown> = {}
   try {
