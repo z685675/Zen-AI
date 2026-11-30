@@ -447,12 +447,22 @@ const AgentChat = () => {
       <QuickPanelProvider>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {(workspace === 'legacy' ||
-            messages.some((message) => Boolean(message.providerMetadata?.legacyContinuation))) && (
+            messages.some(
+              ({ providerMetadata }) =>
+                providerMetadata?.legacyContinuation && !providerMetadata.legacyContinuation.openCodeV1
+            )) && (
             <AssistantTransitionBanner
               agentId={activeAgentId}
               session={activeSession}
               welcome={isWelcomeState}
               running={isActiveSessionLoading}
+            />
+          )}
+          {messages.some(({ providerMetadata }) => providerMetadata?.legacyContinuation?.openCodeV1) && (
+            <Alert
+              type="info"
+              message={t('assistant_transition.legacy_history_read_only')}
+              style={{ margin: '8px 16px', flexShrink: 0 }}
             />
           )}
           <Navbar>{activeAgent && <AgentChatNavbar activeAgent={activeAgent} />}</Navbar>

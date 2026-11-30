@@ -259,7 +259,7 @@ export type DeepResearchTaskMetadata = {
 export type MessageProviderMetadata = ProviderMetadata & {
   zenDiagnostic?: { operationId: string }
   agentInput?: { delivery: 'steer' | 'queue'; state?: string }
-  legacyContinuation?: { source_session_id: string; source_message_id: string }
+  legacyContinuation?: { source_session_id: string; source_message_id: string; openCodeV1?: true }
   agentSessionSync?: AgentSessionSyncMetadata
   deepResearch?: DeepResearchTaskMetadata
   responseTiming?: MessageResponseTiming

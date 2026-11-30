@@ -1105,11 +1105,22 @@ export class SessionService extends BaseService {
       .from(sessionMessagesTable)
       .where(eq(sessionMessagesTable.session_id, id))
       .orderBy(asc(sessionMessagesTable.created_at), asc(sessionMessagesTable.id))
-    const display = rows.map((row) => JSON.parse(row.content) as AgentPersistedMessage)
+    const dsh = agentId === DEFAULT_DSH_AGENT_ID
+    const { hasOpenCodeBinding, openCodeHistoryVersion, projectOpenCodeHistory, readOpenCodeRowMetadata } =
+      await import('./opencode/storage')
+    const binding = dsh || (await hasOpenCodeBinding(id))
+    const originals = new Map<string, (typeof rows)[number]>()
+    const display = rows.map((row) => {
+      const item = JSON.parse(row.content) as AgentPersistedMessage
+      if (item.message?.id) originals.set(item.message.id, row)
+      return dsh ? item : projectOpenCodeHistory(item, id, openCodeHistoryVersion(row.metadata), binding)
+    })
     if (display.some((item) => !item.message?.id || !Array.isArray(item.blocks)))
       throw new Error('Display history is invalid')
-    if (!display.some((item) => item.message.id === messageId)) throw new Error('Message not found')
-    const dsh = agentId === DEFAULT_DSH_AGENT_ID
+    const selected = display.find((item) => item.message.id === messageId)
+    if (!selected) throw new Error('Message not found')
+    if (!dsh && selected.message.providerMetadata?.legacyContinuation)
+      throw new Error('Imported historical records are read-only; continue with a new message')
     const editNativeHistory: (...args: Parameters<typeof editDshNativeHistory>) => Promise<unknown> = dsh
       ? (await import('./dsh/history')).editDshNativeHistory
       : (await import('./opencode/history')).editNativeHistory
@@ -1150,9 +1161,22 @@ export class SessionService extends BaseService {
           }
           const now = new Date().toISOString()
           await database.transaction(async (tx) => {
-            await tx.delete(sessionMessagesTable).where(eq(sessionMessagesTable.session_id, target.id))
+            const targetRows = eq(sessionMessagesTable.session_id, target.id)
+            await tx
+              .delete(sessionMessagesTable)
+              .where(
+                dsh || action === 'fork'
+                  ? targetRows
+                  : and(
+                      targetRows,
+                      sql`case when json_valid(${sessionMessagesTable.metadata}) then json_extract(${sessionMessagesTable.metadata}, '$.openCodeHistoryVersion') end is not 1`
+                    )
+              )
             for (const item of items) {
               const message = item.message
+              const original = originals.get(message.id)
+              const oldOpenCode = !dsh && message.providerMetadata?.legacyContinuation?.openCodeV1 === true
+              if (oldOpenCode && action !== 'fork') continue
               if (action === 'fork') {
                 message.id = idMap.get(message.id)!
                 message.topicId = `agent-session:${target.id}`
@@ -1167,9 +1191,12 @@ export class SessionService extends BaseService {
                 session_id: target.id,
                 role: message.role,
                 content: JSON.stringify(item),
-                agent_session_id: nativeId,
+                metadata: oldOpenCode
+                  ? JSON.stringify({ ...readOpenCodeRowMetadata(original?.metadata), openCodeHistoryVersion: 1 })
+                  : original?.metadata,
+                agent_session_id: oldOpenCode ? (original?.agent_session_id ?? '') : nativeId,
                 created_at: message.createdAt,
-                updated_at: now
+                updated_at: oldOpenCode ? (original?.updated_at ?? now) : now
               })
             }
             await tx.update(sessionsTable).set({ updated_at: now }).where(eq(sessionsTable.id, target.id))

@@ -7,7 +7,7 @@ import { assertAssistantExecutionAllowed } from '@shared/agents/assistantAvailab
 import { isOpenCodeInternalProgress } from '@shared/agents/opencodeProgress'
 import { serializeAgentStreamError } from '@shared/agents/streamError'
 import { getAgentTaskLimit } from '@shared/agents/taskConcurrency'
-import { DEFAULT_DSH_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agents'
+import { DEFAULT_DSH_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agents'
 import { sanitizeDiagnostic } from '@shared/diagnostics'
 import type {
   AgentPersistedMessage,
@@ -34,7 +34,9 @@ import {
   prepareAutomationSession
 } from './automation/bridge'
 import { automationOutputPaths, headlessAttachmentBlocks } from './automation/files'
+import { applyAutomationProfile, getAutomationProfile } from './automation/profile'
 import { getManagedRecoveryInventory, resolveManagedSessionModel } from './managedModelRecovery'
+import { hasOpenCodeBinding, openCodeHistoryVersion, projectOpenCodeHistory } from './opencode/storage'
 import { isRecoverableAgentContextError, withAgentRecoveryContext } from './runtime/contextRecovery'
 import { withDeepResearchProtocol } from './runtime/deepResearch'
 import {
@@ -303,7 +305,7 @@ export class SessionMessageService extends BaseService {
       .select()
       .from(sessionMessagesTable)
       .where(eq(sessionMessagesTable.session_id, sessionId))
-      .orderBy(sessionMessagesTable.created_at)
+      .orderBy(sessionMessagesTable.created_at, sessionMessagesTable.id)
 
     const result =
       options.limit !== undefined
@@ -312,7 +314,19 @@ export class SessionMessageService extends BaseService {
           : await baseQuery.limit(options.limit)
         : await baseQuery
 
-    const messages = result.map((row) => this.deserializeSessionMessage(row))
+    const opencode = session?.agentId === DEFAULT_OPENCODE_AGENT_ID && result.length > 0
+    const binding = opencode && (await hasOpenCodeBinding(sessionId))
+    const messages = result.map((row) => {
+      const entity = this.deserializeSessionMessage(row)
+      if (opencode)
+        entity.content = projectOpenCodeHistory(
+          entity.content as AgentPersistedMessage,
+          sessionId,
+          openCodeHistoryVersion(row.metadata),
+          binding
+        )
+      return entity
+    })
 
     return { messages }
   }
@@ -361,12 +375,14 @@ export class SessionMessageService extends BaseService {
             plan.selected !== session.plan_model ||
             small.selected !== session.small_model
           ) {
-            session = {
+            const profile = getAutomationProfile(session)
+            const resolved = {
               ...session,
               model: resolution.selected,
               plan_model: plan.selected,
               small_model: small.selected
             }
+            session = profile ? applyAutomationProfile(resolved, profile) : resolved
             const database = await this.getDatabase()
             await database
               .update(sessionsTable)

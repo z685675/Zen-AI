@@ -41,6 +41,7 @@ import { createOpenCodeGateway } from './gateway'
 import { prepareOpenCodeOfflineConfig } from './offline'
 import { assertNoHostOpenCodeConfig, verifyOpenCodeConfigSources } from './startup'
 import { collectRuntimeSecrets, OpenCodeStderr } from './stderr'
+import { assertOpenCodeStorage, openCodeSessionDirectory } from './storage'
 import { getOpenCodeInputDirectory, getOpenCodeTempDirectory } from './workspace'
 
 export { resolveOpenCodeExecutable } from './executable'
@@ -119,7 +120,7 @@ export class OpenCodeProcess {
   ) {}
 
   private get root() {
-    return path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(this.key))
+    return openCodeSessionDirectory(this.key, getDataPath(OPENCODE_DATA_DIRECTORY))
   }
   get inputDirectory() {
     return getOpenCodeInputDirectory(getDataPath(OPENCODE_DATA_DIRECTORY), this.key)
@@ -221,6 +222,7 @@ export class OpenCodeProcess {
     signal.throwIfAborted()
     await fs.access(this.directory)
     await assertNoHostOpenCodeConfig()
+    await assertOpenCodeStorage(this.root)
     signal.throwIfAborted()
     const runtimeConfig = config as OpenCodeConfig
     const readOnly = runtimeConfig.default_agent === 'plan'
@@ -537,7 +539,8 @@ export class OpenCodeProcess {
         })
       if (binding && binding.directory !== this.directory)
         throw new Error('New assistant workspace changed; original history was not reset')
-      if (binding && typeof binding.id !== 'string') throw new Error('Invalid new assistant session binding')
+      if (binding && (typeof binding.id !== 'string' || !binding.version.startsWith('2.')))
+        throw new Error('Invalid new assistant session binding')
       this.nativeSessionId = binding?.id
       signal.throwIfAborted()
       this.stage('ready')
@@ -555,12 +558,14 @@ export class OpenCodeProcess {
     }
   }
 
-  async session(signal: AbortSignal): Promise<string> {
+  async session(signal: AbortSignal, beforeBinding?: (nativeId: string) => Promise<void>): Promise<string> {
     if (this.nativeSessionId) {
       await this.client.request(`/api/session/${encodeURIComponent(this.nativeSessionId)}`, 'GET', undefined, signal)
       return this.nativeSessionId
     }
     const native = await this.client.createSession('Zen AI New Assistant', signal)
+    await beforeBinding?.(native.id)
+    signal.throwIfAborted()
     await this.bindSession(native.id)
     return native.id
   }
@@ -841,6 +846,7 @@ export async function copyOpenCodeHistory(sourceKey: string, targetKey: string):
     await waitForRetirement(targetKey)
     const source = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(sourceKey))
     const target = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(targetKey))
+    await assertOpenCodeStorage(source)
     // mkdir without recursive fails if the destination already contains history.
     await fs.mkdir(target)
     await fs.cp(path.join(source, 'data'), path.join(target, 'data'), {

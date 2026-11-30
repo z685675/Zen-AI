@@ -296,7 +296,10 @@ export default class OpenCodeService implements AgentServiceInterface {
           status('waiting_model')
       })
       status('restoring')
-      nativeId = await runtime.session(signal)
+      nativeId = await runtime.session(signal, async (id) => {
+        const { continueOpenCodeV1 } = await import('./upgrade')
+        await continueOpenCodeV1(session, runtime!, id, usableInput, signal)
+      })
       const observeNested = (id: string, index: number, tool: string, input: unknown) =>
         runtime?.observeNestedToolArguments?.(id, index, tool, input)
       subagents = new OpenCodeSubagents(

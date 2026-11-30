@@ -26,7 +26,15 @@ vi.mock('@main/apiServer/routes/browser-mcp', () => ({
   touchBrowserMcpContext: mocks.browser
 }))
 vi.mock('node:fs/promises', () => ({
-  default: { rename: mocks.rename, mkdir: mocks.mkdir, cp: mocks.cp, copyFile: mocks.copyFile }
+  default: {
+    lstat: vi.fn(async () => {
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+    }),
+    rename: mocks.rename,
+    mkdir: mocks.mkdir,
+    cp: mocks.cp,
+    copyFile: mocks.copyFile
+  }
 }))
 vi.mock('../offline', () => ({ prepareOpenCodeOfflineConfig: vi.fn() }))
 

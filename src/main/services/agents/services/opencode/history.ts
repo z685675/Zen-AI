@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentPersistedMessage, GetAgentSessionResponse } from '@types'
 
 import { invalidateAutomationSession, prepareAutomationSession } from '../automation/bridge'
+import { queueContinuationMemory } from './continuation'
 import { prepareOpenCodeRuntime } from './prepare'
 import type { OpenCodeProcess } from './process'
 import { newOpenCodeMessageId } from './turnInput'
@@ -116,8 +117,16 @@ export async function editNativeHistory(
   try {
     session = await prepareAutomationSession(session)
     if (action === 'delete') await invalidateAutomationSession(session.id)
-    runtime = await prepareOpenCodeRuntime(session, signal)
-    const previous = await runtime.session(signal)
+    let usableInput = 128_000
+    runtime = await prepareOpenCodeRuntime(session, signal, {
+      onInputBudget: (tokens) => {
+        usableInput = tokens
+      }
+    })
+    const previous = await runtime.session(signal, async (id) => {
+      const { continueOpenCodeV1 } = await import('./upgrade')
+      await continueOpenCodeV1(session, runtime!, id, usableInput, signal)
+    })
     const entries = await runtime.client.messages(previous, signal)
     const plan = planNativeHistory(entries, display, messageId, action)
     const removed = new Set(plan.remove)
@@ -154,6 +163,15 @@ export async function editNativeHistory(
         await runtime.client.revert(fork.id, cloned[firstRemoved].info.id, signal)
       }
     }
+    if (
+      display.some(({ message }) => message.providerMetadata?.legacyContinuation) &&
+      !expected.some(({ row }) => row.type === 'synthetic' && row.metadata?.zenLegacyContinuation === true)
+    ) {
+      const pending = (await runtime.client.inbox(previous, signal)).find(
+        ({ type, payload }) => type === 'synthetic' && payload?.metadata?.zenLegacyContinuation === true
+      )
+      if (pending?.payload?.text) await queueContinuationMemory(runtime.client, fork.id, pending.payload.text, signal)
+    }
     const cloned = await runtime.client.messages(fork.id, signal)
     if (
       cloned.length !== expected.length ||
@@ -166,6 +184,7 @@ export async function editNativeHistory(
     const ids = new Map(expected.map((entry, i) => [entry.info.id, cloned[i].info.id]))
     const items = structuredClone(plan.keepDisplay)
     for (const item of items) {
+      if (item.message.providerMetadata?.legacyContinuation) continue
       const metadata = item.message.providerMetadata?.opencode
       const oldId = metadata?.user_message_id
       if (metadata) {

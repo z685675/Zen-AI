@@ -138,7 +138,10 @@ describe('legacy continuation safety', () => {
     const synthetic = vi.fn()
     const inbox = vi.fn(async () => [{ id: synthetic.mock.calls[0][1].id }])
     mocks.prepare.mockResolvedValue({
-      session: async () => 'native',
+      session: async (_signal: AbortSignal, prepare: (id: string) => Promise<void>) => {
+        await prepare('native')
+        return 'native'
+      },
       client: { synthetic, inbox },
       release: mocks.release
     })

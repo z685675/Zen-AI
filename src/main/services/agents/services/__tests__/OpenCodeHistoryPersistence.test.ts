@@ -18,8 +18,10 @@ vi.mock('../../BaseService', () => ({
   }
 }))
 vi.mock('../opencode/history', () => ({ editNativeHistory: mocks.edit }))
+vi.mock('../opencode/storage', { spy: true })
 vi.mock('../opencode/process', () => ({ copyOpenCodeHistory: mocks.copy }))
 vi.mock('../claudecode/commands', () => ({ builtinSlashCommands: [] }))
+import { hasOpenCodeBinding } from '../opencode/storage'
 import { SessionService } from '../SessionService'
 
 const session = {
@@ -55,9 +57,17 @@ const history = () => [
 ]
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(hasOpenCodeBinding).mockResolvedValue(true)
   mocks.select.mockReturnValue({
     from: () => ({
-      where: () => ({ orderBy: async () => history().map((item, i) => ({ id: i, content: JSON.stringify(item) })) })
+      where: () => ({
+        orderBy: async () =>
+          history().map((item, i) => ({
+            id: i,
+            content: JSON.stringify(item),
+            metadata: JSON.stringify({ openCodeHistoryVersion: 2 })
+          }))
+      })
     })
   })
   mocks.transaction.mockImplementation(async (callback) =>

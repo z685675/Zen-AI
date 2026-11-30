@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import { loggerService } from '@logger'
 import { assertAssistantExecutionAllowed } from '@shared/agents/assistantAvailability'
-import { DEFAULT_DSH_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agents'
+import { DEFAULT_DSH_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agents'
 import type {
   AgentMessageAssistantPersistPayload,
   AgentMessagePersistExchangePayload,
@@ -16,6 +16,7 @@ import { and, asc, eq, sql } from 'drizzle-orm'
 import { assertDshPreviewUnlocked } from '../../dshPreview/access'
 import { BaseService } from '../BaseService'
 import { repairInterruptedHistory } from '../services/interruptedHistory'
+import { hasOpenCodeBinding, openCodeHistoryVersion, projectOpenCodeHistory } from '../services/opencode/storage'
 import { hasSessionActivity } from '../services/sessionActivity'
 import type { InsertSessionMessageRow, SessionMessageRow } from './schema'
 import { sessionMessagesTable, sessionsTable } from './schema'
@@ -23,6 +24,8 @@ import { sessionMessagesTable, sessionsTable } from './schema'
 const logger = loggerService.withContext('AgentMessageRepository')
 const applicationStartedAt = Date.now()
 const applicationRunId = randomUUID()
+const sessionMessageMetadata = sql`case when json_valid(${sessionMessagesTable.metadata}) then case when json_type(${sessionMessagesTable.metadata}) = 'object' then ${sessionMessagesTable.metadata} else '{}' end else '{}' end`
+const legacyOpenCodeRows = sql`coalesce(json_extract(${sessionMessageMetadata}, '$.openCodeHistoryVersion'), 1) <> 2`
 
 export type PersistUserMessageParams = AgentMessageUserPersistPayload & {
   sessionId: string
@@ -45,7 +48,7 @@ class AgentMessageRepository extends BaseService {
     return AgentMessageRepository.instance
   }
 
-  private async assertSessionAccess(sessionId: string, activeAssistantOnly = false): Promise<void> {
+  private async assertSessionAccess(sessionId: string, activeAssistantOnly = false): Promise<string | undefined> {
     // IPC carries a session ID and untrusted message payloads. Authorization
     // follows the stored owner, never a renderer-supplied assistantId.
     const database = await this.getDatabase()
@@ -56,6 +59,7 @@ class AgentMessageRepository extends BaseService {
       .limit(1)
     if (activeAssistantOnly) assertAssistantExecutionAllowed(session?.agentId)
     if (session?.agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
+    return session?.agentId
   }
 
   private serializeMessage(payload: AgentPersistedMessage): string {
@@ -125,7 +129,7 @@ class AgentMessageRepository extends BaseService {
     params: PersistUserMessageParams | PersistAssistantMessageParams
   ): Promise<AgentSessionMessageEntity> {
     const { sessionId, agentSessionId = '', payload, metadata, createdAt } = params
-    await this.assertSessionAccess(sessionId)
+    const isOpenCode = (await this.assertSessionAccess(sessionId)) === DEFAULT_OPENCODE_AGENT_ID
 
     if (!payload?.message?.role) {
       throw new Error('Message payload missing role')
@@ -150,12 +154,22 @@ class AgentMessageRepository extends BaseService {
           }
         : payload
     )
-    const serializedMetadata = this.serializeMetadata(metadata)
 
     const existingRow = await this.findExistingMessageRow(sessionId, payload.message.role, payload.message.id)
 
     if (existingRow) {
-      const metadataToPersist = serializedMetadata ?? existingRow.metadata ?? undefined
+      const version = isOpenCode ? openCodeHistoryVersion(existingRow.metadata) : undefined
+      if (isOpenCode && (version === 1 || (version !== 2 && !(await hasOpenCodeBinding(sessionId))))) {
+        const original = this.deserialize(existingRow)
+        return {
+          ...original,
+          content: projectOpenCodeHistory(original.content as AgentPersistedMessage, sessionId, 1, false)
+        }
+      }
+      const metadataToPersist =
+        this.serializeMetadata(metadata && version ? { ...metadata, openCodeHistoryVersion: version } : metadata) ??
+        existingRow.metadata ??
+        undefined
       const agentSessionToPersist = agentSessionId || existingRow.agent_session_id || ''
 
       await database
@@ -182,7 +196,7 @@ class AgentMessageRepository extends BaseService {
       role: payload.message.role,
       content: serializedPayload,
       agent_session_id: agentSessionId,
-      metadata: serializedMetadata,
+      metadata: this.serializeMetadata(isOpenCode ? { ...metadata, openCodeHistoryVersion: 2 } : metadata),
       created_at: now,
       updated_at: now
     }
@@ -232,16 +246,34 @@ class AgentMessageRepository extends BaseService {
     return exchangeResult
   }
 
+  async readOpenCodeUpgradeTranscript(sessionId: string) {
+    const database = await this.getDatabase()
+    return database
+      .select({ content: sessionMessagesTable.content })
+      .from(sessionMessagesTable)
+      .where(and(eq(sessionMessagesTable.session_id, sessionId), legacyOpenCodeRows))
+      .orderBy(asc(sessionMessagesTable.created_at), asc(sessionMessagesTable.id))
+  }
+
+  async markOpenCodeUpgradeHistory(sessionId: string) {
+    const database = await this.getDatabase()
+    await database
+      .update(sessionMessagesTable)
+      .set({ metadata: sql`json_set(${sessionMessageMetadata}, '$.openCodeHistoryVersion', 1)` })
+      .where(and(eq(sessionMessagesTable.session_id, sessionId), legacyOpenCodeRows))
+  }
+
   async getSessionHistory(sessionId: string): Promise<AgentPersistedMessage[]> {
     try {
-      await this.assertSessionAccess(sessionId)
+      const opencode = (await this.assertSessionAccess(sessionId)) === DEFAULT_OPENCODE_AGENT_ID
       const database = await this.getDatabase()
       const rows = await database
         .select()
         .from(sessionMessagesTable)
         .where(eq(sessionMessagesTable.session_id, sessionId))
-        .orderBy(asc(sessionMessagesTable.created_at))
+        .orderBy(asc(sessionMessagesTable.created_at), asc(sessionMessagesTable.id))
 
+      const binding = rows.length > 0 && opencode && (await hasOpenCodeBinding(sessionId))
       const messages: AgentPersistedMessage[] = []
 
       for (const row of rows) {
@@ -262,7 +294,11 @@ class AgentMessageRepository extends BaseService {
               return this.getSessionHistory(sessionId)
             }
           }
-          messages.push(repaired)
+          messages.push(
+            opencode
+              ? projectOpenCodeHistory(repaired, sessionId, openCodeHistoryVersion(row.metadata), binding)
+              : repaired
+          )
         }
       }
 

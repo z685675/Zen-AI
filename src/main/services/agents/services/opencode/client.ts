@@ -150,12 +150,13 @@ export class OpenCodeClient {
   }
 
   async inbox(id: string, signal?: AbortSignal) {
-    const { data } = await this.request<{ data: Array<{ id: string }> }>(
-      this.sessionPath(id) + '/inbox',
-      'GET',
-      undefined,
-      signal
-    )
+    const { data } = await this.request<{
+      data: Array<{
+        id: string
+        type?: string
+        payload?: { text?: string; metadata?: Record<string, unknown> }
+      }>
+    }>(this.sessionPath(id) + '/inbox', 'GET', undefined, signal)
     return data
   }
 
