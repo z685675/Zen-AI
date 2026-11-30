@@ -35,6 +35,7 @@ vi.mock('../../claudecode/tool-permissions', () => ({ promptForToolApproval: moc
 vi.mock('@main/utils', () => ({ getDataPath: () => '/nonexistent-open-code-test' }))
 
 import type { AgentStreamEvent } from '../../../interfaces/AgentStreamInterface'
+import { OpenCodeClient } from '../client'
 import OpenCodeService from '../index'
 import { checkAgentRunInput, getAgentRunInputStatus, submitAgentRunInput } from '../turnInput'
 
@@ -102,6 +103,8 @@ function hold(signal: AbortSignal) {
     }, reject)
   })
 }
+let systemInstructions = ''
+let selectedAgent = ''
 let body: any
 let initialBody: any
 let steeringMode: 'applied' | 'deferred' | 'incomplete' | undefined
@@ -160,11 +163,12 @@ const nativeInfo = () => ({
   parentID: steeringMode === 'applied' ? body.messageID : initialBody?.messageID,
   tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 50, write: 0 } }
 })
-const request = vi.fn(async (route: string, _method?: string, data?: unknown) => {
+const fixtureRequest = async (route: string, _method?: string, data?: unknown) => {
   if (route === '/question/clarify/reply' && (collaboration === 'question-race' || collaboration === 'question-live')) {
     await new Promise<void>((resolve) => setImmediate(resolve))
     return
   }
+  if (route === '/session/native') return { id: 'native' }
   if (route === '/session/child-native') return { id: 'child-native', parentID: 'native' }
   if (route === '/session/ses_background') return { id: 'ses_background', parentID: 'native' }
   if (route === '/session/ses_background/message') return []
@@ -314,15 +318,30 @@ const request = vi.fn(async (route: string, _method?: string, data?: unknown) =>
           info: { id: body.messageID, role: 'user' },
           parts: [{ id: 'question', type: 'text', text: 'Keep my original request' }]
         },
-        { info: { id: 'marker', role: 'user' }, parts: [{ id: 'compact-part', type: 'compaction' }] },
         {
-          info: { id: 'summary-empty', role: 'assistant', parentID: 'marker', summary: true, finish: 'stop' },
+          info: {
+            id: 'summary-empty',
+            role: 'assistant',
+            summary: true,
+            finish: 'error',
+            error: { name: 'compaction.empty', data: { message: 'Compaction produced no summary' } }
+          },
           parts: []
         }
       ]
     return [
       { info: { id: initialBody.messageID, role: 'user' }, parts: [] },
-      ...(steeringMode && body !== initialBody ? [{ info: { id: body.messageID, role: 'user' }, parts: [] }] : []),
+      ...(steeringMode === 'applied' && body !== initialBody
+        ? [{ info: { id: body.messageID, role: 'user' }, parts: [] }]
+        : []),
+      ...(collaboration && !['queued', 'background'].includes(collaboration)
+        ? [
+            {
+              info: { id: 'child-report', role: 'user' },
+              parts: [{ type: 'text', synthetic: true, text: 'Child findings' }]
+            }
+          ]
+        : []),
       ...(mode === 'compaction'
         ? [
             {
@@ -340,8 +359,8 @@ const request = vi.fn(async (route: string, _method?: string, data?: unknown) =>
       }
     ]
   }
-})
-async function* events(signal: AbortSignal) {
+}
+async function* fixtureEvents(signal: AbortSignal) {
   const connection = ++eventConnections
   yield { type: 'server.connected', properties: {} }
   if (mode === 'reconnect-cancel' && connection > 1) {
@@ -547,6 +566,10 @@ async function* events(signal: AbortSignal) {
       yield { type: 'session.status', properties: { sessionID: 'native', status: { type: 'idle' } } }
       expect(body).not.toBe(initialBody)
       yield { type: 'session.status', properties: { sessionID: 'native', status: { type: 'busy' } } }
+      if (loopMode === 'started-continuation' && continuationStatus === 'idle') {
+        yield { type: 'session.status', properties: { sessionID: 'native', status: { type: 'idle' } } }
+        return
+      }
       loopFinished = true
     }
     yield { type: 'message.updated', properties: { info: { ...nativeInfo(), parentID: body.messageID } } }
@@ -728,6 +751,252 @@ async function* events(signal: AbortSignal) {
   if (collaboration === 'question-live' && !signal.aborted)
     await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
 }
+let eventId = 0
+const envelope = (type: string, data: Record<string, unknown>) => ({
+  id: 'evt-' + eventId++,
+  type,
+  created: Date.now(),
+  data
+})
+const err = (error: any) => error && { type: error.name, message: error.data?.message, status: error.data?.statusCode }
+const permissionData = (props: any) => ({
+  id: props.id,
+  sessionID: props.sessionID,
+  action: props.permission === 'task' ? 'subagent' : props.permission === 'bash' ? 'shell' : props.permission,
+  metadata: props.metadata,
+  resources: props.patterns ?? [],
+  source: props.tool && { type: 'tool', id: props.tool.callID, messageID: 'assistant-new' }
+})
+const backgroundJob = (child: string, status: string) => ({
+  id: 'job-' + child,
+  sessionID: 'native',
+  time: { started: Date.now() },
+  childSessionID: child,
+  kind: 'subagent',
+  status,
+  agent: 'Explore',
+  description: 'Check fixture'
+})
+function nativeRow({ info, parts }: any) {
+  const synthetic = parts.some((part: any) => part.synthetic)
+  return {
+    id: info.id,
+    type: info.summary ? 'compaction' : synthetic ? 'synthetic' : info.role,
+    time: { created: Date.now(), ...info.time },
+    status: info.summary ? (info.error ? 'failed' : 'completed') : undefined,
+    metadata:
+      info.id === backgroundNotice.messageID
+        ? { source: 'subagent', childID: 'ses_background' }
+        : info.id === 'child-report'
+          ? { source: 'subagent', childID: 'child-native' }
+          : undefined,
+    text: parts.find((part: any) => part.type === 'text')?.text ?? '',
+    error: err(info.error),
+    tokens: info.tokens,
+    content: parts
+      .filter((part: any) => ['text', 'reasoning', 'tool'].includes(part.type))
+      .map((part: any) =>
+        part.type === 'tool'
+          ? {
+              type: 'tool',
+              id: part.callID,
+              name: part.tool,
+              state: { ...part.state, content: [{ type: 'text', text: part.state.output ?? '' }] }
+            }
+          : { type: part.type, text: part.text ?? '' }
+      )
+  }
+}
+
+const request = vi.fn(async (route: string, method?: string, payload?: any, _signal?: AbortSignal) => {
+  if (route.includes('/instructions/entries/')) {
+    systemInstructions = payload.value
+    return
+  }
+  if (route.endsWith('/prompt') || route.endsWith('/synthetic')) {
+    const parts = [{ type: 'text', text: payload.text, ...(route.endsWith('/synthetic') ? { synthetic: true } : {}) }]
+    return fixtureRequest('/session/native/prompt_async', method, { messageID: payload.id, parts })
+  }
+  if (route === '/api/session/active') {
+    const status = (await fixtureRequest('/session/status')) as any
+    return { data: status.native.type === 'idle' ? {} : { native: { type: 'running' } } }
+  }
+  if (route === '/api/permission/request') {
+    const data = ((await fixtureRequest('/permission')) ?? []) as any[]
+    return { data: data.map(permissionData) }
+  }
+  if (route === '/api/form') return { data: [] }
+  if (route.endsWith('/inbox')) return { data: [] }
+  if (route.startsWith('/api/experimental/job?')) {
+    return {
+      data: collaboration === 'background' && !backgroundSettled ? [backgroundJob('ses_background', 'running')] : []
+    }
+  }
+  if (route.endsWith('/reply')) {
+    if (route.includes('/form/')) return fixtureRequest('/question/clarify/reply', method, payload)
+    return
+  }
+  if (route.includes('/message?')) {
+    const records = (await fixtureRequest(route.slice(4).split('?')[0])) as any[]
+    return { data: records.map(nativeRow), cursor: {} }
+  }
+  const data = await fixtureRequest(route.slice(4), method, payload)
+  return { data }
+})
+
+async function* events(signal: AbortSignal) {
+  const tools = new Set<string>()
+  const summaries = new Set<string>()
+  let started = false
+  let endId: string | undefined
+  let emittedContext = false
+  let lastCompaction: ReturnType<typeof envelope> | undefined
+  for await (const packet of fixtureEvents(signal)) {
+    const props: any = packet.properties
+    const sid = props.sessionID ?? props.info?.sessionID ?? props.part?.sessionID ?? 'native'
+    const data = { sessionID: sid }
+    switch (packet.type) {
+      case 'server.connected':
+        yield envelope(packet.type, {})
+        break
+      case 'message.updated':
+        if (props.info.role === 'user') {
+          yield envelope('session.inbox.delivered', { ...data, inboxID: props.info.id })
+        } else if (props.info.summary) {
+          summaries.add(props.info.id)
+          yield envelope('session.compaction.started', data)
+        } else if (props.info.tokens) {
+          yield envelope('session.step.ended', {
+            ...data,
+            assistantMessageID: props.info.id,
+            tokens: props.info.tokens
+          })
+        }
+        break
+      case 'permission.asked':
+        if (collaboration && sid === 'native' && props.id === 'delegate')
+          yield envelope('experimental.job.updated', { info: backgroundJob('child-native', 'running') })
+        if (loopMode === 'invalid-arguments' && props.id === 'per-loop') {
+          for (let i = 0; i < 3; i++) {
+            const common = { ...data, assistantMessageID: 'failed-loop', id: 'invalid-' + i }
+            yield envelope('session.tool.input.started', { ...common, name: 'mcp__assistant__web_search' })
+            yield envelope('session.tool.called', { ...common, input: {} })
+            yield envelope('session.tool.failed', { ...common, error: { type: 'invalid', message: 'Missing query' } })
+          }
+        } else yield envelope(packet.type, permissionData(props))
+        break
+      case 'question.asked':
+        yield envelope('form.created', {
+          form: {
+            id: props.id,
+            sessionID: sid,
+            metadata: { kind: 'question', tool: { id: props.tool.callID } },
+            fields: props.questions.map((q: any, i: number) => ({
+              key: 'q' + i,
+              description: q.question,
+              title: q.header,
+              type: q.multiple ? 'multiselect' : 'string',
+              custom: true,
+              options: q.options.map(({ label }: any) => ({ label, value: label }))
+            }))
+          }
+        })
+        break
+      case 'message.part.updated': {
+        const part = props.part
+        const id = part.callID
+        if (part.synthetic && collaboration === 'background') {
+          yield envelope('experimental.job.updated', { info: backgroundJob('ses_background', 'completed') })
+          started = false
+          endId = undefined
+          yield envelope('session.execution.started', data)
+          continue
+        }
+        if (summaries.has(part.messageID)) {
+          yield envelope('session.compaction.delta', { ...data, text: part.text })
+        } else if (part.type === 'tool') {
+          const common = { ...data, assistantMessageID: part.messageID, id }
+          if (!tools.has(id)) {
+            tools.add(id)
+            yield envelope('session.tool.input.started', { ...common, name: part.tool })
+            yield envelope('session.tool.called', { ...common, input: part.state.input })
+          }
+          if (part.state.status === 'completed') {
+            yield envelope('session.tool.success', {
+              ...common,
+              metadata: part.state.metadata,
+              content: [{ type: 'text', text: part.state.output ?? '' }]
+            })
+          }
+        } else {
+          yield envelope('session.text.ended', {
+            ...data,
+            assistantMessageID: part.messageID,
+            ordinal: 0,
+            text: part.text
+          })
+        }
+        if (part === backgroundPart)
+          yield envelope('experimental.job.updated', { info: backgroundJob('ses_background', 'running') })
+        if (collaboration && part.callID === 'delegate-call' && part.state.status === 'completed') {
+          yield envelope('experimental.job.updated', { info: backgroundJob('child-native', 'completed') })
+        }
+        break
+      }
+      case 'session.compacted':
+        if (mode === 'empty-compaction') {
+          yield envelope('session.compaction.failed', {
+            ...data,
+            error: { type: 'compaction.empty', message: 'Compaction produced no summary' }
+          })
+          yield envelope('session.execution.failed', {
+            ...data,
+            error: { type: 'compaction.empty', message: 'Compaction produced no summary' }
+          })
+        } else {
+          lastCompaction ??= envelope('session.compaction.ended', data)
+          yield lastCompaction
+        }
+        break
+      case 'session.error':
+        if (mode.startsWith('overflow')) {
+          if (!emittedContext) {
+            emittedContext = true
+            yield envelope('session.compaction.started', data)
+            if (mode === 'overflow-loop')
+              yield envelope('session.execution.failed', { ...data, error: err(props.error) })
+          }
+        } else if (loopMode && loopMode !== 'provider-error' && loopMode !== 'no-window') {
+          const event = envelope('session.execution.interrupted', { ...data, reason: 'user' })
+          endId = event.id
+          yield event
+        } else yield envelope('session.execution.failed', { ...data, error: err(props.error) })
+        break
+      case 'session.status':
+        if (props.status.type === 'busy' && !started) {
+          started = true
+          endId = undefined
+          yield envelope('session.execution.started', data)
+        }
+        if (props.status.type === 'retry')
+          yield envelope('session.retry.scheduled', { ...data, attempt: props.status.attempt })
+        if (props.status.type === 'idle') {
+          if (['overflow-idle', 'overflow-failed'].includes(mode)) {
+            yield envelope('session.execution.failed', { ...data, error: err(overflowError) })
+          } else {
+            const event = envelope('session.execution.succeeded', data)
+            yield { ...event, id: endId ?? event.id }
+          }
+          if (loopMode && body !== initialBody && !loopFinished) started = false
+        }
+        break
+    }
+  }
+}
+const client = new OpenCodeClient('http://127.0.0.1', '', '')
+client.request = request
+client.events = events
+
 const runtime = {
   session: vi.fn(async () => 'native'),
   setDiagnosticOperation: vi.fn(),
@@ -737,7 +1006,10 @@ const runtime = {
   flushDiagnostic: vi.fn(),
   finishTurn: vi.fn(),
   stop: vi.fn(),
-  client: { request, events }
+  configureTurn: vi.fn(async (_id, agent) => {
+    selectedAgent = agent
+  }),
+  client
 }
 async function run(controller = new AbortController(), prompt = 'hello') {
   const stream = await new OpenCodeService().invoke(prompt, fixture, controller, 'legacy-id', {
@@ -794,7 +1066,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       const result = await run()
       expect(result.at(-1)?.type).toBe('complete')
       expect(eventConnections).toBe(value === 'disconnect' ? 2 : 1)
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
       expect(result.some((event: any) => event.chunk?.text === 'Integrated findings')).toBe(true)
       const progress = result.flatMap((event: any) => event.chunk?.rawValue?.tasks ?? [])
       expect(progress).toContainEqual(expect.objectContaining({ background: true, status: 'running' }))
@@ -807,9 +1079,9 @@ describe('OpenCode adapter turn lifecycle', () => {
     expect(result.at(-1)?.type).toBe('complete')
     expect(eventConnections).toBe(1)
     expect(request).toHaveBeenCalledWith(
-      '/permission/child-queued/reply',
+      '/api/session/native/permission/child-queued/reply',
       'POST',
-      { reply: 'once' },
+      { decision: 'once', message: undefined },
       expect.any(AbortSignal)
     )
   })
@@ -827,7 +1099,7 @@ describe('OpenCode adapter turn lifecycle', () => {
     const result = await run()
     expect(result.at(-1)?.type).toBe('complete')
     expect(eventConnections).toBe(2)
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
     expect(
       result.filter(
         (event) =>
@@ -842,17 +1114,22 @@ describe('OpenCode adapter turn lifecycle', () => {
     const result = await run()
     expect(result.at(-1)?.type).toBe('complete')
     expect(request).toHaveBeenCalledWith(
-      '/permission/delegate/reply',
+      '/api/session/native/permission/delegate/reply',
       'POST',
-      { reply: 'once' },
+      { decision: 'once', message: undefined },
       expect.any(AbortSignal)
     )
-    expect(mocks.permission).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.permission).toHaveBeenCalledWith(
+      'subagent',
+      expect.objectContaining({ description: 'Check source' }),
+      expect.objectContaining({ toolCallId: 'zen-test:delegate-call' })
+    )
+    expect(mocks.permission).toHaveBeenCalledWith(
       'edit',
       expect.objectContaining({ file: 'fixture' }),
       expect.objectContaining({ toolCallId: 'zen-test:child:child-native:child-edit' })
     )
-    expect(request.mock.calls.some(([route]) => route === '/permission/foreign/reply')).toBe(false)
+    expect(request.mock.calls.some(([route]) => route === '/api/session/native/permission/foreign/reply')).toBe(false)
     expect(result.some((event: any) => event.chunk?.text?.includes('Private child answer'))).toBe(false)
     expect(result.find((event: any) => event.chunk?.type === 'finish')).toMatchObject({
       chunk: { totalUsage: { inputTokens: 80, outputTokens: 13 } }
@@ -868,9 +1145,9 @@ describe('OpenCode adapter turn lifecycle', () => {
       mocks.permission.mockResolvedValue({ behavior: 'allow', updatedInput: { nativeAnswers: [['PDF']] } })
       expect((await run()).at(-1)?.type).toBe('complete')
       expect(request).toHaveBeenCalledWith(
-        '/question/clarify/reply',
+        '/api/session/child-native/form/clarify/reply',
         'POST',
-        { answers: [['PDF']] },
+        { answer: { q0: 'PDF' } },
         expect.any(AbortSignal)
       )
       expect(mocks.permission).toHaveBeenCalledWith(
@@ -901,7 +1178,7 @@ describe('OpenCode adapter turn lifecycle', () => {
     controller.abort('user cancelled')
     expect((await result).at(-1)?.type).toBe('cancelled')
     expect(runtime.stop).toHaveBeenCalled()
-    expect(request.mock.calls.some(([route]) => route === '/question/clarify/reply')).toBe(false)
+    expect(request.mock.calls.some(([route]) => route === '/api/session/child-native/form/clarify/reply')).toBe(false)
   })
   it.each(['overflow', 'overflow-reconnect'] as const)(
     'allows native context recovery without resubmission (%s)',
@@ -909,7 +1186,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       mode = value
       const result = await run()
       expect(result.at(-1)?.type).toBe('complete')
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
       expect(result.some((event: any) => event.chunk?.rawValue?.status === 'compacting')).toBe(true)
     }
   )
@@ -919,7 +1196,7 @@ describe('OpenCode adapter turn lifecycle', () => {
     async (value) => {
       mode = value
       expect((await run()).at(-1)).toMatchObject({ type: 'error', error: { name: 'ContextOverflowError' } })
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
     }
   )
 
@@ -966,7 +1243,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       Object.assign(new Error('disk full'), { code: 'agent_input_preparation_failed' })
     )
     expect((await run()).at(-1)).toMatchObject({ type: 'error', error: { code: 'agent_input_preparation_failed' } })
-    expect(request.mock.calls.some(([route]) => route.endsWith('/prompt_async'))).toBe(false)
+    expect(request.mock.calls.some(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toBe(false)
   })
 
   it.each(['busy', 'retry'] as const)(
@@ -978,7 +1255,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       const events = await run()
       expect(events.at(-1)?.type).toBe('complete')
       expect(JSON.stringify(events)).toContain('研究结论和已核实来源')
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(2)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(2)
       expect(mocks.getProcess).toHaveBeenCalledTimes(1)
       expect(runtime.stop).not.toHaveBeenCalled()
     }
@@ -989,14 +1266,14 @@ describe('OpenCode adapter turn lifecycle', () => {
     mocks.permission.mockResolvedValue({ behavior: 'deny', message: 'skip', decisionSource: 'response' })
     const events = await run()
     expect(events.at(-1)).toMatchObject({ type: 'error', error: { code: 'agent_missing_final_answer' } })
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(2)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(2)
   })
   it('does not mistake old research tool output for a final answer when the continuation is empty', async () => {
     loopMode = 'empty-result'
     mocks.permission.mockResolvedValue({ behavior: 'deny', message: 'skip', decisionSource: 'response' })
     const events = await run()
     expect(events.at(-1)).toMatchObject({ type: 'error', error: { code: 'agent_missing_final_answer' } })
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(2)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(2)
   })
   it('clears sibling authorization prompts cancelled by native loop rejection instead of submitting stale replies', async () => {
     loopMode = 'sibling'
@@ -1017,8 +1294,10 @@ describe('OpenCode adapter turn lifecycle', () => {
     })
     expect((await run()).at(-1)?.type).toBe('complete')
     expect(siblingAborted).toBe(true)
-    expect(request.mock.calls.some(([route]) => route === '/permission/per-sibling/reply')).toBe(false)
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(2)
+    expect(request.mock.calls.some(([route]) => route === '/api/session/native/permission/per-sibling/reply')).toBe(
+      false
+    )
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(2)
   })
   it('continues a skipped repetition with retained evidence, survives stale idle, and emits a final answer', async () => {
     loopMode = 'deny'
@@ -1026,16 +1305,16 @@ describe('OpenCode adapter turn lifecycle', () => {
     const events = await run(new AbortController(), 'ORIGINAL_RESEARCH_TASK')
     expect(events.at(-1)?.type).toBe('complete')
     expect(JSON.stringify(events)).toContain('研究结论和已核实来源')
-    const posts = request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))
+    const posts = request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))
     expect(posts).toHaveLength(2)
-    expect(posts[0][2]).toMatchObject({ parts: [{ text: 'ORIGINAL_RESEARCH_TASK' }] })
-    expect(posts[1][2]).toMatchObject({ parts: [{ synthetic: true }] })
+    expect(posts[0][2]).toMatchObject({ text: 'ORIGINAL_RESEARCH_TASK' })
+    expect(posts[1][2]).toMatchObject({ description: 'Zen repeated-operation recovery' })
     expect(JSON.stringify(posts[1][2])).toContain('Verified paper DOI:123')
     expect(JSON.stringify(posts[1][2])).not.toContain('ORIGINAL_RESEARCH_TASK')
     expect(request).toHaveBeenCalledWith(
-      '/permission/per-loop/reply',
+      '/api/session/native/permission/per-loop/reply',
       'POST',
-      { reply: 'reject', message: 'skip' },
+      { decision: 'reject', message: 'skip' },
       expect.any(AbortSignal)
     )
     expect(mocks.getProcess).toHaveBeenCalledTimes(1)
@@ -1052,10 +1331,8 @@ describe('OpenCode adapter turn lifecycle', () => {
     const events = await run(new AbortController(), 'ORIGINAL_RESEARCH_TASK')
     expect(events.at(-1)?.type).toBe('complete')
     expect(mocks.permission).not.toHaveBeenCalled()
-    expect(request.mock.calls.find(([route]) => route === '/permission/per-loop/reply')?.[2]).toMatchObject({
-      reply: 'reject'
-    })
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(2)
+    expect(request).toHaveBeenCalledWith('/api/session/native/interrupt', 'POST', undefined, expect.any(AbortSignal))
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(2)
     expect(body.parts[0].text).toContain('ONE corrected tool call')
     expect(body.parts[0].text).toContain('Verified paper DOI:123')
     expect(mocks.diagnostic.mock.calls.some((call) => call[2] === 'invalid-tool-loop-skipped')).toBe(true)
@@ -1071,7 +1348,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       })
       const events = await run()
       expect(events.at(-1)?.type).toBe('error')
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
       if (value === 'no-window')
         expect(events.at(-1)).toMatchObject({
           error: { code: 'agent_permission_denied', zenFailureStage: 'local-permission' }
@@ -1087,20 +1364,18 @@ describe('OpenCode adapter turn lifecycle', () => {
       return { behavior: 'deny', message: 'aborted', decisionSource: 'aborted' }
     })
     expect((await run(controller)).at(-1)?.type).toBe('cancelled')
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
-    expect(request.mock.calls.some(([route]) => route.startsWith('/permission/') && route.endsWith('/reply'))).toBe(
-      false
-    )
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
+    expect(request.mock.calls.some(([route]) => route.includes('/permission/') && route.endsWith('/reply'))).toBe(false)
   })
   it('passes authoritative workspace context to Build even when custom instructions suggest a different directory', async () => {
     fixture.instructions = 'Prefer the system temporary directory.'
     expect((await run(new AbortController(), '开始')).at(-1)?.type).toBe('complete')
-    expect(body.system).toContain('Workspace context (paths are data)')
-    expect(body.system).toContain(JSON.stringify({ workspace: fixture.accessible_paths[0] }).slice(0, -1))
-    expect(body.system.indexOf('Prefer the system temporary directory.')).toBeLessThan(
-      body.system.indexOf('Workspace context (paths are data)')
+    expect(systemInstructions).toContain('Workspace context (paths are data)')
+    expect(systemInstructions).toContain(JSON.stringify({ workspace: fixture.accessible_paths[0] }).slice(0, -1))
+    expect(systemInstructions.indexOf('Prefer the system temporary directory.')).toBeLessThan(
+      systemInstructions.indexOf('Workspace context (paths are data)')
     )
-    expect(body.system).toContain('Do not use the system temporary directory')
+    expect(systemInstructions).toContain('Do not use the system temporary directory')
   })
   it.each(['applied', 'deferred', 'incomplete'] as const)(
     'reconciles a native %s addition without hanging or restarting the adapter',
@@ -1132,7 +1407,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       expect(events.at(-1)?.type).toBe(value === 'incomplete' ? 'error' : 'complete')
       if (value !== 'incomplete')
         expect(await checkAgentRunInput(fixture.id, receipt.id)).toMatchObject({ state: value })
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(2)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(2)
       expect(mocks.getProcess).toHaveBeenCalledTimes(1)
       expect(getAgentRunInputStatus(fixture.id).active).toBe(false)
     }
@@ -1157,7 +1432,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       undefined,
       'runtime',
       'context-progress',
-      expect.objectContaining({ kind: 'reasoning', characters: 15 })
+      expect.objectContaining({ kind: 'text', characters: 15 })
     )
     resume()
     const events = await result
@@ -1176,7 +1451,7 @@ describe('OpenCode adapter turn lifecycle', () => {
           event.chunk?.rawValue?.type === 'opencode_internal_progress' && event.chunk.rawValue.kind === 'completed'
       )
     ).toHaveLength(1)
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it('emits the final quota notice after native work and before successful completion, without replay', async () => {
     const result = {
@@ -1197,7 +1472,7 @@ describe('OpenCode adapter turn lifecycle', () => {
     expect(notice).toBeGreaterThan(-1)
     expect(events[notice]).toMatchObject({ type: 'chunk', chunk: { type: 'raw', rawValue: { results: [result] } } })
     expect(events.at(-1)?.type).toBe('complete')
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it('completes normally when best-effort quota synchronization is unavailable', async () => {
     runtime.finishTurn.mockResolvedValue(undefined)
@@ -1215,10 +1490,12 @@ describe('OpenCode adapter turn lifecycle', () => {
     fixture.configuration = { permission_mode: storedMode }
     fixture.instructions = 'Custom user preference'
     expect((await run()).at(-1)?.type).toBe('complete')
-    expect(body.agent).toBe(agent)
-    expect(body.system).toContain(`Current mode: ${label}`)
-    expect(body.system.indexOf('Custom user preference')).toBeLessThan(body.system.indexOf(`Current mode: ${label}`))
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(selectedAgent).toBe(agent)
+    expect(systemInstructions).toContain(`Current mode: ${label}`)
+    expect(systemInstructions.indexOf('Custom user preference')).toBeLessThan(
+      systemInstructions.indexOf(`Current mode: ${label}`)
+    )
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it.each(['progress', 'busy-only', 'tool-input', 'bytes-only'] as const)(
     'uses real tool progress, not busy heartbeats, for a long %s task',
@@ -1243,7 +1520,7 @@ describe('OpenCode adapter turn lifecycle', () => {
           error: { code: 'agent_inactivity_timeout', timeoutMs: 900_000 }
         })
       }
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
       expect(vi.getTimerCount()).toBe(0)
     }
   )
@@ -1275,8 +1552,13 @@ describe('OpenCode adapter turn lifecycle', () => {
         toolCallId: 'zen-test:write-call'
       })
     )
-    expect(request).toHaveBeenCalledWith('/permission/missed/reply', 'POST', { reply: 'once' }, expect.any(AbortSignal))
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request).toHaveBeenCalledWith(
+      '/api/session/native/permission/missed/reply',
+      'POST',
+      { decision: 'once', message: undefined },
+      expect.any(AbortSignal)
+    )
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
     expect(vi.getTimerCount()).toBe(0)
   })
   it.each(['permission-wait', 'browser-wait'] as const)(
@@ -1306,7 +1588,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       expect(controller.signal.aborted).toBe(false)
       resume()
       expect((await result).at(-1)?.type).toBe('complete')
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
     }
   )
   it.each(['permission-wait', 'browser-wait'] as const)(
@@ -1330,7 +1612,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       await vi.advanceTimersByTimeAsync(30 * 60_000)
       expect((await result).at(-1)).toMatchObject({ type: 'error', error: { code: 'agent_human_wait_timeout' } })
       expect(runtime.stop).toHaveBeenCalled()
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
     }
   )
   it('cancels a browser human wait immediately without restarting the native task', async () => {
@@ -1346,16 +1628,16 @@ describe('OpenCode adapter turn lifecycle', () => {
     controller.abort('user cancelled')
     expect((await result).at(-1)?.type).toBe('cancelled')
     expect(runtime.stop).toHaveBeenCalled()
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it('passes multi-attachment provenance and failure lists intact with no extra model submissions', async () => {
     const prompt =
       '合并两份表，说明缺少的资料。\n\n[Attached files saved to the Agent workspace]\n- /workspace/01-收入.xlsx\n- /workspace/02-成本.xlsx\n[Attachments not copied to the Agent workspace]\n- 备注.docx（无法复制到工作区）'
     expect((await run(new AbortController(), prompt)).at(-1)?.type).toBe('complete')
     expect(body.parts).toEqual([{ type: 'text', text: prompt }])
-    expect(body.system).toContain('Never silently omit an attachment')
-    expect(body.system).toContain('sheet, page or section provenance')
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(systemInstructions).toContain('Never silently omit an attachment')
+    expect(systemInstructions).toContain('sheet, page or section provenance')
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it('preserves underlying connection evidence after retry budget exhaustion', async () => {
     mode = 'retry'
@@ -1373,7 +1655,7 @@ describe('OpenCode adapter turn lifecycle', () => {
         zenTransportFailure: { receivedResponse: false, error: { cause: { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' } } }
       }
     })
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it('does not mislabel a recovered real HTTP error with stale connection evidence', async () => {
     mode = 'error'
@@ -1400,7 +1682,7 @@ describe('OpenCode adapter turn lifecycle', () => {
         zenTransportFailure: transportError
       }
     })
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it('keeps a transient failed connection invisible after a successful response', async () => {
     transportError = { receivedResponse: false, error: { code: 'ENOTFOUND' } }
@@ -1411,9 +1693,10 @@ describe('OpenCode adapter turn lifecycle', () => {
   it('submits exactly once, restores native history and emits terminal usage', async () => {
     const output = await run()
     expect(output.at(-1)?.type).toBe('complete')
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
-    expect(body.parts).toEqual([{ type: 'text', text: 'hello' }])
-    expect(JSON.stringify(body)).not.toContain('must not be resent')
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
+    expect(request.mock.calls.find(([route]) => route.endsWith('/prompt'))?.[2]).toMatchObject({ text: 'hello' })
+    expect(request.mock.calls.find(([route]) => route.endsWith('/prompt'))?.[2]).not.toHaveProperty('system')
+    expect(JSON.stringify(request.mock.calls)).not.toContain('must not be resent')
     expect(output).toContainEqual(
       expect.objectContaining({
         chunk: expect.objectContaining({ type: 'finish', totalUsage: expect.objectContaining({ inputTokens: 60 }) })
@@ -1461,7 +1744,7 @@ describe('OpenCode adapter turn lifecycle', () => {
   it('reconciles a lost final stream without replaying the user request', async () => {
     mode = 'disconnect'
     expect((await run()).at(-1)?.type).toBe('complete')
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it.each(['reconnect', 'reconnect-permission'] as const)(
     'reattaches %s to a running native task without executing it again',
@@ -1471,14 +1754,14 @@ describe('OpenCode adapter turn lifecycle', () => {
       expect(result.at(-1)?.type).toBe('complete')
       expect(runtime.stop).not.toHaveBeenCalled()
       expect(eventConnections).toBe(2)
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
       const text = result.filter((event) => event.type === 'chunk' && event.chunk.type === 'text-delta')
       expect(text).toHaveLength(1)
       if (value === 'reconnect-permission')
         expect(request).toHaveBeenCalledWith(
-          '/permission/missed/reply',
+          '/api/session/native/permission/missed/reply',
           'POST',
-          { reply: 'once' },
+          { decision: 'once', message: undefined },
           expect.any(AbortSignal)
         )
     }
@@ -1488,19 +1771,16 @@ describe('OpenCode adapter turn lifecycle', () => {
     expect((await run()).at(-1)?.type).toBe('error')
     expect(eventConnections).toBe(3)
     expect(runtime.stop).toHaveBeenCalledOnce()
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it.each(['empty-compaction', 'empty-compaction-disconnect'] as const)(
-    'discards %s rather than declaring an empty answer successful',
+    'reports native %s without deleting the original conversation',
     async (value) => {
       mode = value
       const result = await run()
-      expect(result.at(-1)).toMatchObject({ type: 'error', error: { name: 'OpenCodeEmptyCompactionError' } })
-      expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
-      expect(request.mock.calls.filter(([, method]) => method === 'DELETE').map(([route]) => route)).toEqual([
-        '/session/native/message/summary-empty',
-        '/session/native/message/marker/part/compact-part'
-      ])
+      expect(result.at(-1)).toMatchObject({ type: 'error', error: { name: 'compaction.empty' } })
+      expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
+      expect(request.mock.calls.filter(([, method]) => method === 'DELETE')).toEqual([])
       expect(eventConnections).toBe(1)
     }
   )
@@ -1516,19 +1796,24 @@ describe('OpenCode adapter turn lifecycle', () => {
     await entered
     controller.abort('user cancelled')
     expect((await result).at(-1)?.type).toBe('cancelled')
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it.each(['error', 'empty', 'retry'] as const)('stops %s without silent success or replay', async (value) => {
     mode = value
     const result = await run()
     expect(result.at(-1)?.type).toBe('error')
     expect(runtime.stop).toHaveBeenCalledOnce()
-    expect(request.mock.calls.filter(([route]) => route.endsWith('/prompt_async'))).toHaveLength(1)
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(1)
   })
   it('uses one-time permission replies, never blanket persistent approvals', async () => {
     mode = 'permission'
     expect((await run()).at(-1)?.type).toBe('complete')
-    expect(request).toHaveBeenCalledWith('/permission/per1/reply', 'POST', { reply: 'once' }, expect.any(AbortSignal))
+    expect(request).toHaveBeenCalledWith(
+      '/api/session/native/permission/per1/reply',
+      'POST',
+      { decision: 'once', message: undefined },
+      expect.any(AbortSignal)
+    )
     expect(mocks.permission).toHaveBeenCalledWith(
       'bash',
       { command: 'safe preview', patterns: ['safe preview'] },

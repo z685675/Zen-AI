@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({ prepare: vi.fn(), bind: vi.fn(), request: vi.fn(), release: vi.fn() }))
 vi.mock('../prepare', () => ({ prepareOpenCodeRuntime: mocks.prepare }))
 
+import { OpenCodeClient } from '../client'
 import { editNativeHistory, planNativeHistory } from '../history'
 
 const native = () => [
@@ -25,21 +26,34 @@ const display = () =>
     },
     { message: { id: 'zen-a2', role: 'assistant', askId: 'zen-u2', blocks: [] }, blocks: [] }
   ] as any
+const nativeRows = () =>
+  native().map(({ info, parts }, position) => ({
+    id: info.id,
+    type: info.role,
+    time: { created: position + 1, completed: position + 1 },
+    text: parts.find((part) => part.type === 'text')?.text
+  }))
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.bind.mockResolvedValue(undefined)
+  const client = new OpenCodeClient('http://127.0.0.1', '', '')
+  client.request = mocks.request
   mocks.prepare.mockResolvedValue({
     session: async () => 'source',
     bindSession: mocks.bind,
     release: mocks.release,
-    client: { request: mocks.request }
+    client
   })
-  mocks.request.mockImplementation(async (route: string) => {
-    if (route === '/session/source/message') return native()
-    if (route.endsWith('/fork')) return { id: 'copy' }
-    if (route === '/session/copy/message')
-      return native().map((entry) => ({ ...entry, info: { ...entry.info, id: `copy-${entry.info.id}` } }))
-    return true
+  let copied: any[] = []
+  mocks.request.mockImplementation(async (route: string, _method?: string, body?: any) => {
+    if (route.startsWith('/api/session/source/message')) return { data: nativeRows(), cursor: {} }
+    if (route.endsWith('/export')) return { data: { info: { id: 'source' }, messages: nativeRows() } }
+    if (route.endsWith('/import')) {
+      copied = body.messages
+      return { data: { id: 'copy' } }
+    }
+    if (route.startsWith('/api/session/copy/message')) return { data: copied, cursor: {} }
+    throw new Error('Unexpected request: ' + route)
   })
 })
 describe('native conversation operations', () => {
@@ -85,25 +99,43 @@ describe('native conversation operations', () => {
     expect(plan.cutoff).toBe(3)
     expect(plan.keepDisplay).toHaveLength(3)
   })
-  it('uses a copy and real native delete APIs, preserves the original and remaps IDs', async () => {
+  it('creates a fresh native binding when a failed first turn left an empty transcript', async () => {
+    mocks.request.mockImplementation(async (route: string) => {
+      if (route.startsWith('/api/session/source/message') || route.startsWith('/api/session/copy/message'))
+        return { data: [], cursor: {} }
+      if (route === '/api/session') return { data: { id: 'copy' } }
+      throw new Error('unexpected native request: ' + route)
+    })
+    const commit = vi.fn()
+    await editNativeHistory({} as any, display().slice(0, 2), 'zen-a1', 'retry', commit)
+    expect(mocks.request).toHaveBeenCalledWith(
+      '/api/session',
+      'POST',
+      {
+        title: 'Zen AI New Assistant',
+        location: { directory: '' }
+      },
+      expect.any(AbortSignal)
+    )
+    expect(commit).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          message: expect.objectContaining({ id: 'zen-u1', agentSessionId: 'copy' })
+        })
+      ],
+      'copy'
+    )
+  })
+  it('uses a filtered native copy, preserves the original and remaps IDs', async () => {
     const commit = vi.fn().mockResolvedValue(undefined)
     const input = display()
     await editNativeHistory({} as any, input, 'zen-a1', 'delete', commit)
-    expect(mocks.request).toHaveBeenCalledWith(
-      '/session/copy/message/copy-a1',
-      'DELETE',
-      undefined,
-      expect.any(AbortSignal)
-    )
-    expect(mocks.request).toHaveBeenCalledWith(
-      '/session/copy/message/copy-a2',
-      'DELETE',
-      undefined,
-      expect.any(AbortSignal)
-    )
-    expect(mocks.request.mock.calls.some(([route]) => route === '/session/source/message/a1')).toBe(false)
+    const transfer = mocks.request.mock.calls.find(([route]) => route.endsWith('/import'))?.[2]
+    expect(transfer.messages.map((row: any) => row.type)).toEqual(['user', 'user', 'assistant'])
+    expect(transfer.messages.map((row: any) => row.id)).not.toContain('u1')
+    expect(mocks.request.mock.calls.some(([, method]) => method === 'DELETE')).toBe(false)
     expect(commit.mock.calls[0][0][0].message.providerMetadata.opencode).toMatchObject({
-      user_message_id: 'copy-u1',
+      user_message_id: transfer.messages[0].id,
       session_id: 'copy'
     })
     expect(input).toEqual(display())
@@ -127,8 +159,9 @@ describe('native conversation operations', () => {
     expect(mocks.release).toHaveBeenCalledOnce()
   })
   it('refuses an incomplete native copy before committing display history', async () => {
-    mocks.request.mockImplementation(async (route: string) =>
-      route === '/session/source/message' ? native() : route.endsWith('/fork') ? { id: 'copy' } : []
+    const request = mocks.request.getMockImplementation()!
+    mocks.request.mockImplementation(async (route: string, ...args: any[]) =>
+      route.startsWith('/api/session/copy/message') ? { data: [], cursor: {} } : request(route, ...args)
     )
     const commit = vi.fn()
     await expect(editNativeHistory({} as any, display(), 'zen-a1', 'delete', commit)).rejects.toThrow('incomplete')

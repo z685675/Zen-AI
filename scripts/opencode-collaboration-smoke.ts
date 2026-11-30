@@ -1,468 +1,425 @@
-// Cost-free native integration: synthetic provider, isolated files and loopback only.
+// Zero-cost collaboration integration using native jobs, local model/MCP and generated files.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
-import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
-
-import { Server } from '@modelcontextprotocol/sdk/server/index.js'
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 
 import { listenOnLoopback } from '../packages/shared/utils/loopbackServer'
-import { OpenCodeClient } from '../src/main/services/agents/services/opencode/client'
+import { authorizeNativeFileChange } from '../src/main/mcpServers/assistantFileSafety'
 import {
   assistantMcpAlias,
   buildOpenCodeConfig,
-  buildOpenCodeEnvironment,
   OPENCODE_VERSION
 } from '../src/main/services/agents/services/opencode/config'
 import {
   AssistantFileChangeStore,
   AssistantFileChangeTurn
 } from '../src/main/services/agents/services/opencode/fileChanges'
+import { createOpenCodeGateway } from '../src/main/services/agents/services/opencode/gateway'
 import { getOpenCodeSharedInstructions } from '../src/main/services/agents/services/opencode/instructions'
-import { prepareOpenCodeOfflineConfig } from '../src/main/services/agents/services/opencode/offline'
-import { answerOpenCodeQuestion, type OpenCodeQuestion } from '../src/main/services/agents/services/opencode/questions'
+import { type SubagentJob, subagentJob } from '../src/main/services/agents/services/opencode/protocol'
+import { answerOpenCodeQuestion, questionCall } from '../src/main/services/agents/services/opencode/questions'
 import { OpenCodeSubagents } from '../src/main/services/agents/services/opencode/subagents'
+import { executionTerminal, smokeArguments, smokePrompt, startSmokeRuntime } from './opencode-smoke-support'
+
+const answer = 'Synthetic result returned.'
+const finding = 'Synthetic background finding'
+const commonMarker = 'ZEN_SHARED_CHILD_REQUIREMENT'
+const parentMarker = 'ZEN_PARENT_INSTRUCTIONS'
+const modelId = 'zen-test'
+const mcpId = 'synthetic-mcp'
+const alias = assistantMcpAlias(mcpId)
+
+function send(res: ServerResponse, delta: object) {
+  if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  const base = { id: 'chatcmpl_collaboration', object: 'chat.completion.chunk', created: 1, model: modelId }
+  res.write('data: ' + JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n')
+  res.write(
+    'data: ' +
+      JSON.stringify({
+        ...base,
+        choices: [{ index: 0, delta: {}, finish_reason: 'content' in delta ? 'stop' : 'tool_calls' }],
+        usage: { prompt_tokens: 200, completion_tokens: 10, total_tokens: 210 }
+      }) +
+      '\n\n'
+  )
+  res.end('data: [DONE]\n\n')
+}
 
 async function main() {
+  const { resources, mode } = smokeArguments()
+  assert.equal(mode, undefined, 'Usage: pnpm exec tsx scripts/opencode-collaboration-smoke.ts [resources]')
   const root = await mkdtemp(path.join(os.tmpdir(), 'Zen-native-collaboration-'))
   const workspace = path.join(root, 'workspace')
-  await mkdir(workspace)
-  await mkdir(path.join(root, 'tmp'))
   const file = path.join(workspace, 'fixture.txt')
-  await writeFile(file, 'Synthetic local audit fixture.\n')
-  const fileStore = new AssistantFileChangeStore(path.join(root, 'journal'), 'phase-two')
-  const fileTurn = new AssistantFileChangeTurn(fileStore, 'smoke-turn', [workspace], new AbortController().signal)
-  const testMcpId = 'synthetic-mcp'
-  const alias = assistantMcpAlias(testMcpId)
-  const toolName = `${alias}_lookup`
-  let approvedExternalCalls = 0
+  const original = 'Synthetic local audit fixture.\n'
+  const controller = new AbortController()
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(100_000)])
+  const fileStore = new AssistantFileChangeStore(path.join(root, 'journal'), 'phase-five')
+  const fileTurn = new AssistantFileChangeTurn(fileStore, 'smoke-turn', [workspace], signal)
+  const waiting = new Map<string, ServerResponse>()
+  const calls: Array<{ text: string; common: boolean; parent: boolean; tools: string[] }> = []
+  const mockErrors: unknown[] = []
   let externalCalls = 0
-  const marker = 'ZEN_SHARED_CHILD_REQUIREMENT'
-  const calls: Array<{ child: boolean; shared: boolean; tools: string[] }> = []
-  let parentIdleBeforeChild = false
-  let backgroundResultWithRules = false
   let foreignChild = ''
-  const held = Promise.withResolvers<ServerResponse>()
-  const background = Promise.withResolvers<ServerResponse>()
-  const backgroundStop = Promise.withResolvers<ServerResponse>()
-  const waitForModelRequest = (request: Promise<ServerResponse>) =>
-    Promise.race([
-      request,
-      delay(5000, undefined, { ref: false }).then(() => {
-        throw new Error('Child model request did not start')
-      })
-    ])
+  let runtime: Awaited<ReturnType<typeof startSmokeRuntime>> | undefined
+  let gateway: Awaited<ReturnType<typeof createOpenCodeGateway>> | undefined
   const provider = createServer(async (req, res) => {
-    if (req.url === '/v1/assistant/synthetic/file-changes' && req.method === 'POST') {
-      const data: Buffer[] = []
-      for await (const chunk of req) data.push(Buffer.from(chunk))
-      const { action, callId, files } = JSON.parse(Buffer.concat(data).toString())
-      if (action === 'begin') await fileTurn.begin(callId, files)
-      else if (action === 'finish') await fileTurn.finish(callId)
-      res.writeHead(204).end()
-      return
-    }
-    if (req.url === `/v1/assistant/synthetic/integrations/${testMcpId}/mcp`) {
-      const mcp = new Server({ name: 'smoke-mcp', version: '0' }, { capabilities: { tools: {} } })
-      mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
-        tools: [{ name: 'lookup', description: 'Synthetic read-only lookup', inputSchema: { type: 'object' } }]
-      }))
-      mcp.setRequestHandler(CallToolRequestSchema, async () => {
-        externalCalls++
-        return { content: [{ type: 'text', text: 'Synthetic lookup passed' }] }
-      })
-      const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true })
-      try {
-        await mcp.connect(transport)
-        await transport.handleRequest(req, res)
-      } finally {
-        await mcp.close()
+    try {
+      if (req.method === 'GET' && req.url?.endsWith('/mcp')) {
+        res.writeHead(405).end()
+        return
       }
-      return
-    }
-    if (req.url !== '/v1/chat/completions') {
-      res.writeHead(404).end()
-      return
-    }
-    const chunks: Buffer[] = []
-    for await (const chunk of req) chunks.push(Buffer.from(chunk))
-    const body = JSON.parse(Buffer.concat(chunks).toString())
-    const userIndex = body.messages.findLastIndex((item: any) => item.role === 'user')
-    const user = JSON.stringify(body.messages[userIndex])
-    const child = user.includes('CHILD_')
-    const result = body.messages.slice(userIndex + 1).some((item: any) => item.role === 'tool')
-    calls.push({
-      child,
-      shared: JSON.stringify(body.messages).includes(marker),
-      tools: (body.tools ?? []).map((tool: any) => tool.function?.name)
-    })
-    const waiting = user.includes('CHILD_CANCEL')
-      ? held
-      : user.includes('CHILD_BACKGROUND_STOP')
-        ? backgroundStop
-        : user.includes('CHILD_BACKGROUND')
-          ? background
-          : undefined
-    if (waiting) {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      res.flushHeaders()
-      waiting.resolve(res)
-      return
-    }
-    const call = (name: string, args: unknown, index = 0) => ({
-      index,
-      id: `call-${calls.length}-${index}`,
-      type: 'function',
-      function: { name, arguments: JSON.stringify(args) }
-    })
-    const clarification = () =>
-      call('question', {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}
+      assert.equal(req.headers.authorization, 'Bearer synthetic-placeholder')
+      if (req.url?.endsWith('/file-changes')) {
+        assert.equal(req.headers['x-zen-file-change-token'], 'synthetic-local-secret')
+        if (body.action === 'begin') {
+          for (const target of body.files)
+            await authorizeNativeFileChange(target, [workspace], async () => true, signal)
+          await fileTurn.begin(body.callId, body.files)
+        } else await fileTurn.finish(body.callId)
+        res.writeHead(204).end()
+        return
+      }
+      if (req.url?.endsWith('/integrations/' + mcpId + '/mcp')) {
+        if (body.id === undefined) {
+          res.writeHead(202).end()
+          return
+        }
+        let result
+        if (body.method === 'initialize')
+          result = {
+            protocolVersion: body.params.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'smoke', version: '1' }
+          }
+        else if (body.method === 'tools/list')
+          result = {
+            tools: [
+              { name: 'lookup', description: 'Synthetic lookup', inputSchema: { type: 'object', properties: {} } }
+            ]
+          }
+        else {
+          assert.equal(body.method, 'tools/call')
+          assert.equal(body.params.name, 'lookup')
+          externalCalls++
+          result = { content: [{ type: 'text', text: 'Synthetic lookup passed' }] }
+        }
+        res
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }))
+        return
+      }
+      assert.equal(req.url, '/v1/chat/completions')
+      const userIndex = body.messages.findLastIndex((item: { role: string }) => item.role === 'user')
+      const text = JSON.stringify(body.messages[userIndex]?.content)
+      const all = JSON.stringify(body.messages)
+      const parent = all.includes(parentMarker)
+      const result = body.messages.slice(userIndex + 1).some((item: { role: string }) => item.role === 'tool')
+      const tools = (body.tools ?? []).map((tool: { function: { name: string } }) => tool.function.name)
+      calls.push({ text, common: all.includes(commonMarker), parent, tools })
+      const call = (name: string, args: unknown, index = 0) => ({
+        index,
+        id: 'collaboration-' + calls.length + '-' + index,
+        type: 'function',
+        function: { name, arguments: JSON.stringify(args) }
+      })
+      const child = (agent: string, prompt: string, index = 0, sessionID?: string) =>
+        call('subagent', { agent, description: prompt, prompt, sessionID }, index)
+      const clarification = call('question', {
         questions: [
           {
             header: 'Formats',
             question: 'Choose formats',
             multiple: true,
             options: [
-              { label: 'A,B', description: 'Comma stays within one choice' },
+              { label: 'A,B', description: 'Comma is part of one choice' },
               { label: 'C', description: 'Second choice' }
             ]
           }
         ]
       })
-    const backgroundResult =
-      user.includes('Background task completed:') && user.includes('Synthetic background finding')
-    if (backgroundResult) backgroundResultWithRules = JSON.stringify(body.messages.slice(0, userIndex)).includes(marker)
-    const delta = backgroundResult
-      ? { content: 'Synthetic result returned. Integrated background finding.' }
-      : result
-        ? { content: 'Synthetic result returned.' }
-        : user.includes('BACKGROUND_PARENT') || user.includes('BACKGROUND_STOP_PARENT')
-          ? {
-              tool_calls: [
-                call('task', {
-                  description: 'Synthetic background lookup',
-                  subagent_type: 'general',
-                  background: true,
-                  prompt: user.includes('BACKGROUND_STOP_PARENT')
-                    ? 'CHILD_BACKGROUND_STOP: wait for the runtime to stop.'
-                    : 'CHILD_BACKGROUND: return a finding.'
-                })
-              ]
-            }
-          : child
-            ? {
-                tool_calls: [user.includes('CHILD_1') ? clarification() : call('read', { filePath: file })]
-              }
-            : user.includes('FILE_MCP_PARENT')
-              ? {
-                  tool_calls: [
-                    call('write', { filePath: file, content: 'Checked replacement\n' }),
-                    call(toolName, {}, 1)
-                  ]
-                }
-              : user.includes('ROOT_QUESTION_')
-                ? { tool_calls: [clarification()] }
-                : {
-                    tool_calls: (user.includes('CANCEL_PARENT') ||
-                    user.includes('CROSS_PARENT') ||
-                    user.includes('OWN_PARENT')
-                      ? [0]
-                      : [0, 1, 2]
-                    ).map((index) =>
-                      call(
-                        'task',
-                        {
-                          description: `Synthetic task ${index + 1}`,
-                          subagent_type: index === 2 ? 'explore' : 'general',
-                          ...(user.includes('CROSS_PARENT') || user.includes('OWN_PARENT')
-                            ? { task_id: foreignChild }
-                            : {}),
-                          prompt: user.includes('CANCEL_PARENT')
-                            ? 'CHILD_CANCEL: wait for test cancellation.'
-                            : `CHILD_${index + 1}: complete the synthetic task.`
-                        },
-                        index
-                      )
-                    )
-                  }
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-    const common = { id: `native-test-${calls.length}`, object: 'chat.completion.chunk', created: 1, model: 'zen-test' }
-    res.write(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`)
-    res.write(
-      `data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: 'content' in delta ? 'stop' : 'tool_calls' }], usage: { prompt_tokens: child ? 200 : 100, completion_tokens: 10, total_tokens: child ? 210 : 110 } })}\n\n`
-    )
-    res.end('data: [DONE]\n\n')
+      let toolCalls: ReturnType<typeof call>[] | undefined
+      let response = answer
+      if (text.includes(finding)) response = 'Integrated background finding.'
+      else if (/HOLD_(?:ONE|TWO|CANCEL|STOP)/.test(text) && !parent) {
+        const marker = /HOLD_(?:ONE|TWO|CANCEL|STOP)/.exec(text)![0]
+        assert(!waiting.has(marker), 'Duplicate child request ' + marker)
+        waiting.set(marker, res)
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' }).flushHeaders()
+        return
+      } else if (!result) {
+        if (text.includes('ROOT_PARALLEL'))
+          toolCalls = [
+            child('explore', 'HOLD_ONE'),
+            child('explore', 'HOLD_TWO', 1),
+            child('explore', 'CHILD_OVER_LIMIT', 2)
+          ]
+        else if (text.includes('ROOT_CANCEL')) toolCalls = [child('explore', 'HOLD_CANCEL')]
+        else if (text.includes('ROOT_STOP')) toolCalls = [child('explore', 'HOLD_STOP')]
+        else if (text.includes('ROOT_GENERAL')) toolCalls = [child('general', 'CHILD_FORM')]
+        else if (text.includes('ROOT_OWNED') || text.includes('ROOT_FOREIGN'))
+          toolCalls = [child('explore', 'CHILD_RESUMED', 0, foreignChild)]
+        else if (text.includes('ROOT_FILE_MCP'))
+          toolCalls = [
+            call('write', { path: file, content: 'Checked replacement\n' }),
+            call('execute', { code: 'console.log(await tools.' + alias + '.lookup({}))' }, 1)
+          ]
+        else if ((parent && text.includes('ROOT_SKIP_FORM')) || (!parent && text.includes('CHILD_FORM')))
+          toolCalls = [clarification]
+      }
+      send(res, toolCalls ? { tool_calls: toolCalls } : { content: response })
+    } catch (error) {
+      mockErrors.push(error)
+      if (!res.headersSent) res.writeHead(500)
+      res.end()
+    }
   })
-  const port = await listenOnLoopback(provider)
-  const session = { id: 'synthetic', accessible_paths: [workspace], instructions: marker, configuration: {} } as any
-  const config = buildOpenCodeConfig({
-    session,
-    provider: {
-      id: 'local',
-      type: 'openai',
-      apiHost: `http://127.0.0.1:${port}`,
-      apiKey: 'synthetic-placeholder',
-      models: [{ id: 'zen-test' }]
-    } as any,
-    modelId: 'zen-test',
-    skillPaths: [],
-    api: { host: '127.0.0.1', port, apiKey: 'synthetic-placeholder' },
-    integrationIds: [testMcpId]
-  })
-  config.mcp = { [alias]: config.mcp[alias] }
-  Object.assign(config.permission, { read: { '*': 'ask' } })
-  config.plugin = [
-    pathToFileURL(await prepareOpenCodeOfflineConfig(root, path.resolve('resources/opencode-runtime'))).href
-  ]
-  const password = randomBytes(20).toString('hex')
-  const env = buildOpenCodeEnvironment(process.env, root, password)
-  env.OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS = 'true'
-  env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
-  env.ZEN_FILE_CHANGES_URL = `http://127.0.0.1:${port}/v1/assistant/synthetic/file-changes`
-  env.ZEN_FILE_CHANGES_AUTH = 'Bearer synthetic-placeholder'
-  env.ZEN_FILE_CHANGES_TOKEN = 'synthetic-local-secret'
-  const require = createRequire(__filename)
-  const wrapper = createRequire(require.resolve('opencode-ai/package.json'))
-  const target = `opencode-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}${process.arch === 'x64' ? '-baseline' : ''}`
-  const binary = path.join(
-    path.dirname(wrapper.resolve(`${target}/package.json`)),
-    'bin',
-    process.platform === 'win32' ? 'opencode.exe' : 'opencode'
-  )
-  const child = spawn(binary, ['serve', '--hostname=127.0.0.1', '--port=0', '--no-mdns', '--log-level=WARN'], {
-    cwd: workspace,
-    env,
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(new Error('Native collaboration test timed out')), 90_000)
-  child.stderr.on('data', () => {})
   try {
-    const address = await new Promise<string>((resolve, reject) => {
-      let output = ''
-      child.stdout.on('data', (data) => {
-        output += String(data)
-        const match = output.match(/opencode server listening on (http:\/\/127\.0\.0\.1:\d+)/)
-        if (match) resolve(match[1])
-      })
-      child.once('exit', () => reject(new Error('Native runtime exited')))
-      controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
+    await mkdir(workspace)
+    await writeFile(file, original)
+    const port = await listenOnLoopback(provider)
+    const session = {
+      id: 'synthetic',
+      accessible_paths: [workspace],
+      instructions: commonMarker,
+      configuration: {}
+    } as Parameters<typeof buildOpenCodeConfig>[0]['session']
+    const config = buildOpenCodeConfig({
+      session,
+      provider: {
+        id: 'local',
+        type: 'new-api',
+        apiHost: 'http://127.0.0.1:' + port + '/v1',
+        apiKey: 'synthetic-placeholder',
+        models: [{ id: modelId, name: 'Local collaboration' }]
+      } as Parameters<typeof buildOpenCodeConfig>[0]['provider'],
+      modelId,
+      skillPaths: [],
+      api: { host: '127.0.0.1', port, apiKey: 'synthetic-placeholder' },
+      integrationIds: [mcpId]
     })
-    const client = new OpenCodeClient(address, password, workspace)
-    assert.equal((await client.request<{ version: string }>('/global/health')).version, OPENCODE_VERSION)
-    let approvedChildPermissions = 0
-    let questionAnswers = 0
-    let queued = false
-    let maximumActive = 0
-    async function turn(text: string, stop: 'session' | 'runtime' | false = false, existingParent?: string) {
-      const native = existingParent
-        ? { id: existingParent }
-        : await client.request<{ id: string }>(
-            '/session',
-            'POST',
-            { title: 'Synthetic collaboration' },
-            controller.signal
-          )
-      const tree = new OpenCodeSubagents(client, native.id, 'synthetic', controller.signal, (items) => {
-        queued ||= items.some((item) => item.status === 'queued')
-        maximumActive = Math.max(
-          maximumActive,
-          items.filter((item) => ['running', 'waiting_permission', 'waiting_answer'].includes(item.status)).length
-        )
+    config.mcp!.servers = { [alias]: config.mcp!.servers[alias] }
+    const configuredProvider = config.providers['zen-selected']
+    gateway = await createOpenCodeGateway(configuredProvider.settings.baseURL, () => {})
+    configuredProvider.settings.baseURL = gateway.baseURL
+    configuredProvider.headers['x-zen-runtime-token'] = gateway.token
+    runtime = await startSmokeRuntime({
+      root,
+      workspace,
+      resources,
+      config,
+      signal,
+      subagentConcurrency: 2,
+      subagentTurnLimit: 2,
+      environment: {
+        ZEN_FILE_CHANGES_URL: 'http://127.0.0.1:' + port + '/v1/assistant/synthetic/file-changes',
+        ZEN_FILE_CHANGES_AUTH: 'Bearer synthetic-placeholder',
+        ZEN_FILE_CHANGES_TOKEN: 'synthetic-local-secret'
+      }
+    })
+    const { client } = runtime
+    const nativeSignal = signal
+    let generalApprovals = 0
+    let externalApprovals = 0
+    let answered = 0
+    let skipped = 0
+    let maxActive = 0
+    const hold = async (name: string) => {
+      const deadline = AbortSignal.any([nativeSignal, AbortSignal.timeout(5000)])
+      while (!waiting.has(name)) await delay(20, undefined, { signal: deadline })
+      return waiting.get(name)!
+    }
+    async function turn(text: string, existing?: string) {
+      const id = existing ?? (await client.createSession('Synthetic collaboration', signal)).id
+      await client.setInstructions(
+        id,
+        'zen-session',
+        getOpenCodeSharedInstructions(session) + '\n' + parentMarker,
+        signal
+      )
+      const local = new AbortController()
+      const stream = client.events(AbortSignal.any([signal, local.signal]))
+      const tree = new OpenCodeSubagents(client, id, 'synthetic', signal, (items) => {
+        maxActive = Math.max(maxActive, items.filter((job) => job.status === 'running').length)
       })
-      const streamController = new AbortController()
-      const events = client.events(AbortSignal.any([controller.signal, streamController.signal]))
-      await events.next()
-      const pending = new Set<Promise<void>>()
-      let busy = false
-      const handling = (async () => {
-        for await (const event of events) {
-          const props = event.properties
-          const id = props.sessionID || props.info?.sessionID || props.part?.sessionID
-          if (id && !(await tree.owns(id))) continue
-          if (event.type === 'message.part.updated' && id === native.id) await tree.observeParent(props.part)
-          if (event.type === 'permission.asked') {
-            const task = (async () => {
-              if (props.permission === 'task') {
-                const accepted = await tree.admit(
-                  `synthetic:${props.tool.callID}`,
-                  props.metadata.description,
-                  props.metadata.subagent_type
-                )
-                await client.request(
-                  `/permission/${props.id}/reply`,
-                  'POST',
-                  { reply: accepted ? 'once' : 'reject' },
-                  controller.signal
-                )
-              } else if (props.permission === toolName) {
-                assert.equal(id, native.id)
-                assert.equal(externalCalls, 0, 'External tools must wait for approval')
-                approvedExternalCalls++
-                await client.request(`/permission/${props.id}/reply`, 'POST', { reply: 'once' }, controller.signal)
-              } else {
-                assert.notEqual(id, native.id)
-                approvedChildPermissions++
-                await client.request(`/permission/${props.id}/reply`, 'POST', { reply: 'once' }, controller.signal)
-              }
-            })()
-            pending.add(task)
-            void task.finally(() => pending.delete(task))
+      const start = calls.length
+      const previous = new Set((await client.messages(id, signal)).map(({ row }) => row.id))
+      const jobs = new Map<string, SubagentJob>()
+      let outcomes = 0
+      let started = 0
+      let didRelease = false
+      try {
+        await stream.next()
+        await smokePrompt(client, id, text, signal)
+        for await (const event of stream) {
+          const job = subagentJob(event)
+          if (job?.sessionID === id) {
+            jobs.set(job.id, job)
+            await tree.observe(job)
           }
-          if (event.type === 'question.asked') {
-            const task = answerOpenCodeQuestion({
-              question: props as OpenCodeQuestion,
+          const sessionID = event.data.form?.sessionID ?? event.data.sessionID
+          if (!sessionID || !tree.owns(sessionID)) continue
+          if (sessionID !== id) tree.child(event, sessionID)
+          if (event.type === 'permission.asked') {
+            const { action, resources } = event.data
+            if (action === 'subagent') {
+              assert.equal(text, 'ROOT_GENERAL')
+              assert(resources.includes('general'))
+              generalApprovals++
+            } else {
+              assert.equal(text, 'ROOT_FILE_MCP')
+              assert.match(JSON.stringify(event.data), /lookup|zen_external/)
+              assert.equal(externalCalls, 0, 'Selected MCP executed before approval')
+              externalApprovals++
+            }
+            await client.replyPermission(sessionID, event.data.id, 'once', undefined, signal)
+          }
+          if (event.type === 'form.created') {
+            const form = event.data.form
+            assert(questionCall(form))
+            assert((await client.forms(signal)).some(({ id }) => id === form.id))
+            await answerOpenCodeQuestion({
+              question: form,
               client,
-              toolCallId: `${tree.toolCallPrefix(id)}:${props.tool.callID}`,
-              signal: controller.signal,
+              toolCallId: tree.toolCallPrefix(sessionID) + ':' + questionCall(form),
+              signal,
               ask: async (_name, input) => {
-                questionAnswers++
-                assert.equal((input.questions as any[])[0].multiSelect, true)
-                return text.includes('DISMISS_PARENT')
-                  ? { behavior: 'deny', message: 'Synthetic user dismissed the question' }
-                  : { behavior: 'allow', updatedInput: { nativeAnswers: [['A,B', 'C']] } }
+                assert.equal((input.questions as { multiSelect: boolean }[])[0].multiSelect, true)
+                if (text === 'ROOT_SKIP_FORM') {
+                  skipped++
+                  return { behavior: 'deny', message: 'Synthetic skip' }
+                }
+                answered++
+                return { behavior: 'allow', updatedInput: { nativeAnswers: [['A,B', 'C']] } }
               }
             })
-            pending.add(task)
-            void task.finally(() => pending.delete(task))
           }
-          if (id && id !== native.id) tree.child(event, id)
-          if (event.type === 'session.status' && id === native.id) {
-            if (props.status.type === 'busy') busy = true
-            if (busy && props.status.type === 'idle') {
-              if (text.startsWith('BACKGROUND_PARENT') && tree.unfinished) {
-                parentIdleBeforeChild = true
-                const response = await waitForModelRequest(background.promise)
-                if (response.writableEnded) continue
-                const common = { id: 'background-test', object: 'chat.completion.chunk', created: 1, model: 'zen-test' }
-                response.write(
-                  `data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: { content: 'Synthetic background finding' }, finish_reason: null }] })}\n\n`
-                )
-                response.end(
-                  `data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
-                )
-                continue
-              }
-              if (stop === 'runtime') assert(tree.unfinished, 'Background child must still be active at parent idle')
-              break
-            }
+          if (sessionID !== id) continue
+          if (event.type === 'session.execution.started') started++
+          if (!executionTerminal(event)) continue
+          assert.equal(event.type, 'session.execution.succeeded', JSON.stringify(event.data))
+          outcomes++
+          await tree.refresh()
+          if (text === 'ROOT_PARALLEL' && !didRelease) {
+            assert(tree.unfinished, 'Parent should finish independently with two jobs still running')
+            const first = await hold('HOLD_ONE')
+            const second = await hold('HOLD_TWO')
+            assert.equal(maxActive, 2)
+            didRelease = true
+            send(first, { content: finding + ' one' })
+            send(second, { content: finding + ' two' })
+            continue
           }
+          if (text === 'ROOT_CANCEL' || text === 'ROOT_STOP') {
+            assert(tree.unfinished)
+            const response = await hold(text === 'ROOT_CANCEL' ? 'HOLD_CANCEL' : 'HOLD_STOP')
+            const closed = once(response, 'close', { signal: AbortSignal.timeout(6000) })
+            if (text === 'ROOT_CANCEL') {
+              await client.interrupt(id, signal)
+              await tree.cancelBackground()
+            } else await runtime!.stop()
+            await closed
+            if (text === 'ROOT_CANCEL') assert(!tree.unfinished)
+            return { id, history: [], jobs: [], outcomes }
+          }
+          const history = (await client.messages(id, signal)).filter(({ row }) => !previous.has(row.id))
+          if (tree.unfinished || tree.pendingResult(history)) continue
+          assert(started && outcomes)
+          const childCalls = calls.slice(start).filter(({ text, parent }) => !parent && /CHILD_|HOLD_/.test(text))
+          assert(
+            childCalls.every(({ common, parent }) => common && !parent),
+            'Child instructions must stay scoped'
+          )
+          assert(
+            history.some(({ parts }) =>
+              parts.some(({ text }) => text === answer || text === 'Integrated background finding.')
+            )
+          )
+          return { id, history, jobs: [...jobs.values()], outcomes }
         }
-      })()
-      await client.request(
-        `/session/${native.id}/prompt_async`,
-        'POST',
-        {
-          agent: 'build',
-          model: { providerID: 'zen-selected', modelID: 'zen-test' },
-          system: getOpenCodeSharedInstructions(session),
-          parts: [{ type: 'text', text }]
-        },
-        controller.signal
-      )
-      if (stop === 'session') {
-        const response = await waitForModelRequest(held.promise)
-        await Promise.all([
-          once(response, 'close', { signal: AbortSignal.timeout(5000) }),
-          client.request(`/session/${native.id}/abort`, 'POST', {}, controller.signal)
-        ])
+        throw new Error('Native collaboration event stream closed before completion')
+      } finally {
+        tree.close()
+        local.abort()
+        await stream.return(undefined).catch(() => undefined)
       }
-      await handling
-      await Promise.all(pending)
-      if (!stop) {
-        assert.equal(tree.unfinished, false)
-        const history = await client.request<Array<{ info: any; parts: any[] }>>(`/session/${native.id}/message`)
-        assert(
-          history
-            .at(-1)
-            ?.parts.some((part) => part.type === 'text' && part.text.includes('Synthetic result returned.')),
-          'The native parent must deliver a final answer, including after a dismissed question'
-        )
-      }
-      tree.close('cancelled')
-      streamController.abort('Test turn finished')
-      return native.id
     }
-    const firstParent = await turn('PARENT: delegate three independent synthetic tasks.')
-    assert.equal(approvedChildPermissions, 2)
-    assert.equal(questionAnswers, 1)
-    assert.equal(queued, true)
-    assert.equal(maximumActive, 2)
+    const parallel = await turn('ROOT_PARALLEL')
+    assert(parallel.outcomes >= 2)
+    assert.equal(parallel.jobs.filter(({ status }) => status === 'completed').length, 2)
+    assert(parallel.history.some(({ row }) => row.type === 'synthetic' && row.metadata?.source === 'subagent'))
+    assert(parallel.history.some(({ parts }) => parts.some(({ text }) => text === 'Integrated background finding.')))
     assert(
-      calls.filter((call) => call.child).every((call) => call.shared),
-      'Children must receive common requirements'
+      parallel.history.some(({ parts }) => parts.some(({ state }) => state?.error?.includes('Subagent limit reached')))
     )
+    assert(!calls.some(({ text }) => text.includes('CHILD_OVER_LIMIT')))
+    assert(calls.some(({ text, parent }) => text.includes(finding) && parent))
+    const exploreRequests = calls.filter(({ text, parent }) => !parent && /HOLD_(ONE|TWO)/.test(text))
+    assert.equal(exploreRequests.length, 2)
+    for (const call of exploreRequests) {
+      assert.deepEqual(call.tools.slice().sort(), ['glob', 'grep', 'read'])
+    }
+    foreignChild = parallel.jobs[0].childSessionID
+    assert.equal((await client.getSession(foreignChild, signal)).parentID, parallel.id)
+    await turn('ROOT_OWNED', parallel.id)
+    const resumed = calls.filter(({ text, parent }) => !parent && text.includes('CHILD_RESUMED')).length
+    assert(resumed > 0)
+    const cross = await turn('ROOT_FOREIGN')
+    assert.equal(calls.filter(({ text, parent }) => !parent && text.includes('CHILD_RESUMED')).length, resumed)
     assert(
-      calls.some((call) => call.tools.includes('question')),
-      'Native question tool must be advertised'
+      cross.history.some(({ parts }) =>
+        parts.some(({ state }) => state?.error?.includes('belongs to another conversation'))
+      )
     )
-    await turn('DISMISS_PARENT: complete the same synthetic task after a clarification is dismissed.')
-    await turn('ROOT_QUESTION_DISMISS_PARENT: continue after the parent question is skipped.')
-    await turn('FILE_MCP_PARENT: write the isolated test file and call the selected lookup tool.')
-    assert.equal(approvedExternalCalls, 1)
+    const general = await turn('ROOT_GENERAL')
+    assert.equal(generalApprovals, 1)
+    assert.equal(answered, 1, JSON.stringify(calls.slice(-6)))
+    assert.equal(general.jobs[0].agent.toLowerCase(), 'general')
+    assert(calls.some(({ text, parent }) => !parent && text.includes('CHILD_FORM')))
+    await turn('ROOT_SKIP_FORM')
+    assert.equal(skipped, 1)
+    await turn('ROOT_FILE_MCP')
+    assert.equal(externalApprovals, 1)
     assert.equal(externalCalls, 1)
     assert.equal(await readFile(file, 'utf8'), 'Checked replacement\n')
     const records = await fileStore.list()
-    assert.equal(records.length, 1, 'The native writer must produce one verified change')
+    assert.equal(records.length, 1)
     assert.equal(
-      await fileStore.restore(records[0].id, [workspace], async () => assert.fail('expected restore')),
+      await fileStore.restore(records[0].id, [workspace], async () => assert.fail('Expected restore')),
       'restored'
     )
-    assert.equal(await readFile(file, 'utf8'), 'Synthetic local audit fixture.\n')
-    foreignChild = (
-      await client.request<Array<{ id: string; title: string }>>(`/session/${firstParent}/children`)
-    ).find((item) => item.title.includes('@general'))!.id
-    const beforeOwnedResume = calls.filter((call) => call.child).length
-    await turn('OWN_PARENT: continue an existing child in this conversation.', false, firstParent)
-    assert.equal(
-      calls.filter((call) => call.child).length,
-      beforeOwnedResume + 2,
-      'An owned child must remain resumable'
-    )
-    const childRequestsBefore = calls.filter((call) => call.child).length
-    await turn('CROSS_PARENT: attempt to resume a child from a different conversation.')
-    assert.equal(
-      calls.filter((call) => call.child).length,
-      childRequestsBefore,
-      'A foreign child must never be resumed'
-    )
-    const backgroundParent = await turn('BACKGROUND_PARENT: delegate and continue while the child works.')
-    const backgroundHistory = await client.request<Array<{ info: any; parts: any[] }>>(
-      `/session/${backgroundParent}/message`
-    )
-    assert.equal(parentIdleBeforeChild, true, 'Parent must finish its independent work while child is running')
-    assert.equal(backgroundResultWithRules, true, 'Native result follow-up must retain Zen instructions')
-    assert(backgroundHistory.at(-1)?.parts.some((part) => part.text?.includes('Integrated background finding.')))
-    await turn('CANCEL_PARENT: start a child to test stopping.', 'session')
-    // Hold the background child once its parent has gone idle, then stop the runtime as the desktop Stop action does.
-    await turn('BACKGROUND_STOP_PARENT: start a detached child to test stopping.', 'runtime')
-    const response = await waitForModelRequest(backgroundStop.promise)
-    const closed = once(response, 'close', { signal: AbortSignal.timeout(5000) })
-    assert(child.kill(), 'Runtime must accept termination')
-    await closed
+    assert.equal(await readFile(file, 'utf8'), original)
+    await turn('ROOT_CANCEL')
+    await turn('ROOT_STOP')
+    assert.deepEqual(mockErrors, [])
     process.stdout.write(
-      `PASS native ${OPENCODE_VERSION}: background result integration and shutdown, bounded subagents, question continuation, parent cancellation, file restoration, and selected MCP approval.\n`
+      'PASS OpenCode ' +
+        OPENCODE_VERSION +
+        ' structured and bounded jobs, ownership, question forms, MCP approval, file restoration, cancellation and runtime shutdown (' +
+        calls.length +
+        ' loopback model requests; zero paid requests).\n'
     )
   } finally {
-    clearTimeout(timer)
     controller.abort('Test complete')
+    await runtime?.stop()
+    gateway?.stop()
     await fileTurn.close()
-    child.kill()
     provider.closeAllConnections()
-    await new Promise<void>((resolve) => provider.close(() => resolve()))
+    if (provider.listening) await new Promise<void>((resolve) => provider.close(() => resolve()))
+    assert.equal(path.dirname(root), os.tmpdir())
+    assert(path.basename(root).startsWith('Zen-native-collaboration-'))
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 }
+
 main().catch((error) => {
-  process.stderr.write(`${String(error)}\n`)
+  process.stderr.write((error.stack ?? String(error)) + '\n')
   process.exitCode = 1
 })

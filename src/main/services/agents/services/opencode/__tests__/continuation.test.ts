@@ -134,26 +134,31 @@ describe('legacy continuation safety', () => {
     expect(await fs.readFile(copied.file.path, 'utf8')).toBe('sheet')
     expect(await fs.readFile(denied, 'utf8')).toBe('secret')
   })
-  it('uses noReply synthetic text and verifies persistence, always releasing runtime', async () => {
+  it('queues a native synthetic entry without execution and verifies the inbox, always releasing runtime', async () => {
+    const synthetic = vi.fn()
+    const inbox = vi.fn(async () => [{ id: synthetic.mock.calls[0][1].id }])
     mocks.prepare.mockResolvedValue({
-      session: async () => 'native',
-      client: { request: mocks.request },
+      session: async (_signal: AbortSignal, prepare: (id: string) => Promise<void>) => {
+        await prepare('native')
+        return 'native'
+      },
+      client: { synthetic, inbox },
       release: mocks.release
     })
-    mocks.request.mockImplementation(async (_route, method) =>
-      method === 'POST'
-        ? undefined
-        : [{ info: { id: mocks.request.mock.calls[0][2].messageID }, parts: [{ type: 'text', text: 'history' }] }]
-    )
     await expect(
       seedContinuationMemory({ model: 'p:gpt-6' } as any, 'history', new AbortController().signal)
     ).resolves.toBe('native')
-    expect(mocks.request.mock.calls[0][2]).toMatchObject({
-      noReply: true,
-      parts: [{ type: 'text', text: 'history', synthetic: true }]
-    })
+    expect(synthetic).toHaveBeenCalledWith(
+      'native',
+      expect.objectContaining({
+        text: 'history',
+        resume: false,
+        delivery: 'steer'
+      }),
+      expect.any(AbortSignal)
+    )
     expect(mocks.release).toHaveBeenCalledTimes(1)
-    mocks.request.mockResolvedValue([])
+    inbox.mockResolvedValue([])
     await expect(
       seedContinuationMemory({ model: 'p:gpt-6' } as any, 'history', new AbortController().signal)
     ).rejects.toThrow('memory_failed')

@@ -110,6 +110,17 @@ describe('private tool argument boundary audit', () => {
     )
     expect(JSON.stringify(events)).not.toContain('秘密')
   })
+  it('keeps the wire tool name and exact native child call ID independent of renderer fields', () => {
+    const { scope, events } = setup()
+    scope.native('zen:child:ses_fixture:model:17', 'shell', { command: 'echo fixture' }, 'model:17')
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        phase: 'native-decoded',
+        toolName: 'shell',
+        nativeToolCallId: 'model:17'
+      })
+    )
+  })
   it('distinguishes missing required arguments from a valid zero-argument tool', () => {
     const { wire, calls } = setup()
     wire.request(

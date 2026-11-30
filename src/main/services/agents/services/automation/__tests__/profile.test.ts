@@ -39,11 +39,19 @@ describe('trusted background entry profiles', () => {
       skillPaths: ['third-party'],
       api: { host: 'localhost', port: 3000, apiKey: 'test' }
     })
-    expect(config.skills.paths).toEqual([])
-    expect(Object.keys(config.mcp)).toEqual(['mcp__assistant_'])
-    for (const tool of ['*', 'bash', 'edit', 'read', 'glob', 'grep', 'skill', 'external_directory', 'mcp__browser_*'])
-      expect((config.permission as any)[tool]).toBe('deny')
-    for (const tool of LIGHTWEIGHT_TOOLS) expect((config.permission as any)[`mcp__assistant__${tool}`]).toBe('allow')
+    expect(config.skills).toEqual([])
+    expect(config.default_agent).toBe('zen-lightweight')
+    expect(Object.keys(config.mcp!.servers)).toEqual(['mcp__assistant_'])
+    expect(config.mcp!.servers.mcp__assistant_.codemode).toBe(false)
+    expect(config.permissions[0]).toEqual({ action: '*', resource: '*', effect: 'deny' })
+    expect(config.permissions.filter(({ effect }) => effect === 'allow')).toEqual(
+      LIGHTWEIGHT_TOOLS.map((tool) => ({ action: 'mcp__assistant__' + tool, resource: '*', effect: 'allow' }))
+    )
+    expect(config.agents['zen-lightweight'].permissions).toContainEqual({
+      action: 'execute',
+      resource: '*',
+      effect: 'deny'
+    })
     expect(config.compaction.auto).toBe(true)
   })
   it('keeps a short truthful contract and does not expose disconnected capabilities', () => {

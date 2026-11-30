@@ -4,21 +4,28 @@ const { createRequire } = require('node:module')
 const { Arch } = require('electron-builder')
 const { verifyNativeAgentBinary } = require('./agent-runtime-packaging')
 
-const VERSION = '1.19.6'
+const VERSION = '2.4.2'
 
 function copyOpenCodeRuntime(context, rootDir = path.join(__dirname, '..')) {
   const platform = context.packager.platform.name
   const os = { mac: 'darwin', windows: 'windows', linux: 'linux' }[platform]
   const arch = context.arch === Arch.arm64 ? 'arm64' : 'x64'
   if (!os) throw new Error(`Unsupported OpenCode packaging target: ${platform}`)
-  const packageName = `opencode-${os}-${arch}${arch === 'x64' ? '-baseline' : ''}`
+  const packageName = `@opencode/cli-${os}-${arch}${arch === 'x64' ? '-baseline' : ''}`
   let source
   try {
     const projectRequire = createRequire(path.join(rootDir, 'package.json'))
-    const wrapperRequire = createRequire(projectRequire.resolve('opencode-ai/package.json'))
+    const wrapperRequire = createRequire(projectRequire.resolve('@opencode/cli/package.json'))
     source = path.dirname(wrapperRequire.resolve(`${packageName}/package.json`))
   } catch {
-    const pnpm = path.join(rootDir, 'node_modules', '.pnpm', `${packageName}@${VERSION}`, 'node_modules', packageName)
+    const pnpm = path.join(
+      rootDir,
+      'node_modules',
+      '.pnpm',
+      `${packageName.replace('/', '+')}@${VERSION}`,
+      'node_modules',
+      packageName
+    )
     source = fs.existsSync(pnpm) ? pnpm : path.join(rootDir, 'node_modules', packageName)
   }
   if (!fs.existsSync(path.join(source, 'package.json')))
@@ -66,14 +73,21 @@ function copyOpenCodeOfflineRuntime(context, rootDir = path.join(__dirname, '..'
   for (const required of [
     'package.json',
     'package-lock.json',
-    'completion-guard.mjs',
-    'node_modules/@opencode-ai/plugin/package.json'
+    'server.mjs',
+    'node_modules/@opencode/plugin/package.json'
   ]) {
     if (!fs.existsSync(path.join(bundle, required))) throw new Error(`OpenCode offline resource missing: ${required}`)
   }
-  // electron-builder's dependency collector drops npm lockfiles even under
-  // resources. Copy the complete real tree outside ASAR without that filter.
-  fs.cpSync(bundle, destination, { recursive: true, dereference: true })
+  const plugin = JSON.parse(fs.readFileSync(path.join(bundle, 'node_modules/@opencode/plugin/package.json'), 'utf8'))
+  if (plugin.version !== VERSION) throw new Error('Unexpected OpenCode offline plugin version')
+  // Copy the pinned installation outside ASAR so electron-builder can’t filter out the lockfile.
+  fs.mkdirSync(destination, { recursive: true })
+  for (const file of ['package.json', 'package-lock.json', 'server.mjs'])
+    fs.copyFileSync(path.join(bundle, file), path.join(destination, file))
+  fs.cpSync(path.join(bundle, 'node_modules'), path.join(destination, 'node_modules'), {
+    recursive: true,
+    dereference: true
+  })
   const licenses = path.join(resources, 'licenses')
   fs.mkdirSync(licenses, { recursive: true })
   for (const name of ['opencode-LICENSE.txt', 'opencode-dependencies.txt'])

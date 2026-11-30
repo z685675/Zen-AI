@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ files: new Map<string, string>(), inspect: vi.fn() }))
 vi.mock('node:os', () => ({
@@ -9,7 +9,8 @@ vi.mock('node:fs', () => ({
     mkdirSync: vi.fn(),
     writeFileSync: (path: string, value: string) => mocks.files.set(path, value),
     readFileSync: (path: string) => {
-      if (path.replaceAll('\\', '/').endsWith('opencode-ai/package.json')) return JSON.stringify({ version: '1.18.35' })
+      if (path.replaceAll('\\', '/').endsWith('opencode-runtime/package.json'))
+        return JSON.stringify({ version: '2.4.2' })
       const value = mocks.files.get(path)
       if (value === undefined) throw new Error('ENOENT')
       return value
@@ -33,12 +34,15 @@ vi.mock('../agents/services/codex/executable', () => ({
 vi.mock('../agents/services/claudecode/executable', () => ({ resolveClaudeExecutablePath: () => '/old/claude' }))
 
 beforeEach(() => {
+  vi.stubGlobal('process', Object.assign(Object.create(process), { resourcesPath: '/resources' }))
   vi.resetModules()
   mocks.files.clear()
   mocks.inspect
     .mockReset()
-    .mockReturnValue({ expectedVersion: '1.18.35', path: '/new/opencode', exists: true, snapshotTime: 'export-time' })
+    .mockReturnValue({ expectedVersion: '2.4.2', path: '/new/opencode', exists: true, snapshotTime: 'export-time' })
 })
+
+afterEach(() => vi.unstubAllGlobals())
 
 describe('native diagnostic snapshot collection', () => {
   it('exports the new runtime independently of legacy executable checks', async () => {
@@ -46,17 +50,17 @@ describe('native diagnostic snapshot collection', () => {
     mod.beginMainDiagnostic('native-turn', { sessionId: 'session' })
     mod.recordMainDiagnostic('native-turn', 'runtime', 'process-health', {
       runtime: 'opencode',
-      expectedVersion: '1.18.35',
-      observedVersion: '1.18.35'
+      expectedVersion: '2.4.2',
+      observedVersion: '2.4.2'
     })
     const result = await mod.collectMainDiagnostic('native-turn')
     expect(result.environment.executables.opencode).toMatchObject({
-      expectedVersion: '1.18.35',
+      expectedVersion: '2.4.2',
       exists: true,
       snapshotTime: 'export-time'
     })
-    expect(result.environment.componentVersions['opencode-ai']).toBe('1.18.35')
-    expect(result.evidence?.events[0].details?.observedVersion).toBe('1.18.35')
+    expect(result.environment.componentVersions['@opencode/cli']).toBe('2.4.2')
+    expect(result.evidence?.events[0].details?.observedVersion).toBe('2.4.2')
   })
 
   it('persists final pipe/exit evidence that arrives after the task failure, surviving a recorder restart', async () => {

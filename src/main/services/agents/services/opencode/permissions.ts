@@ -1,52 +1,37 @@
-import type { OpenCodeClient, OpenCodeEvent } from './client'
+import { type OpenCodeClient } from './client'
+import { type NativeForm, type NativePermission, toolName } from './protocol'
 
-/** Recover a missed ephemeral permission event from the native pending list.
- * This never grants permission or resubmits a task. Only poll while a tool is
- * unfinished, and never overlap requests or prompt for another session. */
+export function permissionTool(action: string) {
+  return action === 'subagent' ? 'subagent' : toolName(action)
+}
+
+/** Recover ephemeral prompts while an owned tool may be waiting. */
 export function watchOpenCodePermissions(input: {
-  client: Pick<OpenCodeClient, 'request'>
+  client: Pick<OpenCodeClient, 'permissions' | 'forms'>
   sessionId: string
   signal: AbortSignal
   hasUnfinishedTools: () => boolean
-  onPermission: (permission: OpenCodeEvent['properties']) => void
+  onPermission: (permission: NativePermission) => void
   onError: (error: unknown) => void
   intervalMs?: number
   ownsSession?: (id: string) => boolean | Promise<boolean>
-  onQuestion?: (question: OpenCodeEvent['properties']) => void
+  onQuestion?: (form: NativeForm) => void
 }) {
   const controller = new AbortController()
   const signal = AbortSignal.any([input.signal, controller.signal])
   let checking = false
+  const owns = (id: string) => id === input.sessionId || input.ownsSession?.(id)
   const timer = setInterval(() => {
     if (checking || signal.aborted || !input.hasUnfinishedTools()) return
     checking = true
-    void input.client
-      .request<OpenCodeEvent['properties'][]>('/permission', 'GET', undefined, signal)
-      .then(async (pending) => {
-        if (signal.aborted) return
-        if (!Array.isArray(pending)) throw new Error('OpenCode returned an invalid pending permission list')
-        for (const permission of pending) {
-          if (
-            typeof permission.id === 'string' &&
-            (permission.sessionID === input.sessionId || (await input.ownsSession?.(permission.sessionID)))
-          )
+    void Promise.all([input.client.permissions(signal), input.onQuestion ? input.client.forms(signal) : []])
+      .then(async ([permissions, forms]) => {
+        for (const permission of permissions) {
+          if (typeof permission.id === 'string' && (await owns(permission.sessionID)) && !signal.aborted)
             input.onPermission(permission)
         }
-        if (input.onQuestion && !signal.aborted) {
-          const questions = await input.client.request<OpenCodeEvent['properties'][]>(
-            '/question',
-            'GET',
-            undefined,
-            signal
-          )
-          if (signal.aborted || !Array.isArray(questions)) return
-          for (const question of questions) {
-            if (
-              typeof question.id === 'string' &&
-              (question.sessionID === input.sessionId || (await input.ownsSession?.(question.sessionID)))
-            )
-              input.onQuestion(question)
-          }
+        for (const form of forms) {
+          if (typeof form.id === 'string' && (await owns(form.sessionID)) && !signal.aborted) input.onQuestion?.(form)
         }
       })
       .catch((error) => {
@@ -55,7 +40,7 @@ export function watchOpenCodePermissions(input: {
       .finally(() => {
         checking = false
       })
-  }, input.intervalMs ?? 3_000)
+  }, input.intervalMs ?? 3000)
   timer.unref?.()
   return () => {
     clearInterval(timer)

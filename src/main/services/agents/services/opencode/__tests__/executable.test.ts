@@ -1,14 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ exists: vi.fn(), stat: vi.fn(), access: vi.fn(), packaged: true }))
+const mocks = vi.hoisted(() => ({
+  exists: vi.fn(),
+  stat: vi.fn(),
+  access: vi.fn(),
+  read: vi.fn(),
+  resolve: vi.fn(),
+  packaged: true
+}))
 vi.mock('node:fs', () => ({
   existsSync: mocks.exists,
+  readFileSync: mocks.read,
   statSync: mocks.stat,
   accessSync: mocks.access,
   constants: { X_OK: 1 }
 }))
+vi.mock('node:module', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  createRequire: () => ({ resolve: mocks.resolve })
+}))
 vi.mock('electron', () => ({
   app: {
+    getAppPath: () => '/app',
     get isPackaged() {
       return mocks.packaged
     }
@@ -42,6 +55,24 @@ describe('export-only OpenCode executable inspection', () => {
     })
     expect(info.path?.replaceAll('\\', '/')).toBe(`/owned/resources/opencode/darwin-${arch}/opencode`)
   })
+  it('resolves the scoped direct Windows binary and skips a stale baseline package', () => {
+    mocks.packaged = false
+    mocks.resolve.mockImplementation((name: string) => '/owned/' + name)
+    mocks.read.mockImplementation((file: string) =>
+      JSON.stringify({
+        version: file.includes('baseline') ? '2.4.1' : OPENCODE_VERSION
+      })
+    )
+    expect(resolveOpenCodeExecutable('win32', 'x64').replaceAll('\\', '/')).toBe(
+      '/owned/@opencode/cli-windows-x64/bin/opencode.exe'
+    )
+    expect(mocks.resolve.mock.calls.map(([specifier]) => specifier)).toEqual([
+      '@opencode/cli/package.json',
+      '@opencode/cli-windows-x64-baseline/package.json',
+      '@opencode/cli-windows-x64/package.json'
+    ])
+  })
+
   it('records a missing installer binary with its expected path instead of fabricating a version', () => {
     mocks.exists.mockReturnValue(false)
     const info = inspectOpenCodeExecutable('darwin', 'arm64')

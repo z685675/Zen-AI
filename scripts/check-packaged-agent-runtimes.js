@@ -24,7 +24,8 @@ verifyNativeAgentBinary(searchBinary, platform, arch)
 for (const required of [
   'opencode-runtime/package.json',
   'opencode-runtime/package-lock.json',
-  'opencode-runtime/node_modules/@opencode-ai/plugin/package.json',
+  'opencode-runtime/server.mjs',
+  'opencode-runtime/node_modules/@opencode/plugin/package.json',
   'licenses/opencode-LICENSE.txt',
   'licenses/opencode-dependencies.txt',
   'licenses/ripgrep-LICENSE.txt'

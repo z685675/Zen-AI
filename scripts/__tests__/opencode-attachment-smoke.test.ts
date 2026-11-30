@@ -23,7 +23,7 @@ async function collect(input: AsyncIterable<Uint8Array>, limit?: number) {
 
 describe('native attachment smoke evidence helpers', () => {
   it('decodes fragmented CRLF, multiline data and UTF-8, including coalesced frames', async () => {
-    const event = { type: 'test', properties: { text: '路径' } }
+    const event = { type: 'test', data: { text: '路径' } }
     const encoded = Buffer.from(`data: ${JSON.stringify(event)}\r\n\r\n`)
     const split = encoded.indexOf(Buffer.from('路')) + 1
     const output = await collect(
@@ -31,24 +31,24 @@ describe('native attachment smoke evidence helpers', () => {
         encoded.subarray(0, split),
         encoded.subarray(split, -3),
         encoded.subarray(-3),
-        ': heartbeat\r\n\r\ndata: [DONE]\n\ndata: {"type":"two",\ndata: "properties":{}}\n\n'
+        ': heartbeat\r\n\r\ndata: [DONE]\n\ndata: {"type":"two",\ndata: "data":{}}\n\n'
       )
     )
     expect(output).toEqual([
       { event, bytes: encoded.length - 4 },
-      { event: { type: 'two', properties: {} }, bytes: 43 }
+      { event: { type: 'two', data: {} }, bytes: 37 }
     ])
   })
 
   it('accepts a fragmented PDF-sized event beyond the old 8-million-character client guard', async () => {
-    const frame = `data: ${JSON.stringify({ type: 'message.part.updated', properties: { data: 'A'.repeat(13_200_000) } })}\n\n`
+    const frame = `data: ${JSON.stringify({ type: 'session.tool.success', data: { data: 'A'.repeat(13_200_000) } })}\n\n`
     const output = await collect(chunks(frame.slice(0, 8_100_000), frame.slice(8_100_000)))
     expect(output).toHaveLength(1)
   })
 
   it('enforces the observer limit on both completed and incomplete frames', async () => {
-    await expect(collect(chunks('data: {"properties":"long"}\n\n'), 10)).rejects.toThrow('exceeded')
-    await expect(collect(chunks('data: {"properties":"long"}'), 10)).rejects.toThrow('exceeded')
+    await expect(collect(chunks('data: {"data":"long"}\n\n'), 10)).rejects.toThrow('exceeded')
+    await expect(collect(chunks('data: {"data":"long"}'), 10)).rejects.toThrow('exceeded')
     await expect(collect(chunks('data: {}'))).rejects.toThrow('incomplete frame')
   })
 
@@ -63,16 +63,16 @@ describe('native attachment smoke evidence helpers', () => {
     expect(() => assertTextOnlySummary({ content: 'A'.repeat(1024) })).toThrow('opaque')
   })
 
-  it('does not treat summary=true alone or an errored/empty summary as success', () => {
-    const message = { info: { role: 'assistant', summary: true }, parts: [{ type: 'text', text: 'summary' }] }
-    expect(hasCompletedSummary([message])).toBe(false)
-    expect(hasCompletedSummary([{ ...message, info: { ...message.info, finish: 'stop' } }])).toBe(true)
+  it('requires a completed v2 compaction row with a nonempty summary and no error', () => {
+    const row = { type: 'compaction', status: 'running', summary: 'summary' }
+    expect(hasCompletedSummary([{ row }])).toBe(false)
+    expect(hasCompletedSummary([{ row: { ...row, status: 'completed' } }])).toBe(true)
     expect(
-      hasCompletedSummary([{ ...message, info: { ...message.info, finish: 'error', error: { name: 'APIError' } } }])
+      hasCompletedSummary([
+        { row: { ...row, status: 'failed', error: { type: 'provider.invalid-request', message: 'fixture' } } }
+      ])
     ).toBe(false)
-    expect(
-      hasCompletedSummary([{ info: { ...message.info, finish: 'stop' }, parts: [{ type: 'text', text: '  ' }] }])
-    ).toBe(false)
+    expect(hasCompletedSummary([{ row: { ...row, status: 'completed', summary: '  ' } }])).toBe(false)
   })
 
   it('generates the 9.9MB PDF with valid xref offsets and stream length', () => {

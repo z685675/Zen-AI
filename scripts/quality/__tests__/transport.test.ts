@@ -31,8 +31,8 @@ describe('quality loopback runtime transport fault matrix', () => {
         requests++
         res.writeHead(status, { 'Content-Type': 'text/plain' }).end('sk-private-error-body-do-not-leak')
       })
-      await expect(client.request('/session')).rejects.toMatchObject({ status, zenFailureStage: 'agent-runtime' })
-      await expect(client.request('/session')).rejects.not.toThrow('private-error-body')
+      await expect(client.request('/api/session')).rejects.toMatchObject({ status, zenFailureStage: 'agent-runtime' })
+      await expect(client.request('/api/session')).rejects.not.toThrow('private-error-body')
       expect(requests).toBe(2) // two explicit calls, no automatic retry inside either call
     }
   )
@@ -41,13 +41,13 @@ describe('quality loopback runtime transport fault matrix', () => {
     'does not treat malformed successful JSON as a valid answer (%j)',
     async (body) => {
       const client = await fixture((_req, res) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(body))
-      await expect(client.request('/session')).rejects.toThrow()
+      await expect(client.request('/api/session')).rejects.toThrow()
     }
   )
 
   it('handles fragmented multibyte SSE and coalesced events over actual loopback HTTP', async () => {
     const bytes = Buffer.from(
-      'data: {"type":"message.part.delta","properties":{"delta":"中文"}}\r\n\r\ndata: {"type":"session.idle","properties":{}}\n\n'
+      'data: {"id":"evt_delta","created":1,"type":"session.text.delta","data":{"delta":"中文"}}\r\n\r\ndata: {"id":"evt_ended","created":2,"type":"session.execution.succeeded","data":{}}\n\n'
     )
     const offset = bytes.indexOf(Buffer.from('中')) + 1
     const client = await fixture((_req, res) => {
@@ -59,17 +59,17 @@ describe('quality loopback runtime transport fault matrix', () => {
     const events = []
     for await (const event of client.events(controller.signal)) {
       events.push(event)
-      if (event.type === 'session.idle') break
+      if (event.type === 'session.execution.succeeded') break
     }
-    expect(events.map((event) => event.type)).toEqual(['message.part.delta', 'session.idle'])
-    expect(events[0].properties.delta).toBe('中文')
+    expect(events.map((event) => event.type)).toEqual(['session.text.delta', 'session.execution.succeeded'])
+    expect(events[0].data.delta).toBe('中文')
   })
 
   it('treats partial output then stream end as an interruption, not final completion', async () => {
     const client = await fixture((_req, res) =>
       res
         .writeHead(200, { 'Content-Type': 'text/event-stream' })
-        .end('data: {"type":"message.part.delta","properties":{"delta":"partial"}}\n\n')
+        .end('data: {"id":"evt_delta","created":1,"type":"session.text.delta","data":{"delta":"partial"}}\n\n')
     )
     const events = []
     await expect(

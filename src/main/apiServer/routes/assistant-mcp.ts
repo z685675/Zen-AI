@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 
 import AssistantServer from '@main/mcpServers/assistant'
+import { authorizeNativeFileChange } from '@main/mcpServers/assistantFileSafety'
 import type { AssistantProductOptions } from '@main/mcpServers/assistantProductTools'
 import type { AssistantFileChangeTurn } from '@main/services/agents/services/opencode/fileChanges'
 import { loggerService } from '@main/services/LoggerService'
@@ -121,7 +122,8 @@ async function createSessionEntry(
 const router: express.Router = express.Router({ mergeParams: true })
 
 router.post('/:contextId/file-changes', async (req, res) => {
-  const tracker = contexts.get(req.params.contextId)?.fileChanges
+  const context = contexts.get(req.params.contextId)
+  const tracker = context?.fileChanges
   const turn = tracker && req.get('x-zen-file-change-token') === tracker.token ? tracker.current() : undefined
   if (!turn) {
     res.sendStatus(404)
@@ -138,7 +140,19 @@ router.post('/:contextId/file-changes', async (req, res) => {
     files.length <= 32 &&
     files.every((file) => typeof file === 'string' && file.length <= 4096)
   ) {
-    await turn.begin(callId, files)
+    const product = context?.product
+    if (!context || !product?.approveOverwrite || !product.signal || product.readOnly) {
+      res.sendStatus(403)
+      return
+    }
+    try {
+      for (const file of new Set<string>(files))
+        await authorizeNativeFileChange(file, context.allowedRoots, product.approveOverwrite, product.signal)
+      await turn.begin(callId, files)
+    } catch {
+      res.sendStatus(403)
+      return
+    }
   } else if (action === 'finish') {
     await turn.finish(callId)
   } else {

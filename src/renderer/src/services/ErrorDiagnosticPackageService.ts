@@ -495,7 +495,7 @@ export const exportErrorDiagnosticPackage = async ({
         failureEvents: opencodeEvents.filter((event) => event.event === 'failed'),
         environmentAtExportTime: {
           executable: mainEvidence?.environment?.executables?.opencode,
-          packageVersion: mainEvidence?.environment?.componentVersions?.['opencode-ai'],
+          packageVersion: mainEvidence?.environment?.componentVersions?.['@opencode/cli'],
           snapshotTime: 'export-time'
         },
         notes: [

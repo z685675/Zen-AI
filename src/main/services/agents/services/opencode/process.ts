@@ -2,8 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { isDeepStrictEqual } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import { loggerService } from '@logger'
 import {
@@ -21,18 +20,28 @@ import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
 import { getBinaryPath } from '@main/utils/process'
 import { getRipgrepBinaryPath } from '@main/utils/ripgrep'
+import { OPENCODE_SUBAGENT_CONCURRENCY, OPENCODE_SUBAGENT_TURN_LIMIT } from '@shared/agents/opencodeSubagents'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { app } from 'electron'
 
 import { assertAssistantDataAvailable } from '../dataOperationGate'
 import { buildOpenCodeAuditHeaders } from './audit'
 import { OpenCodeClient } from './client'
-import { assistantMcpAlias, buildOpenCodeEnvironment, OPENCODE_PROVIDER_ID, OPENCODE_VERSION } from './config'
+import {
+  assistantMcpAlias,
+  buildOpenCodeEnvironment,
+  OPENCODE_DATA_DIRECTORY,
+  OPENCODE_PROVIDER_ID,
+  OPENCODE_VERSION,
+  type OpenCodeConfig
+} from './config'
 import { resolveOpenCodeExecutable } from './executable'
 import { AssistantFileChangeStore, AssistantFileChangeTurn } from './fileChanges'
 import { createOpenCodeGateway } from './gateway'
 import { prepareOpenCodeOfflineConfig } from './offline'
+import { assertNoHostOpenCodeConfig, verifyOpenCodeConfigSources } from './startup'
 import { collectRuntimeSecrets, OpenCodeStderr } from './stderr'
+import { assertOpenCodeStorage, openCodeSessionDirectory } from './storage'
 import { getOpenCodeInputDirectory, getOpenCodeTempDirectory } from './workspace'
 
 export { resolveOpenCodeExecutable } from './executable'
@@ -46,14 +55,6 @@ let skillMutation = false
 const shutdownController = new AbortController()
 let shutdown: Promise<void> | undefined
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
-
-function isLightweightConfig(config: unknown): boolean {
-  const permission = (config as { permission?: Record<string, unknown> }).permission
-  return (
-    permission?.mcp__assistant__python_execute === 'deny' ||
-    (permission?.['*'] === 'deny' && permission.bash === 'deny')
-  )
-}
 
 async function waitForRetirement(key: string, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted()
@@ -110,6 +111,7 @@ export class OpenCodeProcess {
   }
   skillsStale = false
   nativeSessionId?: string
+  private turnModel?: OpenCodeConfig['model']
 
   constructor(
     readonly key: string,
@@ -118,10 +120,10 @@ export class OpenCodeProcess {
   ) {}
 
   private get root() {
-    return path.join(getDataPath('OpenCode'), hash(this.key))
+    return openCodeSessionDirectory(this.key, getDataPath(OPENCODE_DATA_DIRECTORY))
   }
   get inputDirectory() {
-    return getOpenCodeInputDirectory(getDataPath('OpenCode'), this.key)
+    return getOpenCodeInputDirectory(getDataPath(OPENCODE_DATA_DIRECTORY), this.key)
   }
   private get bindingPath() {
     return path.join(this.root, 'binding.json')
@@ -151,6 +153,7 @@ export class OpenCodeProcess {
     dailyModel?: string,
     integrationIds: string[] = []
   ): Promise<void> {
+    this.turnModel = (config as OpenCodeConfig).model
     const startupSignal = AbortSignal.any([signal, this.startupController.signal])
     const startup = this.startNative(config, allowedRoots, startupSignal, dailyModel, integrationIds)
     this.startup = startup
@@ -218,10 +221,12 @@ export class OpenCodeProcess {
     this.stage('workspace')
     signal.throwIfAborted()
     await fs.access(this.directory)
+    await assertNoHostOpenCodeConfig()
+    await assertOpenCodeStorage(this.root)
     signal.throwIfAborted()
-    const productConfig = config as { permission?: Record<string, unknown> }
-    const lightweight = isLightweightConfig(config)
-    const readOnly = !lightweight && productConfig.permission?.edit === 'deny'
+    const runtimeConfig = config as OpenCodeConfig
+    const readOnly = runtimeConfig.default_agent === 'plan'
+    const lightweight = runtimeConfig.default_agent === 'zen-lightweight'
     // Plan must also work in a read-only workspace. Runtime housekeeping stays
     // in the app's private data directory; only Build needs workspace scratch.
     const temporaryDirectory = readOnly
@@ -230,7 +235,16 @@ export class OpenCodeProcess {
     await Promise.all(
       [
         temporaryDirectory,
-        ...['home', 'config/opencode', 'managed', 'data', 'cache', 'state'].map((part) => path.join(this.root, part))
+        ...[
+          'home/AppData/Local',
+          'home/AppData/Roaming',
+          'config/opencode',
+          'managed',
+          'data',
+          'cache',
+          'state',
+          'run'
+        ].map((part) => path.join(this.root, part))
       ].map((directory) => fs.mkdir(directory, { recursive: true }))
     )
     signal.throwIfAborted()
@@ -261,9 +275,9 @@ export class OpenCodeProcess {
         allowedTools: lightweight
           ? ['create_file', 'read_document', 'present_files', 'ocr_file', 'web_search']
           : undefined,
-        readNativeSkills: (requestSignal) => this.client.request('/skill', 'GET', undefined, requestSignal),
+        readNativeSkills: (requestSignal) => this.client.skills(requestSignal),
         approveOverwrite: async (file) => {
-          if (productConfig.permission?.edit === 'deny') return false
+          if (readOnly || lightweight) return false
           // Automatic execution is not consent to replace an existing user file.
           const { confirmAssistantFileOverwrite } = await import('./fileApproval')
           return confirmAssistantFileOverwrite(file, this.turnSignal ?? signal)
@@ -280,7 +294,7 @@ export class OpenCodeProcess {
       integrationIds,
       !readOnly && !lightweight ? { token: fileChangeToken, current: () => this.fileChangeTurn } : undefined
     )
-    if (!lightweight)
+    if (!lightweight && !readOnly)
       registerBrowserMcpContext(this.key, (name, input, requestId) =>
         this.gateway?.observeExecutionArguments(`mcp__browser__${name}`, input, requestId)
       )
@@ -295,24 +309,31 @@ export class OpenCodeProcess {
       temporaryDirectory
     )
     signal.throwIfAborted()
-    if (!lightweight) env.OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS = 'true'
     this.recordDiagnostic('search-tool-resolved', {
       bundledSearchAvailable: Boolean(searchBinary)
     })
-    const expected = JSON.parse(JSON.stringify(config)) as Record<string, any>
-    expected.plugin = [pathToFileURL(completionPlugin).href]
+    const expected = structuredClone(runtimeConfig)
+    expected.plugins.push({
+      package: completionPlugin,
+      options: {
+        mode: expected.default_agent,
+        subagentConcurrency: OPENCODE_SUBAGENT_CONCURRENCY,
+        subagentTurnLimit: OPENCODE_SUBAGENT_TURN_LIMIT
+      }
+    })
     for (const id of integrationIds) {
-      const integration = expected.mcp?.[assistantMcpAlias(id)]
+      const integration = expected.mcp?.servers[assistantMcpAlias(id)]
       if (integration) integration.headers['X-Zen-Assistant-Bridge-Token'] = fileChangeToken
     }
-    const assistant = expected.mcp?.mcp__assistant_
+    const assistant = expected.mcp?.servers.mcp__assistant_
     if (!readOnly && !lightweight && assistant?.url && assistant.headers?.Authorization) {
       env.ZEN_FILE_CHANGES_URL = assistant.url.replace(/\/mcp$/, '/file-changes')
       env.ZEN_FILE_CHANGES_AUTH = assistant.headers.Authorization
       env.ZEN_FILE_CHANGES_TOKEN = fileChangeToken
     }
-    const providerOptions = expected.provider[OPENCODE_PROVIDER_ID].options
-    const providerHost = providerOptions.baseURL as string
+    const provider = expected.providers[OPENCODE_PROVIDER_ID]
+    const providerOptions = provider.settings
+    const providerHost = providerOptions.baseURL
     this.stage('local-gateway')
     const gateway = await createOpenCodeGateway(
       providerOptions.baseURL,
@@ -335,10 +356,7 @@ export class OpenCodeProcess {
         // Status callbacks are scoped to the active turn and cannot alter bytes.
         if (id === this.diagnosticId) this.progressListener?.(event, details)
       },
-      dailyModel ??
-        (isZenManagedApiHost(providerHost)
-          ? String(expected.model).slice(`${OPENCODE_PROVIDER_ID}/`.length)
-          : undefined)
+      dailyModel ?? (isZenManagedApiHost(providerHost) ? expected.model.model : undefined)
     )
     if (signal.aborted) {
       gateway.stop()
@@ -353,8 +371,8 @@ export class OpenCodeProcess {
       // Optional audit metadata must not prevent a native task from starting.
       this.recordDiagnostic('client-identity-unavailable')
     }
-    providerOptions.headers = {
-      ...providerOptions.headers,
+    provider.headers = {
+      ...provider.headers,
       'x-zen-runtime-token': this.gateway.token,
       ...buildOpenCodeAuditHeaders(providerHost, auditClientId, app.getVersion(), `${process.platform}-${process.arch}`)
     }
@@ -365,25 +383,28 @@ export class OpenCodeProcess {
       // Disable stderr rather than collect it without all known credential masks.
       this.stderrCollectionFailed = true
     }
-    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(expected)
+    const expectedJson = JSON.stringify(expected)
+    env.OPENCODE_CONFIG_CONTENT = expectedJson
     signal.throwIfAborted()
     this.stage('executable-resolution')
     this.executable = resolveOpenCodeExecutable()
     this.stage('process-spawn')
     const child = spawn(
       this.executable,
-      ['serve', '--hostname=127.0.0.1', '--port=0', '--no-mdns', '--log-level=WARN'],
+      ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0', '--log-level', 'warn'],
       {
         cwd: this.directory,
         env,
         windowsHide: true,
         detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe']
+        stdio: ['pipe', 'pipe', 'pipe']
       }
     )
     this.child = child
     this.childExited = false
     this.recordDiagnostic('process-spawned', { pid: child.pid, executable: this.executable, version: OPENCODE_VERSION })
+    // The child may exit between deciding to close stdin and flushing the pipe.
+    child.stdin?.on('error', () => undefined)
     child.stderr?.on('data', (chunk: Buffer) => {
       if (this.stderrCollectionFailed) return
       try {
@@ -430,9 +451,21 @@ export class OpenCodeProcess {
         const onExit = () => finish(new Error('OpenCode process exited during startup'))
         const onAbort = () => finish(new Error('OpenCode startup cancelled'))
         const onData = (data: Buffer) => {
-          output = (output + data.toString()).slice(-16_384)
-          const match = output.match(/opencode server listening on (http:\/\/127\.0\.0\.1:\d+)/)
-          if (match) finish(undefined, match[1])
+          const lines = (output + data.toString()).split('\n')
+          output = (lines.pop() ?? '').slice(-16_384)
+          for (const line of lines) {
+            let url: unknown
+            try {
+              url = JSON.parse(line)?.url
+            } catch {
+              continue
+            }
+            const match = typeof url === 'string' && /^http:\/\/127\.0\.0\.1:(\d{1,5})$/.exec(url)
+            if (match && Number(match[1]) > 0 && Number(match[1]) <= 65535) {
+              finish(undefined, match[0])
+              return
+            }
+          }
         }
         const finish = (error?: Error, url?: string) => {
           clearTimeout(timeout)
@@ -464,24 +497,37 @@ export class OpenCodeProcess {
       })
       this.client = new OpenCodeClient(address, password, this.directory)
       this.stage('health-check')
-      const health = await this.client.request<{ healthy: boolean; version: string }>(
-        '/global/health',
-        'GET',
-        undefined,
-        signal
-      )
-      this.observedVersion = health.version
-      this.recordDiagnostic('process-health', {
-        healthy: health.healthy,
-        observedVersion: health.version,
-        expectedVersion: OPENCODE_VERSION
-      })
-      if (!health.healthy || health.version !== OPENCODE_VERSION) throw new Error('Unexpected OpenCode runtime version')
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+      let health: { version?: unknown; pid?: unknown }
+      for (;;) {
+        try {
+          health = await this.client.request<typeof health>('/api/info', 'GET', undefined, deadline)
+          break
+        } catch (error) {
+          if ((error as { status?: number }).status !== 503) throw error
+          await delay(100, undefined, { signal: deadline })
+        }
+      }
+      const version = typeof health?.version === 'string' ? health.version : undefined
+      const healthy = health?.pid === child.pid && version === OPENCODE_VERSION
+      this.observedVersion = version
+      this.recordDiagnostic('process-health', { healthy, observedVersion: version, expectedVersion: OPENCODE_VERSION })
+      if (!healthy) throw new Error('Unexpected OpenCode runtime version or process identity')
       this.stage('configuration-check')
-      const effective = await this.client.request<Record<string, any>>('/config', 'GET', undefined, signal)
-      for (const key of ['provider', 'mcp', 'permission', 'skills', 'enabled_providers', 'plugin']) {
-        if (!isDeepStrictEqual(effective[key], expected[key]))
-          throw new Error(`OpenCode managed configuration override detected: ${key}`)
+      const sources = await this.client.request<unknown>('/api/config', 'GET', undefined, signal)
+      verifyOpenCodeConfigSources(sources, env.OPENCODE_CONFIG_DIR!, expectedJson)
+      this.stage('plugin-check')
+      for (;;) {
+        const plugins = await this.client.request<{ data: { id: string; state: { status: string } }[] }>(
+          '/api/plugin',
+          'GET',
+          undefined,
+          deadline
+        )
+        const plugin = plugins.data.find(({ id }) => id === 'zen.completion-guard')
+        if (plugin?.state.status === 'active') break
+        if (plugin?.state.status === 'failed') throw new Error('OpenCode could not load the Zen permission plugin')
+        await delay(100, undefined, { signal: deadline })
       }
       this.stage('history-binding')
       const binding = await fs
@@ -493,7 +539,8 @@ export class OpenCodeProcess {
         })
       if (binding && binding.directory !== this.directory)
         throw new Error('New assistant workspace changed; original history was not reset')
-      if (binding && typeof binding.id !== 'string') throw new Error('Invalid new assistant session binding')
+      if (binding && (typeof binding.id !== 'string' || !binding.version.startsWith('2.')))
+        throw new Error('Invalid new assistant session binding')
       this.nativeSessionId = binding?.id
       signal.throwIfAborted()
       this.stage('ready')
@@ -503,17 +550,22 @@ export class OpenCodeProcess {
     }
   }
 
-  async session(signal: AbortSignal): Promise<string> {
+  async configureTurn(id: string, agent: string, signal: AbortSignal) {
+    await this.client.switchAgent(id, agent, signal)
+    if (this.turnModel) {
+      const { model, providerID, variant } = this.turnModel
+      await this.client.switchModel(id, { providerID, id: model, variant }, signal)
+    }
+  }
+
+  async session(signal: AbortSignal, beforeBinding?: (nativeId: string) => Promise<void>): Promise<string> {
     if (this.nativeSessionId) {
-      await this.client.request(`/session/${encodeURIComponent(this.nativeSessionId)}`, 'GET', undefined, signal)
+      await this.client.request(`/api/session/${encodeURIComponent(this.nativeSessionId)}`, 'GET', undefined, signal)
       return this.nativeSessionId
     }
-    const native = await this.client.request<{ id: string }>(
-      '/session',
-      'POST',
-      { title: 'Zen AI New Assistant' },
-      signal
-    )
+    const native = await this.client.createSession('Zen AI New Assistant', signal)
+    await beforeBinding?.(native.id)
+    signal.throwIfAborted()
     await this.bindSession(native.id)
     return native.id
   }
@@ -567,12 +619,16 @@ export class OpenCodeProcess {
     this.progressListener = listener
   }
 
-  observeToolArguments(toolCallId: string, toolName: string, input: unknown) {
+  observeToolArguments(toolCallId: string, toolName: string, input: unknown, nativeToolCallId?: string) {
     try {
-      this.gateway?.observeNativeToolArguments(toolCallId, toolName, input)
+      this.gateway?.observeNativeToolArguments(toolCallId, toolName, input, nativeToolCallId)
     } catch {
       /* Audit failure must not interrupt the native task. */
     }
+  }
+
+  observeNestedToolArguments(callId: string, index: number, toolName: string, input: unknown) {
+    this.gateway?.observeNestedToolArguments(callId, index, toolName, input)
   }
 
   stop(reason = 'requested-stop'): void {
@@ -594,31 +650,38 @@ export class OpenCodeProcess {
     void exited.then(() => {
       if (retiring.get(this.key) === exited) retiring.delete(this.key)
     })
-    if (process.platform === 'win32') {
-      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-      const fallbackKill = () => {
-        if (!this.childExited) child.kill()
-      }
-      killer.once('error', fallbackKill)
-      killer.once('exit', (code) => {
-        if (code !== 0) fallbackKill()
-      })
-    } else {
-      try {
-        process.kill(-pid, 'SIGTERM')
-      } catch {
-        this.child?.kill()
-      }
-      const timer = setTimeout(() => {
-        try {
-          process.kill(-pid, 'SIGKILL')
-        } catch {
-          /* Already stopped. */
+    const terminate = () => {
+      if (this.childExited) return
+      if (process.platform === 'win32') {
+        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        const fallbackKill = () => {
+          if (!this.childExited) child.kill()
         }
-      }, 1500)
-      child.once('exit', () => clearTimeout(timer))
-      timer.unref()
+        killer.once('error', fallbackKill)
+        killer.once('exit', (code) => {
+          if (code !== 0) fallbackKill()
+        })
+      } else {
+        try {
+          process.kill(-pid, 'SIGTERM')
+        } catch {
+          this.child?.kill()
+        }
+        const timer = setTimeout(() => {
+          try {
+            process.kill(-pid, 'SIGKILL')
+          } catch {
+            /* Already stopped. */
+          }
+        }, 1500)
+        child.once('exit', () => clearTimeout(timer))
+        timer.unref()
+      }
     }
+    const gracePeriod = setTimeout(terminate, 1500)
+    child.once('exit', () => clearTimeout(gracePeriod))
+    gracePeriod.unref()
+    child.stdin?.end()
   }
 }
 
@@ -654,7 +717,7 @@ export async function getOpenCodeProcess(
         runtime.configHash !== configHash ||
         runtime.directory !== directory ||
         !touchAssistantMcpContext(key) ||
-        (!isLightweightConfig(config) && !touchBrowserMcpContext(key)))
+        ((config as OpenCodeConfig).default_agent === 'build' && !touchBrowserMcpContext(key)))
     ) {
       await runtime.stopAndWait()
       runtime = undefined
@@ -736,7 +799,7 @@ export async function inspectOpenCodeSkills(key: string) {
   if (!runtime.ready || !runtime.client)
     return { status: 'starting' as const, refreshRequired: runtime.skillsStale, skills: [] }
   try {
-    const value = await runtime.client.request<unknown>('/skill', 'GET', undefined, AbortSignal.timeout(3000))
+    const value = await runtime.client.skills(AbortSignal.timeout(3000))
     if (!Array.isArray(value)) throw new Error('Unexpected native inventory')
     return {
       status: 'observed' as const,
@@ -781,8 +844,9 @@ export async function copyOpenCodeHistory(sourceKey: string, targetKey: string):
     await processes.get(targetKey)?.stopAndWait()
     await waitForRetirement(sourceKey)
     await waitForRetirement(targetKey)
-    const source = path.join(getDataPath('OpenCode'), hash(sourceKey))
-    const target = path.join(getDataPath('OpenCode'), hash(targetKey))
+    const source = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(sourceKey))
+    const target = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(targetKey))
+    await assertOpenCodeStorage(source)
     // mkdir without recursive fails if the destination already contains history.
     await fs.mkdir(target)
     await fs.cp(path.join(source, 'data'), path.join(target, 'data'), {
@@ -807,8 +871,8 @@ export async function archiveOpenCodeSession(key: string, afterArchive?: () => P
     const runtime = processes.get(key)
     await runtime?.stopAndWait()
     await waitForRetirement(key)
-    const root = path.join(getDataPath('OpenCode'), hash(key))
-    const archive = path.join(getDataPath('OpenCode'), `archived-${hash(key)}-${randomUUID()}`)
+    const root = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(key))
+    const archive = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), `archived-${hash(key)}-${randomUUID()}`)
     let moved = false
     // Both paths are fixed descendants of the app-owned OpenCode data folder.
     for (let attempt = 0; ; attempt++) {

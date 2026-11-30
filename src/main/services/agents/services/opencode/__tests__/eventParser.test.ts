@@ -2,28 +2,29 @@ import { describe, expect, it } from 'vitest'
 
 import { OPENCODE_EVENT_MAX_BYTES, OpenCodeEventParser } from '../eventParser'
 
-const frame = (text = '你好') => `data: ${JSON.stringify({ type: 'test', properties: { text } })}\n\n`
+const frame = (text = '你好') =>
+  `data: ${JSON.stringify({ id: 'evt_fixture', created: 1, type: 'test', data: { text } })}\n\n`
 
 describe('OpenCode bounded incremental SSE framing', () => {
   it('ignores an initial UTF-8 BOM even when its bytes are fragmented', () => {
     const parser = new OpenCodeEventParser()
     const bytes = Buffer.from(`\uFEFF${frame()}`)
     expect([...bytes].flatMap((byte) => [...parser.push(new Uint8Array([byte]))])).toEqual([
-      { type: 'test', properties: { text: '你好' } }
+      { id: 'evt_fixture', created: 1, type: 'test', data: { text: '你好' } }
     ])
   })
   it.each(['\n', '\r\n', '\r'])('handles %j delimiters split at every byte', (separator) => {
     const parser = new OpenCodeEventParser()
     const bytes = Buffer.from(
-      ': heartbeat\nevent: message\ndata: {"type":"test",\ndata: "properties":{"text":"你好"}}\n\n'.replaceAll(
+      ': heartbeat\nevent: message\ndata: {"id":"evt_fixture","created":1,"type":"test",\ndata: "data":{"text":"你好"}}\n\n'.replaceAll(
         '\n',
         separator
       ) + frame('next').replaceAll('\n', separator)
     )
     const events = [...bytes].flatMap((byte) => [...parser.push(new Uint8Array([byte]))])
     expect(events).toEqual([
-      { type: 'test', properties: { text: '你好' } },
-      { type: 'test', properties: { text: 'next' } }
+      { id: 'evt_fixture', created: 1, type: 'test', data: { text: '你好' } },
+      { id: 'evt_fixture', created: 1, type: 'test', data: { text: 'next' } }
     ])
   })
 
@@ -59,7 +60,7 @@ describe('OpenCode bounded incremental SSE framing', () => {
     expect([...parser.push(Buffer.from('\n'))]).toHaveLength(1)
   })
 
-  it.each(['private-attachment-secret', '{"type":"event","properties":null}'])(
+  it.each(['private-attachment-secret', '{"id":"evt_fixture","created":1,"type":"event","data":null}'])(
     'reports malformed data without leaking payload: %s',
     (data) => {
       expect(() => [...new OpenCodeEventParser().push(Buffer.from(`data: ${data}\n\n`))]).toThrow(

@@ -26,15 +26,12 @@ export class OpenCodeTurnInput {
   constructor(
     readonly sessionId: string,
     readonly turnId: string,
-    private client: Pick<OpenCodeClient, 'request'>,
+    private client: Pick<OpenCodeClient, 'prompt' | 'messages' | 'inbox'>,
     private nativeSessionId: string,
-    private body: Record<string, unknown>,
     private signal: AbortSignal,
     private observe: (receipt: AgentInputReceipt) => void = () => {},
     private prepareText: (text: string) => Promise<string> = async (text) => text
   ) {
-    // Receipts can outlive the run; do not retain the original attachment data.
-    this.body = { agent: body.agent, model: body.model, system: body.system }
     this.latest = turnId
     turns.set(sessionId, this)
   }
@@ -63,7 +60,7 @@ export class OpenCodeTurnInput {
     // An internal continuation includes all user additions admitted before it.
     // Receipt application still waits for an assistant replying to that parent.
     this.continuations.set(messageId, this.latest)
-    if (messageId > this.latest) this.latest = messageId
+    this.latest = messageId
   }
 
   async submit(input: AgentRunInput): Promise<AgentInputReceipt> {
@@ -100,23 +97,21 @@ export class OpenCodeTurnInput {
           return
         }
         dispatched = true
-        await this.client.request(
-          `/session/${this.nativeSessionId}/prompt_async`,
-          'POST',
+        await this.client.prompt(
+          this.nativeSessionId,
           {
-            ...this.body,
-            messageID: receipt.nativeMessageId,
-            parts: [
-              { type: 'text', text },
-              ...(input.images ?? []).map((image) => ({
-                type: 'file',
-                mime: image.media_type,
-                url: `data:${image.media_type};base64,${image.data}`
-              }))
-            ]
+            id: receipt.nativeMessageId!,
+            text,
+            files: (input.images ?? []).map((image) => ({
+              uri: 'data:' + image.media_type + ';base64,' + image.data
+            })),
+            metadata: { zenSteered: true },
+            delivery: 'steer',
+            resume: false
           },
           this.signal
         )
+
         if (receipt.state === 'uncertain') receipt.state = 'accepted'
         delete receipt.code
         if (receipt.nativeMessageId! > this.latest) this.latest = receipt.nativeMessageId!
@@ -139,36 +134,42 @@ export class OpenCodeTurnInput {
     if (!entry) return { id, state: 'rejected', code: 'not_running' }
     if (['applied', 'deferred'].includes(entry.receipt.state)) return { ...entry.receipt }
     try {
-      const messages = await this.client.request<Array<{ info: { id: string; parentID?: string; role?: string } }>>(
-        `/session/${this.nativeSessionId}/message`
+      const [messages, inbox] = await Promise.all([
+        this.client.messages(this.nativeSessionId),
+        this.client.inbox(this.nativeSessionId)
+      ])
+      this.reconcile(
+        messages,
+        !this.open || this.signal.aborted,
+        inbox.map(({ id }) => id)
       )
-      this.reconcile(messages, !this.open || this.signal.aborted)
     } catch {
       /* Keep ambiguous delivery visible; do not repeat a side effect. */
     }
     return { ...entry.receipt }
   }
 
-  reconcile(messages: Array<{ info: { id: string; parentID?: string; role?: string } }>, finished = false) {
-    const ids = new Set(messages.map((message) => message.info.id))
-    const delivered = new Set([...this.entries.values()].map((entry) => entry.receipt.nativeMessageId))
-    const parents = messages
-      .filter((message) => message.info.role === 'assistant')
-      .map((message) => {
-        let parent = message.info.parentID
-        while (parent && this.continuations.has(parent)) parent = this.continuations.get(parent)
-        return parent
-      })
-      .filter((parent): parent is string => Boolean(parent && delivered.has(parent)))
-      .sort()
-    const latestParent = parents.at(-1)
+  reconcile(
+    messages: Array<{ info: { id: string; parentID?: string; role?: string } }>,
+    finished = false,
+    queued: string[] = []
+  ) {
+    const positions = new Map(messages.map((message, index) => [message.info.id, index]))
+    const appliedThrough = messages.reduce((last, { info }) => {
+      if (info.role !== 'assistant') return last
+      let parent = info.parentID
+      while (parent && this.continuations.has(parent)) parent = this.continuations.get(parent)
+      return Math.max(last, positions.get(parent ?? '') ?? -1)
+    }, -1)
     for (const entry of this.entries.values()) {
       if (entry.receipt.state === 'applied') continue
-      if (!ids.has(entry.receipt.nativeMessageId!)) continue
+      const id = entry.receipt.nativeMessageId!
+      const position = positions.get(id)
+      if (position === undefined && !queued.includes(id) && entry.receipt.state !== 'accepted') continue
       entry.receipt.state =
-        latestParent && entry.receipt.nativeMessageId! <= latestParent ? 'applied' : finished ? 'deferred' : 'accepted'
+        position !== undefined && position <= appliedThrough ? 'applied' : finished ? 'deferred' : 'accepted'
       delete entry.receipt.code
-      if (entry.receipt.nativeMessageId! > this.latest) this.latest = entry.receipt.nativeMessageId!
+      if (id > this.latest) this.latest = id
     }
   }
 
@@ -178,7 +179,6 @@ export class OpenCodeTurnInput {
 
   close() {
     this.open = this.accepting = false
-    this.body = {}
     this.observe = () => {}
     this.prepareText = async (text) => text
     if (turns.get(this.sessionId) === this) turns.delete(this.sessionId)

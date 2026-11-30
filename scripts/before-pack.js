@@ -57,19 +57,7 @@ const packages = [
   '@openai/codex-linux-arm64',
   '@openai/codex-linux-x64',
   '@openai/codex-win32-arm64',
-  '@openai/codex-win32-x64',
-  'opencode-windows-arm64',
-  'opencode-windows-x64',
-  'opencode-windows-x64-baseline',
-  'opencode-darwin-arm64',
-  'opencode-darwin-x64',
-  'opencode-darwin-x64-baseline',
-  'opencode-linux-arm64',
-  'opencode-linux-x64',
-  'opencode-linux-x64-baseline',
-  'opencode-linux-arm64-musl',
-  'opencode-linux-x64-musl',
-  'opencode-linux-x64-baseline-musl'
+  '@openai/codex-win32-x64'
 ]
 
 const platformToArch = {
@@ -134,10 +122,8 @@ exports.default = async function (context) {
 
   await downloadPackages()
 
-  // Config initialization otherwise performs a detached npm install even in
-  // pure mode. Stage the complete pinned production tree at build time.
-  const opencodeRuntime = path.join(__dirname, '..', 'resources', 'opencode-runtime')
-  execSync('npm ci --omit=dev --ignore-scripts --no-audit --no-fund', { cwd: opencodeRuntime, stdio: 'inherit' })
+  // Prepare the pinned plugin tree as part of packaging. The app only loads its local entry.
+  execSync('pnpm runtime:opencode', { cwd: path.join(__dirname, '..'), stdio: 'inherit' })
   generateOpenCodeLicenses()
 
   const excludePackages = async (packagesToExclude) => {
@@ -152,10 +138,7 @@ exports.default = async function (context) {
     context.packager.config.files[0].filter = filters
   }
 
-  const matchesTarget = (p, cpu) =>
-    p.startsWith('opencode-')
-      ? p === `opencode-${platform === 'win32' ? 'windows' : platform}-${cpu}${cpu === 'x64' ? '-baseline' : ''}`
-      : p.includes(cpu) && p.includes(platform)
+  const matchesTarget = (p, cpu) => p.includes(cpu) && p.includes(platform)
   const arm64KeepPackages = packages.filter((p) => matchesTarget(p, 'arm64'))
   const arm64ExcludePackages = packages
     .filter((p) => !arm64KeepPackages.includes(p))
