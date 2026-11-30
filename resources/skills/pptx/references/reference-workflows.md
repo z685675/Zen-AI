@@ -1,6 +1,10 @@
 # PPTX reference workflows
 
-## Reference-Style Workflow
+## HTML Reference-Style Workflow
+
+For a new topic based on supplied visual material, follow the HTML workflow in the PPTX Skill. Inspect a reference PPTX with the thumbnail option, or review the supplied screenshot with vision. Use the returned design language and brand assets to guide the new deck. The built-in style reference workflow below applies when the HTML tools are unavailable.
+
+## Built-in Reference-Style Workflow
 
 - Treat natural requests such as "按这份 PPT 的风格生成", "参考第 6 页的感觉", or "做成这张截图的感觉" as an approximate reference-style request. The user does not need to know `pptx_style_reference`, `adaptive-design`, or a Skill name. Calling a file a "模板" in an otherwise style-oriented request does not by itself require mechanical page cloning. Use native reuse only when the user asks to retain masters, layouts, placeholders, editable source objects, or selected source pages.
 - Pass the authorized local reference through `pptx_style_reference: { file_path, slide_number? }` when calling `mcp__assistant__create_file`. Use `slide_number` when one page is the intended exemplar; omit it when the whole deck should inform the aggregate profile.

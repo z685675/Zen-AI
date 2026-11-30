@@ -15,6 +15,7 @@ import {
   registerBrowserMcpContext,
   touchBrowserMcpContext
 } from '@main/apiServer/routes/browser-mcp'
+import type { AssistantPptxDelivery } from '@main/mcpServers/assistantProductTools'
 import { configManager } from '@main/services/ConfigManager'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
@@ -94,6 +95,7 @@ export class OpenCodeProcess {
   private idleTimer?: ReturnType<typeof setTimeout>
   private gateway?: Awaited<ReturnType<typeof createOpenCodeGateway>>
   private progressListener?: (event: string, details: Record<string, unknown>) => void
+  private pptxDeliveryListener?: (file: AssistantPptxDelivery) => void
   private turnSignal?: AbortSignal
   private diagnosticId?: string
   private lastToolInputLogAt = 0
@@ -269,7 +271,14 @@ export class OpenCodeProcess {
           return getTurnSignal()
         },
         readOnly,
+        vision:
+          runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.models?.[
+            runtimeConfig.model?.model
+          ]?.capabilities?.input?.includes('image'),
         onFileWrite: async (file, backup) => this.fileChangeTurn?.productWrite(file, backup),
+        onPptxExport: (file) => {
+          if (this.fileChangeTurn && !this.turnSignal?.aborted) this.pptxDeliveryListener?.(file)
+        },
         onFileBackup: async (file, backup) => this.fileChangeTurn?.backedUp(file, backup),
         onFilesPresented: async (files) => this.fileChangeTurn?.presented(files),
         allowedTools: lightweight
@@ -619,6 +628,10 @@ export class OpenCodeProcess {
     this.progressListener = listener
   }
 
+  setPptxDeliveryListener(listener: ((file: AssistantPptxDelivery) => void) | undefined) {
+    this.pptxDeliveryListener = listener
+  }
+
   observeToolArguments(toolCallId: string, toolName: string, input: unknown, nativeToolCallId?: string) {
     try {
       this.gateway?.observeNativeToolArguments(toolCallId, toolName, input, nativeToolCallId)
@@ -637,6 +650,7 @@ export class OpenCodeProcess {
     this.closed = true
     this.startupController.abort(new DOMException('OpenCode process stopped', 'AbortError'))
     this.progressListener = undefined
+    this.pptxDeliveryListener = undefined
     this.gateway?.stop()
     clearTimeout(this.idleTimer)
     cleanupAssistantMcpContext(this.key)

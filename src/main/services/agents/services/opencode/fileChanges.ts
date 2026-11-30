@@ -53,7 +53,11 @@ async function canonicalFile(file: string, roots: string[]) {
 }
 
 function isUserFile(file: string) {
-  return !file.split(/[\\/]/).some((part) => ['.agents', '.git', '.zen-backups'].includes(part.toLowerCase()))
+  const parts = file.toLowerCase().split(/[\\/]/)
+  return !parts.some(
+    (part, index) =>
+      ['.agents', '.git', '.zen-backups'].includes(part) || (part === '.zen-slides' && parts[index + 1] === '_preview')
+  )
 }
 
 async function previewText(file: string, size: number) {

@@ -56,6 +56,7 @@ export default defineConfig([
       'packages/image-canvas/**',
       'resources/image-canvas/**',
       'resources/image-workbench/**',
+      'resources/pptx-renderer/dom-to-pptx.bundle.js',
       'node_modules/**',
       'build/**',
       'dist/**',

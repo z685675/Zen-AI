@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 
 import { loggerService } from '@logger'
@@ -273,6 +274,14 @@ export default class OpenCodeService implements AgentServiceInterface {
       timing.preparationMs = performance.now() - startedAt
       deadline.progress()
       runtime.setDiagnosticOperation(options?.diagnosticId, signal)
+      runtime.setPptxDeliveryListener?.((file) => {
+        // Code Mode keeps nested calls' inputs, without the MCP result needed by the existing file card.
+        const toolCallId = 'pptx-delivery:' + randomUUID()
+        const toolName = 'mcp__assistant__present_files'
+        const input = { file_paths: [file.path] }
+        emit({ type: 'tool-call', toolCallId, toolName, input })
+        emit({ type: 'tool-result', toolCallId, toolName, input, output: { status: 'ready', files: [file] } })
+      })
       runtime.setProgressListener((event, details) => {
         if (event === 'usage-observed') usageTotals.observe(details as unknown as OpenCodeUsageObservation)
         timing.transport(event, details)
@@ -965,6 +974,7 @@ export default class OpenCodeService implements AgentServiceInterface {
       eventController.abort('turn finished')
       signal.removeEventListener('abort', cancel)
       runtime?.setProgressListener(undefined)
+      runtime?.setPptxDeliveryListener?.(undefined)
       try {
         await runtime?.finishTurn?.()
       } finally {
