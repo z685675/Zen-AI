@@ -117,8 +117,7 @@ describe('provider utils', () => {
       getEffectiveAnthropicCacheControl(createProvider({ type: 'anthropic' }), { id: 'claude-sonnet-4-6' } as any)
     ).toEqual({
       tokenThreshold: 2048,
-      cacheSystemMessage: true,
-      cacheLastNMessages: 1
+      cacheSystemMessage: true
     })
 
     expect(
@@ -127,16 +126,14 @@ describe('provider utils', () => {
           type: 'anthropic',
           anthropicCacheControl: {
             tokenThreshold: 0,
-            cacheSystemMessage: false,
-            cacheLastNMessages: 3
+            cacheSystemMessage: false
           }
         }),
         { id: 'claude-opus-4-5' } as any
       )
     ).toEqual({
       tokenThreshold: 0,
-      cacheSystemMessage: false,
-      cacheLastNMessages: 3
+      cacheSystemMessage: false
     })
 
     expect(
@@ -149,8 +146,7 @@ describe('provider utils', () => {
       )
     ).toEqual({
       tokenThreshold: 2048,
-      cacheSystemMessage: true,
-      cacheLastNMessages: 1
+      cacheSystemMessage: true
     })
   })
 

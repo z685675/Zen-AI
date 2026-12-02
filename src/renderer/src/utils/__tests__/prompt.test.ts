@@ -1,8 +1,10 @@
 import { configureStore } from '@reduxjs/toolkit'
 import type { Assistant, MCPTool, Model } from '@renderer/types'
+import type { ModelMessage } from 'ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  appendTextToLastUserMessage,
   AvailableTools,
   buildSystemPromptWithThinkTool,
   buildSystemPromptWithTools,
@@ -103,6 +105,32 @@ describe('prompt utils', () => {
     expect(result).toContain('Model=Super-Model-X')
     expect(result).not.toContain('{{')
   })
+
+  it('keeps a chat system prompt stable while live time changes', async () => {
+    const prompt = 'Time={{time}} DateTime={{datetime}}'
+    const start = await replacePromptVariables(prompt, undefined, { stableTime: true })
+    vi.setSystemTime(new Date(mockDate.getTime() + 5 * 60_000))
+    expect(await replacePromptVariables(prompt, undefined, { stableTime: true })).toBe(start)
+    expect(start).toContain('<current-time>')
+    expect(await replacePromptVariables(prompt)).not.toContain('<current-time>')
+  })
+
+  it.each([['question'], [[{ type: 'text' as const, text: 'question' }]]] as const)(
+    'appends resource excerpts to the latest user content and keeps the previous messages',
+    (content) => {
+      const earlier: ModelMessage = { role: 'system', content: 'system' }
+      const latest: ModelMessage = { role: 'user', content: typeof content === 'string' ? content : [...content] }
+      const originalContent = latest.content
+      const previousUser: ModelMessage = { role: 'user', content: 'old question' }
+      const messages = [earlier, previousUser, latest]
+      const result = appendTextToLastUserMessage(messages, '<local-resource-context>source</local-resource-context>')
+      expect(result.map((message) => message.role)).toEqual(['system', 'user', 'user'])
+      expect(result[0]).toBe(earlier)
+      expect(result[1]).toBe(previousUser)
+      expect(JSON.stringify(result[2].content)).toContain('<local-resource-context>')
+      expect(latest.content).toBe(originalContent)
+    }
+  )
 
   it('uses fallback values when system APIs fail', async () => {
     mockApi.system.getDeviceType.mockRejectedValue(new Error('API Error'))

@@ -25,6 +25,13 @@ describe('webSearchToolWithPreExtractedKeywords', () => {
   it('always preserves the prepared user query', async () => {
     const originalQuery = '请总结最近6小时内最值得关注的5条中国财经新闻，并说明发布时间和来源。'
     const webSearchTool = webSearchToolWithPreExtractedKeywords('auto-free', { question: [originalQuery] }, 'request-1')
+    const nextTool = webSearchToolWithPreExtractedKeywords(
+      'auto-free',
+      { question: ['different question'] },
+      'request-2'
+    )
+    expect(nextTool.description).toBe(webSearchTool.description)
+    expect(webSearchTool.description).not.toContain(originalQuery)
 
     await webSearchTool.execute(
       {},

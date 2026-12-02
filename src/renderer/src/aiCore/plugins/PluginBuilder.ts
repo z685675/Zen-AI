@@ -91,7 +91,7 @@ export function buildPlugins({
 
   const anthropicCacheControl = getEffectiveAnthropicCacheControl(provider, model)
   if (anthropicCacheControl?.tokenThreshold) {
-    plugins.push(createAnthropicCachePlugin(anthropicCacheControl))
+    plugins.push(createAnthropicCachePlugin(anthropicCacheControl, config.cacheExtensionAttempt))
   }
 
   const geminiCacheControl = getEffectiveGeminiCacheControl(provider, model)

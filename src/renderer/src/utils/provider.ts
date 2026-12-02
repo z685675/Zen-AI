@@ -260,7 +260,6 @@ export function getModelCachePathLabel(
   return undefined
 }
 
-const DEFAULT_ANTHROPIC_CACHE_LAST_N_MESSAGES = 1
 const DEFAULT_ANTHROPIC_CACHE_SYSTEM_MESSAGE = true
 const DEFAULT_GEMINI_CACHE_TTL_SECONDS = 3600
 const DEFAULT_GEMINI_CACHE_EARLY_MESSAGES = 2
@@ -302,9 +301,9 @@ export const getRecommendedAnthropicCacheThreshold = (model?: Pick<Model, 'id'>)
 
 export const getEffectiveAnthropicCacheControl = (
   provider: Provider,
-  model?: Pick<Model, 'id'>
+  model?: Pick<Model, 'id' | 'endpoint_type'>
 ): AnthropicCacheControlSettings | undefined => {
-  const endpointType = resolveModelEndpointType(model as Pick<Model, 'endpoint_type'> | undefined)
+  const endpointType = resolveModelEndpointType(model)
 
   if (endpointType && endpointType !== 'anthropic') {
     return undefined
@@ -316,8 +315,7 @@ export const getEffectiveAnthropicCacheControl = (
 
   return {
     tokenThreshold: provider.anthropicCacheControl?.tokenThreshold ?? getRecommendedAnthropicCacheThreshold(model),
-    cacheSystemMessage: provider.anthropicCacheControl?.cacheSystemMessage ?? DEFAULT_ANTHROPIC_CACHE_SYSTEM_MESSAGE,
-    cacheLastNMessages: provider.anthropicCacheControl?.cacheLastNMessages ?? DEFAULT_ANTHROPIC_CACHE_LAST_N_MESSAGES
+    cacheSystemMessage: provider.anthropicCacheControl?.cacheSystemMessage ?? DEFAULT_ANTHROPIC_CACHE_SYSTEM_MESSAGE
   }
 }
 

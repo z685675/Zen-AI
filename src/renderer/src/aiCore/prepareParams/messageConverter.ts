@@ -379,22 +379,10 @@ export async function convertMessagesToSdkMessages(messages: Message[], model: M
   const isVision = isVisionModel(model)
   const documentVisualBudget: DocumentVisualBudget = { remaining: MAX_DIRECT_DOCUMENT_VISUAL_PARTS }
 
-  // Convert the newest messages first so a follow-up can still inspect the
-  // most recent workbook/PDF when older turns contain many embedded images.
-  // The converted messages are emitted in their original order below.
-  const convertedByMessageId = new Map<string, ModelMessage[]>()
-  for (const message of [...messages].reverse()) {
-    // Keep visual evidence attached to every historical user message. The
-    // previous implementation only sent embedded document images and PDF
-    // page screenshots from the latest user message, so a follow-up such as
-    // “what did the chart in the file above mean?” lost the chart entirely.
-    // Context compaction still protects the request budget; compacted history
-    // is represented by structured text and visual checkpoint evidence.
-    const sdkMessage = await convertMessageToSdkParam(message, isVision, model, true, documentVisualBudget)
-    convertedByMessageId.set(message.id, Array.isArray(sdkMessage) ? sdkMessage : [sdkMessage])
-  }
+  // Appended turns must not take visual slots away from cached history.
   for (const message of messages) {
-    sdkMessages.push(...(convertedByMessageId.get(message.id) ?? []))
+    const sdkMessage = await convertMessageToSdkParam(message, isVision, model, true, documentVisualBudget)
+    sdkMessages.push(...(Array.isArray(sdkMessage) ? sdkMessage : [sdkMessage]))
   }
   // Special handling for vison models
   // These models support multi-turn conversations but need images from previous assistant messages

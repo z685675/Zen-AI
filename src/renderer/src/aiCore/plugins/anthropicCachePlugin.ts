@@ -1,214 +1,172 @@
 /**
- * Anthropic Prompt Caching Middleware
- * @see https://ai-sdk.dev/providers/ai-sdk-providers/anthropic#cache-control
+ * Anthropic prompt caching with fixed system/memory anchors and a rolling tail.
  */
-import type { LanguageModelV3Message } from '@ai-sdk/provider'
+import type { LanguageModelV3Message, SharedV3ProviderOptions } from '@ai-sdk/provider'
 import { definePlugin } from '@cherrystudio/ai-core/core/plugins'
 import { estimateTextTokens } from '@renderer/services/TokenService'
 import type { AnthropicCacheControlSettings } from '@renderer/types/provider'
 import type { LanguageModelMiddleware } from 'ai'
 
-const cacheProviderOptions = {
-  anthropic: { cacheControl: { type: 'ephemeral' } }
+import type { CacheExtensionAttempt } from '../promptCache'
+
+export const ANTHROPIC_EXTENDED_TTL_MIN_TOKENS = 16_384
+const CACHE_EXTENSION = 'no_anthropic_1h_ttl'
+
+function estimatePromptTokens(prompt: LanguageModelV3Message[]): number {
+  return prompt.reduce((total, message) => {
+    if (message.role === 'system') return total + estimateTextTokens(message.content)
+    return (
+      total +
+      message.content.reduce((sum, part) => {
+        if (part.type === 'text') return sum + estimateTextTokens(part.text)
+        if (part.type === 'tool-call') return sum + estimateTextTokens(JSON.stringify(part.input) ?? '')
+        if (part.type === 'tool-result') return sum + estimateTextTokens(JSON.stringify(part.output))
+        return sum
+      }, 0)
+    )
+  }, 0)
 }
 
-// Anthropic prompt caching works best with a small number of stable breakpoints.
-const MAX_CACHE_BREAKPOINTS = 4
-
-export type CacheCandidate = {
-  index: number
-  contentParts: number
-}
-
-function estimateContentTokens(content: LanguageModelV3Message['content']): number {
-  if (typeof content === 'string') return estimateTextTokens(content)
-  if (Array.isArray(content)) {
-    return content.reduce((acc, part) => {
-      if (part.type === 'text') {
-        return acc + estimateTextTokens(part.text)
-      }
-      return acc
-    }, 0)
-  }
-  return 0
-}
-
-function countContentParts(content: LanguageModelV3Message['content']): number {
-  if (typeof content === 'string') {
-    return content.trim() ? 1 : 0
-  }
-  if (Array.isArray(content)) {
-    return content.length
-  }
-  return 0
-}
-
-function markMessageForCache(messages: LanguageModelV3Message[], index: number): void {
-  const message = messages[index]
-
-  if (!message) {
-    return
-  }
-
-  if (message.role === 'system' || typeof message.content === 'string') {
-    messages[index] = { ...message, providerOptions: cacheProviderOptions }
-    return
-  }
-
-  if (!Array.isArray(message.content) || message.content.length === 0) {
-    return
-  }
-
-  const content = [...message.content]
-  const lastIndex = content.length - 1
-  content[lastIndex] = {
-    ...content[lastIndex],
-    providerOptions: cacheProviderOptions
-  }
-
-  messages[index] = {
-    ...message,
-    content
-  } as LanguageModelV3Message
-}
-
-export function selectStableConversationCacheIndices(candidates: CacheCandidate[], slots: number): number[] {
-  if (slots <= 0 || candidates.length === 0) {
-    return []
-  }
-
-  if (candidates.length <= slots) {
-    return candidates.map((candidate) => candidate.index)
-  }
-
-  if (slots === 1) {
-    return [candidates[candidates.length - 1].index]
-  }
-
-  const totalParts = candidates.reduce((sum, candidate) => sum + candidate.contentParts, 0)
-  const selected = new Set<number>()
-  let accumulatedParts = 0
-  let nextTarget = totalParts / slots
-
-  for (const candidate of candidates) {
-    accumulatedParts += candidate.contentParts
-
-    if (selected.size < slots - 1 && accumulatedParts >= nextTarget) {
-      selected.add(candidate.index)
-      nextTarget = (totalParts / slots) * (selected.size + 1)
-    }
-  }
-
-  selected.add(candidates[candidates.length - 1].index)
-
-  if (selected.size < slots) {
-    for (let i = candidates.length - 1; i >= 0 && selected.size < slots; i--) {
-      selected.add(candidates[i].index)
-    }
-  }
-
-  return candidates.filter((candidate) => selected.has(candidate.index)).map((candidate) => candidate.index)
+function lastCacheablePart(message: Exclude<LanguageModelV3Message, { role: 'system' }>): number {
+  return message.content.findLastIndex(
+    (part) =>
+      (part.type === 'text' && part.text.trim() !== '') ||
+      part.type === 'file' ||
+      part.type === 'tool-call' ||
+      part.type === 'tool-result'
+  )
 }
 
 export function selectAnthropicCacheBreakpointIndices(
   prompt: LanguageModelV3Message[],
-  settings: AnthropicCacheControlSettings
+  settings: AnthropicCacheControlSettings,
+  tokens = estimatePromptTokens(prompt)
 ): number[] {
-  const { tokenThreshold, cacheSystemMessage, cacheLastNMessages } = settings
+  if (!settings.tokenThreshold) return []
 
-  if (!tokenThreshold || prompt.length === 0) {
-    return []
-  }
-
-  let cumulativeTokens = 0
-  let systemIndex: number | undefined
-  const eligibleNonSystemCandidates: CacheCandidate[] = []
-
-  for (let i = 0; i < prompt.length; i++) {
-    const message = prompt[i]
-    const tokens = estimateContentTokens(message.content)
-    const contentParts = countContentParts(message.content)
-
-    cumulativeTokens += tokens
-
-    if (contentParts === 0) {
-      continue
-    }
-
-    if (message.role === 'system') {
-      if (cacheSystemMessage && systemIndex === undefined && tokens >= tokenThreshold) {
-        systemIndex = i
-      }
-      continue
-    }
-
-    if (cumulativeTokens >= tokenThreshold) {
-      eligibleNonSystemCandidates.push({
-        index: i,
-        contentParts
-      })
+  let systemIndex = -1
+  let memoryIndex = -1
+  let index = 0
+  for (; index < prompt.length; index++) {
+    const message = prompt[index]
+    if (message.role !== 'system') break
+    if (/^<(?:context-checkpoint-instructions|user-confirmed-conversation-memory)>/.test(message.content.trimStart())) {
+      memoryIndex = index
+    } else if (settings.cacheSystemMessage && message.content.trim()) {
+      systemIndex = index
     }
   }
 
-  if (eligibleNonSystemCandidates.length === 0) {
-    return systemIndex === undefined ? [] : [systemIndex]
+  const indices = [systemIndex, memoryIndex].filter((index) => index >= 0)
+  if (tokens >= settings.tokenThreshold) {
+    const tail: number[] = []
+    for (; index < prompt.length; index++) {
+      const message = prompt[index]
+      if (message.role !== 'system' && lastCacheablePart(message) >= 0) tail.push(index)
+    }
+    const last = tail.at(-1)
+    if (last !== undefined) {
+      // The preceding user is normally the last cached turn. During a tool
+      // loop the preceding assistant/tool message can be the stable edge.
+      const previousUser =
+        prompt[last].role === 'user'
+          ? tail.slice(-3, -1).find((i) => last - i <= 2 && prompt[i].role === 'user')
+          : undefined
+      const previous = previousUser ?? tail.at(-2)
+      if (previous !== undefined && last - previous <= 2) indices.push(previous)
+      indices.push(last)
+    }
   }
+  return indices.sort((a, b) => a - b)
+}
 
-  const reservedSystemSlots = systemIndex === undefined ? 0 : 1
-  const maxRecentByCandidates = Math.max(eligibleNonSystemCandidates.length - 1, 0)
-  const maxRecentBySlots = Math.max(MAX_CACHE_BREAKPOINTS - reservedSystemSlots - 1, 0)
-  const recentCount = cacheLastNMessages > 0 ? Math.min(cacheLastNMessages, maxRecentByCandidates, maxRecentBySlots) : 0
-
-  const recentCandidates = recentCount > 0 ? eligibleNonSystemCandidates.slice(-recentCount) : []
-  const recentIndices = recentCandidates.map((candidate) => candidate.index)
-  const recentSet = new Set(recentIndices)
-  const stableCandidates = eligibleNonSystemCandidates.filter((candidate) => !recentSet.has(candidate.index))
-  const stableSlots = Math.max(MAX_CACHE_BREAKPOINTS - reservedSystemSlots - recentIndices.length, 0)
-  const stableIndices = selectStableConversationCacheIndices(stableCandidates, stableSlots)
-
-  return [...new Set([systemIndex, ...stableIndices, ...recentIndices].filter((index) => index !== undefined))]
+function withoutCacheControl(
+  options?: SharedV3ProviderOptions,
+  scope = 'anthropic'
+): SharedV3ProviderOptions | undefined {
+  const anthropic = options?.[scope]
+  if (!anthropic || (!('cacheControl' in anthropic) && !('cache_control' in anthropic))) return options
+  const other = { ...anthropic }
+  delete other.cacheControl
+  delete other.cache_control
+  return { ...options, [scope]: other }
 }
 
 export function applyAnthropicPromptCaching(
   prompt: LanguageModelV3Message[],
-  settings: AnthropicCacheControlSettings
+  settings: AnthropicCacheControlSettings,
+  cacheExtensionAttempt?: CacheExtensionAttempt,
+  toolTokens = 0
 ): LanguageModelV3Message[] {
-  const breakpointIndices = selectAnthropicCacheBreakpointIndices(prompt, settings)
+  if (!settings.tokenThreshold) return prompt
+  const tokens = estimatePromptTokens(prompt) + toolTokens
+  const indices = selectAnthropicCacheBreakpointIndices(prompt, settings, tokens)
+  const extended =
+    indices.length > 0 &&
+    tokens >= ANTHROPIC_EXTENDED_TTL_MIN_TOKENS &&
+    !!cacheExtensionAttempt &&
+    !cacheExtensionAttempt.disabled.has(CACHE_EXTENSION)
+  if (extended) cacheExtensionAttempt.used.add(CACHE_EXTENSION)
+  const cacheControl = extended ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' }
+  const withCache = (providerOptions?: SharedV3ProviderOptions) => ({
+    ...providerOptions,
+    anthropic: { ...providerOptions?.anthropic, cacheControl }
+  })
 
-  if (breakpointIndices.length === 0) {
-    return prompt
-  }
-
-  const messages = [...prompt]
-  for (const index of breakpointIndices) {
-    markMessageForCache(messages, index)
-  }
-
-  return messages
+  return prompt.map((message, index) => {
+    const providerOptions = withoutCacheControl(message.providerOptions)
+    const selected = indices.includes(index)
+    if (message.role === 'system') {
+      return { ...message, providerOptions: selected ? withCache(providerOptions) : providerOptions }
+    }
+    const last = selected ? lastCacheablePart(message) : -1
+    const content = message.content.map((part, partIndex) => {
+      const options = withoutCacheControl(part.providerOptions)
+      return { ...part, providerOptions: partIndex === last ? withCache(options) : options }
+    })
+    return { ...message, content, providerOptions } as LanguageModelV3Message
+  })
 }
 
-function anthropicCacheMiddleware(settings: AnthropicCacheControlSettings): LanguageModelMiddleware {
+function anthropicCacheMiddleware(
+  settings: AnthropicCacheControlSettings,
+  cacheExtensionAttempt?: CacheExtensionAttempt
+): LanguageModelMiddleware {
   return {
     specificationVersion: 'v3',
-    transformParams: async ({ params }) => {
-      if (!settings.tokenThreshold || !Array.isArray(params.prompt) || params.prompt.length === 0) {
-        return params
-      }
-
+    transformParams: async ({ model, params }) => {
+      if (!settings.tokenThreshold || params.prompt.length === 0) return params
+      // Intentional breakpoints live on messages only, so tool definitions
+      // cannot introduce a preceding 5m marker or consume one of four slots.
+      const tools = params.tools?.map((tool) => {
+        if (tool.type !== 'function') return tool
+        const providerOptions = withoutCacheControl(tool.providerOptions)
+        return providerOptions === tool.providerOptions ? tool : { ...tool, providerOptions }
+      })
       return {
         ...params,
-        prompt: applyAnthropicPromptCaching(params.prompt, settings)
+        tools,
+        providerOptions: withoutCacheControl(withoutCacheControl(params.providerOptions), model.provider.split('.')[0]),
+        prompt: applyAnthropicPromptCaching(
+          params.prompt,
+          settings,
+          cacheExtensionAttempt,
+          tools?.length ? estimateTextTokens(JSON.stringify(tools)) : 0
+        )
       }
     }
   }
 }
 
-export const createAnthropicCachePlugin = (settings: AnthropicCacheControlSettings) =>
+export const createAnthropicCachePlugin = (
+  settings: AnthropicCacheControlSettings,
+  cacheExtensionAttempt?: CacheExtensionAttempt
+) =>
   definePlugin({
     name: 'anthropicCache',
     enforce: 'pre',
     configureContext: (context) => {
       context.middlewares = context.middlewares || []
-      context.middlewares.push(anthropicCacheMiddleware(settings))
+      context.middlewares.push(anthropicCacheMiddleware(settings, cacheExtensionAttempt))
     }
   })

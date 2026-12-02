@@ -15,18 +15,13 @@ import {
 } from '@cherrystudio/ai-core'
 import { loggerService } from '@logger'
 // import { generateObject } from '@cherrystudio/ai-core'
-import {
-  SEARCH_SUMMARY_PROMPT,
-  SEARCH_SUMMARY_PROMPT_KNOWLEDGE_ONLY,
-  SEARCH_SUMMARY_PROMPT_WEB_ONLY
-} from '@renderer/config/prompts'
+import { SEARCH_SUMMARY_PROMPT_KNOWLEDGE_ONLY } from '@renderer/config/prompts'
 import { getDefaultModel, getProviderByModel } from '@renderer/services/AssistantService'
 import store from '@renderer/store'
 import { selectCurrentUserId, selectGlobalMemoryEnabled, selectMemoryConfig } from '@renderer/store/memory'
 import type { Assistant } from '@renderer/types'
 import type { ExtractResults } from '@renderer/utils/extract'
 import { extractInfoFromXML } from '@renderer/utils/extract'
-import { classifyRealtimeSearchIntent } from '@shared/searchIntent'
 import type { LanguageModel, ModelMessage } from 'ai'
 import { generateText } from 'ai'
 import { isEmpty } from 'lodash'
@@ -81,52 +76,20 @@ async function analyzeSearchIntent(
   lastUserMessage: ModelMessage,
   assistant: Assistant,
   options: {
-    shouldWebSearch?: boolean
-    shouldKnowledgeSearch?: boolean
-    shouldMemorySearch?: boolean
     lastAnswer?: ModelMessage
     context: AiRequestContext
     topicId: string
   }
 ): Promise<ExtractResults | undefined> {
-  const { shouldWebSearch = false, shouldKnowledgeSearch = false, lastAnswer, context } = options
-
-  if (!lastUserMessage) return undefined
-
-  // 根据配置决定是否需要提取
-  const needWebExtract = shouldWebSearch
-  const needKnowledgeExtract = shouldKnowledgeSearch
-
-  if (!needWebExtract && !needKnowledgeExtract) return undefined
-
-  // 选择合适的提示词
-  let prompt: string
-  // let schema: z.Schema
-
-  if (needWebExtract && !needKnowledgeExtract) {
-    prompt = SEARCH_SUMMARY_PROMPT_WEB_ONLY
-    // schema = z.object({ websearch: WebSearchSchema })
-  } else if (!needWebExtract && needKnowledgeExtract) {
-    prompt = SEARCH_SUMMARY_PROMPT_KNOWLEDGE_ONLY
-    // schema = z.object({ knowledge: KnowledgeSearchSchema })
-  } else {
-    prompt = SEARCH_SUMMARY_PROMPT
-    // schema = SearchIntentAnalysisSchema
-  }
+  const { lastAnswer, context } = options
 
   // 构建消息上下文 - 简化逻辑
   const chatHistory = lastAnswer ? `assistant: ${getMessageContent(lastAnswer)}` : ''
   const question = getMessageContent(lastUserMessage) || ''
-  const realtimeSearchIntent = needWebExtract ? classifyRealtimeSearchIntent(question) : 'not_needed'
-
-  if (needWebExtract && !needKnowledgeExtract && realtimeSearchIntent === 'not_needed') {
-    return {
-      websearch: { question: ['not_needed'] }
-    }
-  }
-
-  // 使用模板替换变量
-  const formattedPrompt = prompt.replace('{chat_history}', chatHistory).replace('{question}', question)
+  const formattedPrompt = SEARCH_SUMMARY_PROMPT_KNOWLEDGE_ONLY.replace('{chat_history}', chatHistory).replace(
+    '{question}',
+    question
+  )
 
   // 获取模型和provider信息
   const model = assistant.model || getDefaultModel()
@@ -140,9 +103,7 @@ async function analyzeSearchIntent(
     logger.info('Starting intent analysis generateText call', {
       modelId: model.id,
       topicId: options.topicId,
-      requestId: context.requestId,
-      hasWebSearch: needWebExtract,
-      hasKnowledgeSearch: needKnowledgeExtract
+      requestId: context.requestId
     })
 
     const { text: result } = await generateText({
@@ -158,42 +119,15 @@ async function analyzeSearchIntent(
     const parsedResult = extractInfoFromXML(result)
     logger.debug('Intent analysis result', { parsedResult })
 
-    // 根据需求过滤结果
-    const parsedQuestions = parsedResult?.websearch?.question
-    const parsedWebSearch =
-      realtimeSearchIntent === 'not_needed'
-        ? { question: ['not_needed'] }
-        : realtimeSearchIntent === 'required' && (!parsedQuestions?.length || parsedQuestions[0] === 'not_needed')
-          ? { question: [question] }
-          : realtimeSearchIntent === 'uncertain' && !parsedQuestions?.length
-            ? { question: [question] }
-            : parsedResult?.websearch
-
-    return {
-      websearch: needWebExtract ? parsedWebSearch : undefined,
-      knowledge: needKnowledgeExtract ? parsedResult?.knowledge : undefined
-    }
+    return { knowledge: parsedResult?.knowledge }
   } catch (e: any) {
     logger.error('Intent analysis failed', e as Error)
     return getFallbackResult()
   }
 
   function getFallbackResult(): ExtractResults {
-    const fallbackContent = getMessageContent(lastUserMessage)
-    const fallbackSearchIntent = classifyRealtimeSearchIntent(fallbackContent)
-    return {
-      websearch: shouldWebSearch
-        ? {
-            question: fallbackSearchIntent === 'not_needed' ? ['not_needed'] : [fallbackContent || 'search']
-          }
-        : undefined,
-      knowledge: shouldKnowledgeSearch
-        ? {
-            question: [fallbackContent || 'search'],
-            rewrite: fallbackContent || 'search'
-          }
-        : undefined
-    }
+    const query = question || 'search'
+    return { knowledge: { question: [query], rewrite: query } }
   }
 }
 
@@ -289,8 +223,10 @@ export const searchOrchestrationPlugin = (
           return
         }
 
-        const lastUserMessage = messages[messages.length - 1]
-        const lastAssistantMessage = messages.length >= 2 ? messages[messages.length - 2] : undefined
+        const userIndex = messages.findLastIndex((message) => message.role === 'user')
+        if (userIndex < 0) return
+        const lastUserMessage = messages[userIndex]
+        const lastAssistantMessage = messages.slice(0, userIndex).findLast((message) => message.role === 'assistant')
 
         // 存储用户消息用于后续记忆存储
         userMessages[context.requestId] = lastUserMessage
@@ -299,37 +235,14 @@ export const searchOrchestrationPlugin = (
         const knowledgeBaseIds = assistant.knowledge_bases?.map((base) => base.id)
         const hasKnowledgeBase = !isEmpty(knowledgeBaseIds)
         const knowledgeRecognition = assistant.knowledgeRecognition || 'off'
-        const globalMemoryEnabled = selectGlobalMemoryEnabled(store.getState())
-        const shouldWebSearch = !!assistant.webSearchProviderId
         const shouldKnowledgeSearch = hasKnowledgeBase && knowledgeRecognition === 'on'
-        const shouldMemorySearch = globalMemoryEnabled && assistant.enableMemory
-
-        // 执行意图分析
-        if (shouldWebSearch || shouldKnowledgeSearch) {
-          const analysisResult: ExtractResults = {}
-
-          if (shouldKnowledgeSearch) {
-            const knowledgeAnalysis = await analyzeSearchIntent(lastUserMessage, assistant, {
-              shouldWebSearch: false,
-              shouldKnowledgeSearch: true,
-              shouldMemorySearch,
-              lastAnswer: lastAssistantMessage,
-              context,
-              topicId
-            })
-            analysisResult.knowledge = knowledgeAnalysis?.knowledge
-          }
-
-          if (shouldWebSearch) {
-            analysisResult.websearch = {
-              question: [getMessageContent(lastUserMessage).trim() || 'search']
-            }
-          }
-
-          if (analysisResult) {
-            intentAnalysisResults[context.requestId] = analysisResult
-            // logger.info('🧠 Intent analysis completed:', analysisResult)
-          }
+        if (shouldKnowledgeSearch) {
+          const analysis = await analyzeSearchIntent(lastUserMessage, assistant, {
+            lastAnswer: lastAssistantMessage,
+            context,
+            topicId
+          })
+          if (analysis) intentAnalysisResults[context.requestId] = analysis
         }
       } catch (error) {
         logger.error('🧠 Intent analysis failed:', error as Error)
@@ -356,21 +269,27 @@ export const searchOrchestrationPlugin = (
         }
 
         // 🌐 网络搜索工具配置
-        if (analysisResult?.websearch && assistant.webSearchProviderId) {
-          const needsSearch = analysisResult.websearch.question && analysisResult.websearch.question[0] !== 'not_needed'
-
-          if (needsSearch) {
-            // onChunk({ type: ChunkType.EXTERNEL_TOOL_IN_PROGRESS })
-            // logger.info('🌐 Adding web search tool with pre-extracted keywords')
-            params.tools['builtin_web_search'] = webSearchToolWithPreExtractedKeywords(
-              assistant.webSearchProviderId,
-              analysisResult.websearch,
-              context.requestId
-            )
-            params.system = `${params.system ?? ''}
-
-The user explicitly enabled web search for this conversation. Call builtin_web_search exactly once before answering this request. Base current claims on its results and cite the returned sources. If only part of the requested count or freshness window is supported, answer with that verified subset and explain the coverage gap instead of refusing the whole request. State clearly when the search returns no usable evidence.`.trim()
-          }
+        if (assistant.webSearchProviderId) {
+          const userMessage = userMessages[context.requestId]
+          const query = userMessage
+            ? getMessageContent(userMessage)
+                .split(/<(?:web-page-context|local-resource-context|current-time)>/, 1)[0]
+                .trim()
+            : ''
+          params.tools.builtin_web_search = webSearchToolWithPreExtractedKeywords(
+            assistant.webSearchProviderId,
+            { question: [query || 'search'] },
+            context.requestId
+          )
+          const guidance =
+            'Use builtin_web_search when the request depends on current information or asks for external sources. Cite the returned evidence, report any coverage gaps, and say when no usable sources were found.'
+          params.system =
+            typeof params.system === 'string'
+              ? `${params.system}\n\n${guidance}`.trim()
+              : [
+                  ...(Array.isArray(params.system) ? params.system : params.system ? [params.system] : []),
+                  { role: 'system', content: guidance }
+                ]
         }
 
         // 📚 知识库搜索工具配置

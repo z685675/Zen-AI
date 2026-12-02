@@ -82,7 +82,6 @@ export type ServiceTier = OpenAIServiceTier | GroqServiceTier
 export type AnthropicCacheControlSettings = {
   tokenThreshold: number
   cacheSystemMessage: boolean
-  cacheLastNMessages: number
 }
 
 export type GeminiCacheControlSettings = {

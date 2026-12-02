@@ -49,12 +49,14 @@ describe('resolveContextCompactionModels', () => {
     })
   })
 
-  it('uses the local checkpoint when the API panel setting is absent', () => {
-    expect(resolveContextCompactionModels({ providers: [provider], currentModel })).toEqual([])
+  it('uses the conversation model when the API panel setting is absent', () => {
+    expect(resolveContextCompactionModels({ providers: [provider], currentModel })).toEqual([currentModel])
   })
 
-  it('uses the local checkpoint when the API panel explicitly clears the model list', () => {
-    expect(resolveContextCompactionModels({ providers: [provider], configuredModelIds: [], currentModel })).toEqual([])
+  it('uses the conversation model when the API panel clears the model list', () => {
+    expect(resolveContextCompactionModels({ providers: [provider], configuredModelIds: [], currentModel })).toEqual([
+      currentModel
+    ])
   })
 
   it('resolves at most three configured models in order', () => {
@@ -88,28 +90,34 @@ describe('resolveContextCompactionModels', () => {
         configuredModelIds: ['model-2'],
         currentModel: provider.models[1]
       }).map((model) => model.provider)
-    ).toEqual(['provider-b'])
+    ).toEqual(['provider-b', 'provider-a'])
   })
 
-  it('never uses a non-Zen provider for checkpoint generation', () => {
+  it('only uses a non-Zen provider when it is the conversation model', () => {
     const localProvider = createProvider('local', ['model-1'], true, 'http://127.0.0.1:8080/v1')
     expect(
       resolveContextCompactionModels({
         providers: [localProvider],
-        configuredModelIds: ['model-1'],
-        currentModel: localProvider.models[0]
+        configuredModelIds: ['model-1']
       })
     ).toEqual([])
+    expect(
+      resolveContextCompactionModels({ providers: [localProvider], currentModel: localProvider.models[0] })
+    ).toEqual(localProvider.models)
   })
 
-  it('does not silently fall back to the current model when an explicit list is unavailable', () => {
+  it('uses the current model when configured models are unavailable', () => {
     expect(
       resolveContextCompactionModels({
         providers: [provider],
-        configuredModelIds: ['missing-model'],
+        configuredModelIds: ['missing-model', 'model-2'],
         currentModel
       })
-    ).toEqual([])
+    ).toEqual([provider.models[1], currentModel])
+    recordContextCompactionModelFailure(provider.models[1])
+    expect(
+      resolveContextCompactionModels({ providers: [provider], configuredModelIds: ['model-2'], currentModel })
+    ).toEqual([currentModel])
   })
 
   it('does not let an API-panel health snapshot override local model testing', () => {
@@ -221,8 +229,20 @@ describe('resolveContextCompactionModels', () => {
         providers: [disabled, provider],
         configuredModelIds: ['model-2', 'model-2'],
         currentModel
-      }).map((model) => model.provider)
-    ).toEqual(['provider-a'])
+      }).map((model) => model.id)
+    ).toEqual(['model-2', 'model-1'])
+  })
+
+  it('skips candidates that cannot fit the chunk without marking them unhealthy', async () => {
+    const send = vi.fn(async () => 'handoff')
+    const generate = createContextCompactionGenerator({
+      models: [provider.models[1], currentModel],
+      canGenerate: (model) => model.id === currentModel.id,
+      generate: send
+    })
+    await expect(generate('system', 'transcript')).resolves.toBe('handoff')
+    expect(send).toHaveBeenCalledExactlyOnceWith(currentModel, 'system', 'transcript')
+    expect(isContextCompactionModelCoolingDown(provider.models[1])).toBe(false)
   })
 
   it('uses the first model when it succeeds', async () => {

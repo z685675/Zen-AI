@@ -66,8 +66,7 @@ describe('PluginBuilder', () => {
       provider: createProvider({
         anthropicCacheControl: {
           tokenThreshold: 0,
-          cacheSystemMessage: true,
-          cacheLastNMessages: 1
+          cacheSystemMessage: true
         }
       }),
       model: createModel(),

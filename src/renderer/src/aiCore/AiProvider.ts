@@ -21,7 +21,12 @@ import { gateway } from 'ai'
 
 import AiSdkToChunkAdapter from './chunk/AiSdkToChunkAdapter'
 import { buildPlugins } from './plugins/PluginBuilder'
-import { attachPromptCacheKeyToProviderOptions } from './promptCache'
+import {
+  attachAnthropicSessionMetadata,
+  attachPromptCacheKeyToProviderOptions,
+  attachZenSessionHeader,
+  type CacheExtensionAttempt
+} from './promptCache'
 import { adaptProvider, getActualProvider, providerToAiSdkConfig } from './provider/providerConfig'
 import { listModels } from './services/listModels'
 import type { AppProviderSettingsMap, CompletionsResult, ProviderConfig } from './types'
@@ -113,10 +118,13 @@ export default class AiProvider {
     const providerOptions = params.providerOptions || {}
     const providerScopedOptions = (providerOptions[providerId] as Record<string, unknown> | undefined) || {}
     const extraBody =
-      typeof providerScopedOptions.extra_body === 'object' && providerScopedOptions.extra_body
+      typeof providerScopedOptions.extra_body === 'object' &&
+      providerScopedOptions.extra_body &&
+      !Array.isArray(providerScopedOptions.extra_body)
         ? (providerScopedOptions.extra_body as Record<string, unknown>)
         : {}
 
+    if (providerScopedOptions.extra_body !== undefined && providerScopedOptions.extra_body !== extraBody) return params
     return {
       ...params,
       providerOptions: {
@@ -124,42 +132,52 @@ export default class AiProvider {
         [providerId]: {
           ...providerScopedOptions,
           extra_body: {
-            ...extraBody,
-            session_id: topicId
+            session_id: topicId,
+            ...extraBody
           }
         }
       }
     }
   }
 
-  private attachPromptCacheKey(
+  private attachConversationCacheOptions(
     params: StreamTextParams,
     topicId: string | undefined,
     modelId: string,
-    providerId: string
+    providerConfig: ProviderConfig,
+    cacheExtensionAttempt?: CacheExtensionAttempt
   ): StreamTextParams {
-    if (!topicId || !this.promptCacheKeyProviderIds.has(providerId)) {
-      return params
-    }
-
-    const providerOptions = params.providerOptions || {}
-    const attachment = attachPromptCacheKeyToProviderOptions(providerOptions, topicId, {
+    if (!topicId) return params
+    const providerId = providerConfig.providerId
+    const settings = providerConfig.providerSettings as { baseURL?: string; endpointType?: string }
+    const endpoint = providerId === 'newapi' ? settings.endpointType : this.model?.endpoint_type
+    const context = {
       runtimeProviderId: providerId,
       actualProviderId: this.actualProvider.id,
       modelId,
-      modelEndpointType: this.model?.endpoint_type,
+      modelEndpointType: endpoint,
       isOpenAIModel: this.model ? isOpenAIModel(this.model) : false,
-      apiHost: this.actualProvider.apiHost
-    })
-
-    if (!attachment) {
-      return params
+      apiHost: settings.baseURL || this.actualProvider.apiHost,
+      allowExtendedRetention:
+        !!cacheExtensionAttempt && !cacheExtensionAttempt.disabled.has('no_prompt_cache_retention')
     }
+    const withHeaders = { ...params, headers: attachZenSessionHeader(params.headers, topicId, context) }
 
-    return {
-      ...params,
-      providerOptions: attachment.providerOptions
+    if (endpoint === 'anthropic' || providerId === 'anthropic') {
+      return { ...withHeaders, providerOptions: attachAnthropicSessionMetadata(params.providerOptions || {}, topicId) }
     }
+    if (endpoint === 'gemini') return withHeaders
+    const withSession =
+      providerId === 'newapi' && endpoint === 'openai-response'
+        ? withHeaders
+        : this.attachSessionId(withHeaders, topicId, providerId)
+    if (!this.promptCacheKeyProviderIds.has(providerId)) return withSession
+    const attachment = attachPromptCacheKeyToProviderOptions(withSession.providerOptions || {}, topicId, context)
+    if (!attachment) return withSession
+    if (attachment.providerOptions[attachment.scope]?.promptCacheRetention === '24h') {
+      cacheExtensionAttempt?.used.add('no_prompt_cache_retention')
+    }
+    return { ...withSession, providerOptions: attachment.providerOptions }
   }
 
   /**
@@ -356,10 +374,15 @@ export default class AiProvider {
       apiKey?: string
       baseURL?: string
       headers?: Record<string, string>
+      endpointType?: Model['endpoint_type']
     }
+    const pluginModel =
+      providerConfig.providerId === 'newapi' && cacheProviderSettings.endpointType
+        ? { ...this.model!, endpoint_type: cacheProviderSettings.endpointType }
+        : this.model!
     const plugins = buildPlugins({
       provider: this.actualProvider,
-      model: this.model!,
+      model: pluginModel,
       runtimeProviderId: providerConfig.providerId,
       geminiCacheClient: {
         apiKey: cacheProviderSettings.apiKey || this.actualProvider.apiKey,
@@ -375,12 +398,12 @@ export default class AiProvider {
       providerConfig.providerSettings,
       plugins
     )
-    const paramsWithSession = this.attachSessionId(params, middlewareConfig.topicId, providerConfig.providerId)
-    const requestParams = this.attachPromptCacheKey(
-      paramsWithSession,
+    const requestParams = this.attachConversationCacheOptions(
+      params,
       middlewareConfig.topicId,
       modelId,
-      providerConfig.providerId
+      providerConfig,
+      middlewareConfig.cacheExtensionAttempt
     )
 
     // 创建带有中间件的执行器

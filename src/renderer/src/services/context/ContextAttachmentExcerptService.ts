@@ -46,8 +46,16 @@ export function missingCheckpointAttachments(source: string, summary: string): s
 
 export function missingCheckpointAttachmentNames(names: string[], summary: string): string[] {
   const retainedNames = new Set(readCheckpointAttachments(summary).map((file) => file.name))
+  const appendices = summary.split(
+    /^## (?:自动保留的关键附件与引用|Automatically retained attachments and references)\s*$/m
+  )
+  for (const appendix of appendices.slice(1)) {
+    for (const match of appendix.matchAll(/^- `([^\r\n]+)`$/gm)) retainedNames.add(match[1])
+  }
+  const hasStructuredFiles = readCheckpointAttachments(summary).length > 0
   return [...new Set(names)].filter((name) => {
-    if (retainedNames.size) return !retainedNames.has(name)
+    if (retainedNames.has(name)) return false
+    if (hasStructuredFiles) return true
     // A filename such as "1 项目.pdf" must not be satisfied by "11 项目.pdf".
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const boundary = /^\d/.test(name) ? '(?<!\\d)' : /^[a-z]/i.test(name) ? '(?<![a-z0-9_.-])' : ''

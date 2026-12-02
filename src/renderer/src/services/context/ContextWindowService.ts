@@ -11,6 +11,8 @@ export const MIN_CONTEXT_INPUT_RESERVE_TOKENS = 1_024
 export const CONTEXT_SAFETY_RATIO = 0.9
 export const CONTEXT_COMPACTION_TRIGGER_RATIO = 0.9
 export const CONTEXT_COMPACTION_TARGET_RATIO = 0.58
+export const DEFAULT_CONVERSATION_COMPACTION_TRIGGER_CAP = 180_000
+export const DEFAULT_CONVERSATION_COMPACTION_TARGET_CAP = 96_000
 export const DEFAULT_IMAGE_TOKEN_ESTIMATE = 1_700
 export const MAX_DIRECT_IMAGE_COUNT = 20
 export const MIN_ADAPTIVE_CONTEXT_WINDOW_TOKENS = 32_000
@@ -236,6 +238,10 @@ export function createContextBudget({
   const rawSafeInputTokens = Math.floor(inputCapacity * CONTEXT_SAFETY_RATIO) - normalizedFixedInputTokens
   const maximumInputTokens = Math.max(0, inputCapacity - normalizedFixedInputTokens)
   const safeInputTokens = Math.max(0, Math.min(rawSafeInputTokens, maximumInputTokens))
+  const compactionTriggerTokens = Math.min(
+    Math.floor(safeInputTokens * CONTEXT_COMPACTION_TRIGGER_RATIO),
+    DEFAULT_CONVERSATION_COMPACTION_TRIGGER_CAP
+  )
 
   return {
     ...profile,
@@ -243,8 +249,12 @@ export function createContextBudget({
     safetyRatio: CONTEXT_SAFETY_RATIO,
     fixedInputTokens: normalizedFixedInputTokens,
     safeInputTokens,
-    compactionTriggerTokens: Math.floor(safeInputTokens * CONTEXT_COMPACTION_TRIGGER_RATIO),
-    compactionTargetTokens: Math.floor(safeInputTokens * CONTEXT_COMPACTION_TARGET_RATIO)
+    compactionTriggerTokens,
+    compactionTargetTokens: Math.min(
+      Math.floor(safeInputTokens * CONTEXT_COMPACTION_TARGET_RATIO),
+      DEFAULT_CONVERSATION_COMPACTION_TARGET_CAP,
+      Math.floor(compactionTriggerTokens * 0.65)
+    )
   }
 }
 
@@ -356,10 +366,15 @@ export function countModelMessageImages(messages: ModelMessage[]): number {
   }, 0)
 }
 
+export function isSingleUserContext(messages: ModelMessage[]): boolean {
+  return messages.at(-1)?.role === 'user' && messages.slice(0, -1).every((message) => message.role === 'system')
+}
+
 export function planContextWindow(messages: ModelMessage[], budget: ContextBudget): ContextWindowPlan {
   const usage = estimateModelMessagesTokens(messages)
   if (
-    usage.totalTokens <= budget.compactionTriggerTokens &&
+    (usage.totalTokens <= budget.compactionTriggerTokens ||
+      (isSingleUserContext(messages) && usage.totalTokens <= budget.safeInputTokens)) &&
     countModelMessageImages(messages) <= MAX_DIRECT_IMAGE_COUNT
   ) {
     return {

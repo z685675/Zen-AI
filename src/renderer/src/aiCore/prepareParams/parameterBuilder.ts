@@ -31,7 +31,7 @@ import { type Assistant, type MCPTool, type Provider, SystemProviderIds } from '
 import type { StreamTextParams } from '@renderer/types/aiCoreTypes'
 import { IdleTimeoutController, type IdleTimeoutHandle } from '@renderer/utils/IdleTimeoutController'
 import { getMcpModeForRequest } from '@renderer/utils/mcpMode'
-import { replacePromptVariables } from '@renderer/utils/prompt'
+import { appendTextToLastUserMessage, replacePromptVariables, usesLiveTimeVariables } from '@renderer/utils/prompt'
 import { isAIGatewayProvider, isAwsBedrockProvider } from '@renderer/utils/provider'
 import { DEFAULT_TIMEOUT } from '@shared/config/constant'
 import type { ModelMessage } from 'ai'
@@ -91,6 +91,7 @@ export async function buildStreamTextParams(
     allowedTools?: string[]
     webSearchProviderId?: string
     webSearchConfig?: CherryWebSearchConfig
+    stableSystemTime?: boolean
     requestOptions?: {
       signal?: AbortSignal
       timeout?: number
@@ -218,8 +219,9 @@ export async function buildStreamTextParams(
     params.tools = tools
   }
 
+  const stableTime = options.stableSystemTime && usesLiveTimeVariables(assistant.prompt ?? '')
   let systemPrompt = assistant.prompt?.trim()
-    ? await replacePromptVariables(assistant.prompt, model.name)
+    ? await replacePromptVariables(assistant.prompt, model.name, { stableTime })
     : assistant.id === 'default'
       ? DEFAULT_AI_CHAT_SYSTEM_PROMPT
       : ''
@@ -229,6 +231,18 @@ export async function buildStreamTextParams(
     if (autoModePrompt) {
       systemPrompt = systemPrompt ? `${systemPrompt}\n\n${autoModePrompt}` : autoModePrompt
     }
+  }
+
+  if (stableTime && params.messages) {
+    const time = new Date().toLocaleString('sv-SE', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    })
+    params.messages = appendTextToLastUserMessage(params.messages, `<current-time>${time}</current-time>`)
   }
 
   if (systemPrompt) {

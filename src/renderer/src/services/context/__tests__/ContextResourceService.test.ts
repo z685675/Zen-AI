@@ -45,6 +45,7 @@ import {
   deleteContextResourcesForMessages,
   fitResourceSearchContextToTokenBudget,
   formatResourceSearchContext,
+  planContextResourceRetrieval,
   saveStructuredFileContextResource,
   saveTextContextResource,
   searchContextResources
@@ -120,11 +121,13 @@ Closing notes.`
 
   it('never lets one oversized retrieval chunk bypass the token budget', async () => {
     const conversationId = `resource-budget-${Date.now()}`
-    await saveTextContextResource({
+    const resource = await saveTextContextResource({
       conversationId,
       sourceName: 'large-table.xlsx',
       text: `年度销售表\n${Array.from({ length: 400 }, (_, index) => `第${index + 1}行：华东区域销售额为 ${index * 100} 元`).join('\n')}`
     })
+    // Existing resource rows can still have 4k-token chunks.
+    resource.chunks = chunkContextResourceText(resource.chunks.map((chunk) => chunk.text).join('\n'), 4_000)
 
     const results = await searchContextResources({
       conversationId,
@@ -136,6 +139,62 @@ Closing notes.`
     expect(results[0].chunk.tokenEstimate).toBeLessThanOrEqual(900)
     expect(results[0].chunk.metadata?.truncatedForBudget).toBe(true)
     expect(results[0].chunk.text).toContain('本段资料因当前上下文预算已截断')
+  })
+
+  it('excludes original messages and only retrieves omitted document or webpage passages', async () => {
+    const conversationId = 'retrieval-coverage'
+    const directPage = 'DIRECT_EVIDENCE The requested reference appears in the full webpage text.'
+    const latestPage = await saveTextContextResource({
+      conversationId,
+      sourceMessageId: 'recent',
+      sourceName: 'page',
+      text: directPage,
+      metadata: { sourceType: 'web-page' }
+    })
+    const directUser = await saveTextContextResource({
+      conversationId,
+      sourceMessageId: 'recent',
+      sourceName: 'conversation-user',
+      text: 'DIRECT_EVIDENCE is the original input.'
+    })
+    const prior = await saveTextContextResource({
+      conversationId,
+      sourceMessageId: 'archived',
+      sourceName: 'old.txt',
+      text: 'DIRECT_EVIDENCE ARCHIVED_ANSWER can be recalled.'
+    })
+    const sourceIds = ['recent']
+    const messages = [{ role: 'user' as const, content: directPage }]
+    const plan = planContextResourceRetrieval([latestPage, directUser, prior], sourceIds, messages, false)
+    expect(plan).toEqual({ resources: [], unsentResources: [] })
+
+    const partialPage = await saveTextContextResource({
+      conversationId,
+      sourceMessageId: 'recent',
+      sourceName: 'partial-page',
+      text: `${'already forwarded text '.repeat(6)}MISSING_EVIDENCE explains the omitted section.`,
+      metadata: { sourceType: 'web-page' }
+    })
+    const directMessages = [...messages, { role: 'user' as const, content: 'already forwarded text '.repeat(6) }]
+    const checkpoint = planContextResourceRetrieval(
+      [latestPage, directUser, prior, partialPage],
+      sourceIds,
+      directMessages,
+      true
+    )
+    const results = await searchContextResources({
+      ...checkpoint,
+      conversationId,
+      excludeSourceMessageIds: sourceIds,
+      query: 'DIRECT_EVIDENCE MISSING_EVIDENCE ARCHIVED_ANSWER'
+    })
+    expect(results.map(({ sourceName }) => sourceName).sort()).toEqual(['old.txt', 'partial-page'])
+    expect(results.find(({ sourceName }) => sourceName === 'partial-page')?.chunk.text).toBe(
+      'MISSING_EVIDENCE explains the omitted section.'
+    )
+    expect(
+      await searchContextResources({ conversationId, excludeSourceMessageIds: sourceIds, query: 'DIRECT_EVIDENCE' })
+    ).toEqual([expect.objectContaining({ sourceName: 'old.txt' })])
   })
 
   it('counts retrieval wrappers and locators in the final token budget', () => {

@@ -96,6 +96,49 @@ describe('ContextCompactionService', () => {
     expect(result.messages).toEqual(modelMessages)
   })
 
+  it('prunes stale logs before model compaction and protects the latest 48k tokens', async () => {
+    const stale = 'HEAD\n' + '2026-01-01 12:00:00 INFO stale log event\n'.repeat(5_000) + 'TAIL'
+    const recent = 'original assistant evidence '.repeat(3_500)
+    const latest = 'latest user attachment text '.repeat(7_500)
+    const modelMessages: ModelMessage[] = [
+      { role: 'user', content: stale },
+      { role: 'assistant', content: recent },
+      { role: 'user', content: latest }
+    ]
+    const generate = vi.fn()
+    const result = await manageConversationContext({
+      modelMessages,
+      uiMessages: [uiMessage('prunable', 'user'), uiMessage('protected', 'assistant'), uiMessage('latest', 'user')],
+      topicId: 'topic-prune',
+      budget: { ...budget, safeInputTokens: 150_000, compactionTriggerTokens: 70_000, compactionTargetTokens: 40_000 },
+      convert: async () => modelMessages,
+      generate
+    })
+    expect(generate).not.toHaveBeenCalled()
+    expect(result.checkpoint).toBeUndefined()
+    expect(result.messages[0].content).toContain('较早大段原始资料已精简')
+    expect(result.messages[0].content).toContain('HEAD')
+    expect(result.messages[0].content).toContain('TAIL')
+    expect(result.messages.slice(1)).toEqual(modelMessages.slice(1))
+  })
+
+  it('sends a single large input in full when it fits the physical window', async () => {
+    const modelMessages: ModelMessage[] = [{ role: 'user', content: 'direct document evidence '.repeat(44_000) }]
+    const generate = vi.fn()
+    const result = await manageConversationContext({
+      modelMessages,
+      uiMessages: [uiMessage('large-file', 'user')],
+      topicId: 'topic-large-file',
+      budget: { ...budget, safeInputTokens: 870_000, compactionTriggerTokens: 180_000, compactionTargetTokens: 96_000 },
+      convert: async () => modelMessages,
+      generate
+    })
+    expect(result.usageAfter.totalTokens).toBeGreaterThan(180_000)
+    expect(result.action).toBe('full')
+    expect(result.messages).toEqual(modelMessages)
+    expect(generate).not.toHaveBeenCalled()
+  })
+
   it.each(['remote', 'local'])(
     'retains a user request when the latest attachment itself is compacted (%s)',
     async (mode) => {
@@ -223,7 +266,7 @@ describe('ContextCompactionService', () => {
     expect(generate).not.toHaveBeenCalled()
   })
 
-  it('merges pending user memory into the next checkpoint and retires the absorbed revision', async () => {
+  it('keeps user memory beside the checkpoint even after remote summarization', async () => {
     saveContextUserMemory('topic-memory-absorb', '用户补充：最终项目编号为 ZEN-MEMORY-99。')
     const messagesById: Record<string, ModelMessage[]> = {
       u1: [{ role: 'user', content: 'Earlier project discussion '.repeat(4_000) }],
@@ -233,9 +276,9 @@ describe('ContextCompactionService', () => {
     const uiMessages = [uiMessage('u1', 'user'), uiMessage('a1', 'assistant'), uiMessage('u2', 'user')]
     const convert = async (messages: Message[]) => messages.flatMap((message) => messagesById[message.id] ?? [])
     let memoryReachedGenerator = false
-    const generate = vi.fn(async (_prompt: string, content: string) => {
-      memoryReachedGenerator ||= content.includes('ZEN-MEMORY-99')
-      return structuredCheckpoint('用户确认的最终项目编号为 ZEN-MEMORY-99，后续均使用此编号。')
+    const generate = vi.fn(async (prompt: string) => {
+      memoryReachedGenerator ||= prompt.includes('ZEN-MEMORY-99')
+      return structuredCheckpoint('交接给下一位助手：早前项目规划已确认，下一轮用独立的用户记忆核对当前编号。')
     })
 
     const result = await manageConversationContext({
@@ -249,11 +292,9 @@ describe('ContextCompactionService', () => {
 
     expect(result.action).toBe('checkpoint-created')
     expect(memoryReachedGenerator).toBe(true)
-    expect(result.checkpoint?.summary).toContain('ZEN-MEMORY-99')
-    expect(loadContextUserMemory('topic-memory-absorb')).toBeUndefined()
-    expect(result.messages.map((message) => String(message.content)).join('\n')).not.toContain(
-      '<user-confirmed-conversation-memory>'
-    )
+    expect(result.messages[1].content).toContain('<user-confirmed-conversation-memory>')
+    expect(result.messages[1].content).toContain('ZEN-MEMORY-99')
+    expect(loadContextUserMemory('topic-memory-absorb')?.content).toBe('用户补充：最终项目编号为 ZEN-MEMORY-99。')
   })
 
   it('merges the prior checkpoint, new conversation, and current user correction into one updated summary', async () => {
@@ -265,6 +306,7 @@ describe('ContextCompactionService', () => {
     }
     const uiMessages = [uiMessage('u1', 'user'), uiMessage('a1', 'assistant'), uiMessage('u2', 'user')]
     const convert = async (messages: Message[]) => messages.flatMap((message) => messagesById[message.id] ?? [])
+    saveContextUserMemory(topicId, 'Correction: the current project ID is ZEN-MEMORY-CORRECTION.')
     const first = await manageConversationContext({
       modelMessages: await convert(uiMessages),
       uiMessages,
@@ -275,23 +317,30 @@ describe('ContextCompactionService', () => {
     })
     expect(first.action).toBe('checkpoint-created')
 
-    saveContextUserMemory(topicId, 'Correction: the current project ID is ZEN-MEMORY-CORRECTION.')
-    messagesById.u2 = [
+    messagesById.a2 = [{ role: 'assistant', content: 'Acknowledged the recent discussion. '.repeat(4_000) }]
+    messagesById.u3 = [
       { role: 'user', content: 'New decision: use ZEN-NEW-TRANSCRIPT for the next release. '.repeat(4_000) }
     ]
-    messagesById.a2 = [{ role: 'assistant', content: 'Acknowledged ZEN-NEW-TRANSCRIPT. '.repeat(4_000) }]
-    const updatedUiMessages = [...uiMessages, uiMessage('a2', 'assistant')]
+    messagesById.u4 = [{ role: 'user', content: 'Please continue.' }]
+    const updatedUiMessages = [
+      ...uiMessages,
+      uiMessage('a2', 'assistant'),
+      uiMessage('u3', 'user'),
+      uiMessage('u4', 'user')
+    ]
     const generatedInputs: string[] = []
+    const generatedPrompts: string[] = []
     const second = await manageConversationContext({
       modelMessages: await convert(updatedUiMessages),
       uiMessages: updatedUiMessages,
       topicId,
       budget,
       convert,
-      generate: vi.fn(async (_prompt: string, content: string) => {
+      generate: vi.fn(async (prompt: string, content: string) => {
+        generatedPrompts.push(prompt)
         generatedInputs.push(content)
         return structuredCheckpoint(
-          'The user corrected the project ID to ZEN-MEMORY-CORRECTION. The next release uses ZEN-NEW-TRANSCRIPT.'
+          'The next release uses ZEN-NEW-TRANSCRIPT. Continue with the project ID in the user-confirmed memory.'
         )
       })
     })
@@ -299,11 +348,11 @@ describe('ContextCompactionService', () => {
     expect(second.action).toBe('checkpoint-created')
     expect(generatedInputs.some((content) => content.includes('<previous-checkpoint>'))).toBe(true)
     expect(generatedInputs.some((content) => content.includes('<new-transcript>'))).toBe(true)
-    expect(generatedInputs.join('\n')).toContain('ZEN-MEMORY-CORRECTION')
+    expect(generatedPrompts.join('\n')).toContain('ZEN-MEMORY-CORRECTION')
     expect(generatedInputs.join('\n')).toContain('ZEN-NEW-TRANSCRIPT')
-    expect(second.checkpoint?.summary).toContain('ZEN-MEMORY-CORRECTION')
     expect(second.checkpoint?.summary).toContain('ZEN-NEW-TRANSCRIPT')
-    expect(loadContextUserMemory(topicId)).toBeUndefined()
+    expect(second.messages[1].content).toBe(first.messages[1].content)
+    expect(loadContextUserMemory(topicId)?.content).toBe('Correction: the current project ID is ZEN-MEMORY-CORRECTION.')
   })
 
   it('does not clear a newer user correction saved while checkpoint generation is in flight', async () => {
@@ -484,12 +533,12 @@ describe('ContextCompactionService', () => {
     const updateContents: string[] = []
     let updatePromptSeen = false
     const generate = vi.fn(async (prompt: string, content: string) => {
-      if (prompt.includes('older checkpoint') && prompt.includes('later conversation')) {
+      if (prompt.includes('Update the prior checkpoint using the new transcript')) {
         updatePromptSeen = true
         updateContents.push(content)
         return structuredCheckpoint('CHECKPOINT-2：方案 B 已覆盖方案 A。')
       }
-      if (prompt.includes('Merge checkpoint fragments')) {
+      if (prompt.includes('Merge the checkpoint fragments')) {
         return structuredCheckpoint(
           updatePromptSeen ? 'CHECKPOINT-2：方案 B 已覆盖方案 A。' : 'CHECKPOINT-1：方案 A 是旧结论。'
         )
