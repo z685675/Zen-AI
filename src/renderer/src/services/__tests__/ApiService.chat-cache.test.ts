@@ -1,14 +1,16 @@
+import store from '@renderer/store'
 import type { Assistant, Model, Provider } from '@renderer/types'
 import { ChunkType } from '@renderer/types/chunk'
-import type { Message } from '@renderer/types/newMessage'
+import { type Message, UserMessageStatus } from '@renderer/types/newMessage'
 import * as messageBlocks from '@renderer/utils/messageUtils/find'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AiProvider } from '../../aiCore'
-import { fetchChatCompletion } from '../ApiService'
+import { fetchChatCompletion, transformMessagesAndFetch } from '../ApiService'
 import * as assistantService from '../AssistantService'
 import { saveContextCheckpoint } from '../context/ContextCompactionService'
 import * as contextResources from '../context/ContextResourceService'
+import { BlockManager } from '../messageStreaming/BlockManager'
 
 vi.mock('../AssistantService', async (importOriginal) => ({
   ...(await importOriginal<typeof assistantService>()),
@@ -47,8 +49,88 @@ describe('chat cache extension retries', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('keeps the main chat system prefix stable and sends the time on the latest user message', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.spyOn(messageBlocks, 'getMainTextContent').mockReturnValue('What is the current time?')
+    vi.spyOn(contextResources, 'listContextResources').mockResolvedValue([])
+    const outgoing: Array<Array<{ role: string; content: unknown }>> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async (input, init) => {
+        const url = new URL(String(input))
+        expect(url.hostname).toBe('gateway.example.test')
+        if (url.pathname.endsWith('/state')) return new Response(null, { status: 204 })
+        expect(url.pathname).toBe('/v1/chat/completions')
+        outgoing.push(JSON.parse(String(init?.body)).messages)
+        const chunk = {
+          id: 'fixture-stream',
+          model: 'gpt-6.2-sol',
+          created: 1,
+          choices: [{ index: 0, delta: { role: 'assistant', content: 'Fixture answer' }, finish_reason: 'stop' }]
+        }
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+          headers: { 'content-type': 'text/event-stream' }
+        })
+      })
+    )
+
+    const assistant = { ...fixtureAssistant('gpt-6.2-sol', 'openai'), prompt: 'Time={{time}} / DateTime={{datetime}}' }
+    const originalPrompt = assistant.prompt
+    const topicId = 'chat-live-time'
+    const assistantMsgId = 'chat-live-time-answer'
+    const blockManager = new BlockManager({
+      dispatch: store.dispatch,
+      getState: store.getState,
+      assistantMsgId,
+      topicId,
+      saveUpdatedBlockToDB: vi.fn(),
+      saveUpdatesToDB: vi.fn(),
+      throttledBlockUpdate: vi.fn(),
+      cancelThrottledBlockUpdate: vi.fn()
+    })
+    const onChunk = vi.fn()
+    for (const [index, time] of [new Date(2026, 11, 2, 9, 12, 13), new Date(2026, 11, 2, 9, 13, 59)].entries()) {
+      vi.setSystemTime(time)
+      await transformMessagesAndFetch(
+        {
+          messages: [
+            {
+              id: `live-time-question-${index}`,
+              role: 'user',
+              assistantId: assistant.id,
+              topicId,
+              createdAt: time.toISOString(),
+              status: UserMessageStatus.SUCCESS,
+              blocks: []
+            }
+          ],
+          assistant,
+          blockManager,
+          assistantMsgId,
+          callbacks: {},
+          topicId,
+          options: {}
+        },
+        onChunk
+      )
+    }
+
+    expect(onChunk.mock.calls.some(([chunk]) => chunk.type === ChunkType.ERROR)).toBe(false)
+    expect(outgoing).toHaveLength(2)
+    const systems = outgoing.map((messages) => messages.find(({ role }) => role === 'system')?.content)
+    expect(systems[0]).toBe(
+      'Time=(use the latest <current-time> annotation) / DateTime=(use the latest <current-time> annotation)'
+    )
+    expect(systems[1]).toBe(systems[0])
+    const latestUsers = outgoing.map((messages) => messages.findLast(({ role }) => role === 'user')?.content)
+    expect(JSON.stringify(latestUsers[0])).toContain('<current-time>2026-12-02 09:12</current-time>')
+    expect(JSON.stringify(latestUsers[1])).toContain('<current-time>2026-12-02 09:13</current-time>')
+    expect(assistant.prompt).toBe(originalPrompt)
   })
 
   it.each([

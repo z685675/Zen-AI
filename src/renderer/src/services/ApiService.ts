@@ -883,15 +883,12 @@ export async function transformMessagesAndFetch(
       )
     })
 
-    // replace prompt variables
-    assistant.prompt = await replacePromptVariables(assistant.prompt, assistant.model?.name)
-
     // 专用图像生成模型直接走 fetchImageGeneration
     const model = assistant.model || getDefaultModel()
     if (isDedicatedImageGenerationModel(model)) {
       await fetchImageGeneration({
         messages: uiMessages,
-        assistant,
+        assistant: { ...assistant, prompt: await replacePromptVariables(assistant.prompt, assistant.model?.name) },
         onChunkReceived,
         signal: request.options.signal
       })
