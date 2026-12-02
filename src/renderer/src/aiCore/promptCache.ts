@@ -8,9 +8,19 @@
  * field directly.
  */
 
+import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import type { JSONValue } from 'ai'
 
+import { getErrorStatusCode, getErrorText } from '../services/chatKeyFailover'
+
 export type PromptCacheProviderOptions = Record<string, Record<string, JSONValue | undefined>>
+export const CACHE_EXTENSIONS = ['no_prompt_cache_retention', 'no_anthropic_1h_ttl'] as const
+export type CacheExtension = (typeof CACHE_EXTENSIONS)[number]
+
+export type CacheExtensionAttempt = {
+  disabled: ReadonlySet<CacheExtension>
+  used: Set<CacheExtension>
+}
 
 export interface PromptCacheAttachmentContext {
   runtimeProviderId: string
@@ -18,6 +28,7 @@ export interface PromptCacheAttachmentContext {
   modelId: string
   modelEndpointType?: string
   isOpenAIModel?: boolean
+  allowExtendedRetention?: boolean
   /**
    * Stable service identity used to keep caches isolated when the same
    * provider id is pointed at a different API service.
@@ -48,7 +59,7 @@ export function buildPromptCacheKey(
   return `${baseKey}:svc-${stableHash(serviceScope)}`
 }
 
-function stableHash(value: string): string {
+export function stableHash(value: string): string {
   // FNV-1a keeps the cache key short while remaining deterministic across
   // desktop sessions and runtimes.
   let hash = 2166136261
@@ -57,6 +68,89 @@ function stableHash(value: string): string {
     hash = Math.imul(hash, 16777619)
   }
   return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+export function supportsExtendedPromptCacheRetention(modelId: string, endpointType?: string): boolean {
+  if (endpointType && endpointType !== 'openai' && endpointType !== 'openai-response') return false
+  const name = modelId.toLowerCase().split('/').at(-1) ?? ''
+  return /^gpt-(?:5\.[1-9]\d*|(?:[6-9]|\d{2,})(?:\.\d+)?)(?:$|[-_.])/.test(name)
+}
+
+function cacheExtensionKey(providerId: string, modelId: string, extension: CacheExtension): string {
+  return `prompt-cache:${JSON.stringify([providerId, modelId])}:${extension}`
+}
+
+export function readDisabledCacheExtensions(providerId: string, modelId: string): Set<CacheExtension> {
+  if (typeof window === 'undefined') return new Set()
+  return new Set(
+    CACHE_EXTENSIONS.filter((extension) => window.keyv?.get(cacheExtensionKey(providerId, modelId, extension)) === true)
+  )
+}
+
+export function downgradeRejectedCacheExtension(
+  error: unknown,
+  visibleOutput: boolean,
+  used: ReadonlySet<CacheExtension>,
+  disabled: Set<CacheExtension>,
+  providerId: string,
+  modelId: string
+): CacheExtension | undefined {
+  if (visibleOutput || getErrorStatusCode(error) !== 400) return
+  const text = getErrorText(error)
+  const extension = CACHE_EXTENSIONS.find(
+    (candidate) =>
+      used.has(candidate) &&
+      !disabled.has(candidate) &&
+      (candidate === 'no_prompt_cache_retention'
+        ? /prompt[_\s-]?cache[_\s-]?retention|unknown parameter|unrecognized|unsupported parameter/.test(text)
+        : /\bttl\b|cache[_\s-]?control/.test(text))
+  )
+  if (!extension) return
+  disabled.add(extension)
+  if (typeof window !== 'undefined') {
+    window.keyv?.set(cacheExtensionKey(providerId, modelId, extension), true, {
+      expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    })
+  }
+  return extension
+}
+
+export function attachZenSessionHeader(
+  headers: Record<string, string | undefined> | undefined,
+  topicId: string | undefined,
+  context: PromptCacheAttachmentContext
+): Record<string, string | undefined> | undefined {
+  if (
+    !topicId ||
+    (context.runtimeProviderId !== 'newapi' &&
+      context.actualProviderId !== 'new-api' &&
+      context.actualProviderId !== 'newapi' &&
+      !isZenManagedApiHost(context.apiHost))
+  ) {
+    return headers
+  }
+
+  return {
+    ...Object.fromEntries(Object.entries(headers ?? {}).filter(([key]) => key.toLowerCase() !== 'x-zen-session-id')),
+    'X-Zen-Session-Id': `zen-${stableHash(`${topicId}|${context.modelId}`)}`
+  }
+}
+
+export function attachAnthropicSessionMetadata(
+  providerOptions: PromptCacheProviderOptions,
+  topicId: string
+): PromptCacheProviderOptions {
+  const anthropic = providerOptions.anthropic
+  const value = anthropic?.metadata
+  const metadata = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  if (metadata.userId !== undefined) return providerOptions
+  return {
+    ...providerOptions,
+    anthropic: {
+      ...anthropic,
+      metadata: { ...metadata, userId: `zen-topic-${stableHash(topicId)}` }
+    }
+  }
 }
 
 function normalizeApiHost(apiHost?: string): string {
@@ -80,7 +174,12 @@ function isNativeOpenAIRequest(context: PromptCacheAttachmentContext): boolean {
   }
 
   // These gateway providers choose the concrete SDK at runtime.
-  if (context.actualProviderId === 'newapi' && context.modelEndpointType === 'openai-response') {
+  if (
+    (context.runtimeProviderId === 'newapi' ||
+      context.actualProviderId === 'newapi' ||
+      context.actualProviderId === 'new-api') &&
+    context.modelEndpointType === 'openai-response'
+  ) {
     return true
   }
   if (context.actualProviderId === 'aihubmix' && context.isOpenAIModel) {
@@ -100,6 +199,7 @@ function resolveProviderOptionsScope(
     // has its own scope in the SDK.
     return context.runtimeProviderId === 'azure' || context.runtimeProviderId === 'azure-responses' ? 'azure' : 'openai'
   }
+  if (context.runtimeProviderId === 'newapi') return 'newapi'
 
   const candidates = [context.actualProviderId, context.runtimeProviderId].filter(Boolean)
   return (
@@ -112,7 +212,7 @@ export function attachPromptCacheKeyToProviderOptions(
   topicId: string | undefined,
   context: PromptCacheAttachmentContext
 ): PromptCacheAttachmentResult | undefined {
-  if (!topicId) {
+  if (!topicId || context.modelEndpointType === 'anthropic' || context.modelEndpointType === 'gemini') {
     return undefined
   }
 
@@ -126,13 +226,22 @@ export function attachPromptCacheKeyToProviderOptions(
     context.modelEndpointType || ''
   ].join('|')
   const promptCacheKey = buildPromptCacheKey(topicId, context.actualProviderId, context.modelId, serviceScope)
+  const extendedRetention =
+    context.allowExtendedRetention !== false &&
+    nativeOpenAI &&
+    supportsExtendedPromptCacheRetention(context.modelId, context.modelEndpointType)
+  const scopedOptions = { ...providerOptions[scope] }
+  if (context.allowExtendedRetention === false && scopedOptions.promptCacheRetention === '24h') {
+    delete scopedOptions.promptCacheRetention
+  }
 
   return {
     providerOptions: {
       ...providerOptions,
       [scope]: {
-        ...providerOptions[scope],
-        [field]: promptCacheKey
+        ...scopedOptions,
+        [field]: promptCacheKey,
+        ...(extendedRetention ? { promptCacheRetention: '24h' } : {})
       }
     },
     scope,

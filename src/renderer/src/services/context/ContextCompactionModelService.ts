@@ -2,6 +2,7 @@ import { isDedicatedImageGenerationModel, isEmbeddingModel, isRerankModel } from
 import { resolveIndependentModel } from '@renderer/config/remoteModelPolicy'
 import type { Model, Provider } from '@renderer/types'
 import { isAbortError } from '@renderer/utils/error'
+import { isVideoOnlyEndpointModel } from '@shared/config/videoGeneration'
 import { getModelDailyQuotaErrorKind } from '@shared/utils/modelDailyQuota'
 
 import { getErrorStatusCode } from '../chatKeyFailover'
@@ -20,11 +21,13 @@ export const CONTEXT_COMPACTION_REQUEST_HEADERS = {
 
 /** Models that cannot produce ordinary text are never checkpoint candidates. */
 export const isContextCompactionTextModel = (model: Model): boolean =>
-  !isEmbeddingModel(model) && !isRerankModel(model) && !isDedicatedImageGenerationModel(model)
+  !isEmbeddingModel(model) &&
+  !isRerankModel(model) &&
+  !isDedicatedImageGenerationModel(model) &&
+  !isVideoOnlyEndpointModel(model)
 
 export type ResolveContextCompactionModelsOptions = {
   providers: Provider[]
-  /** Missing or empty means the local checkpoint fallback is used. */
   configuredModelIds?: string[]
   currentModel?: Model
 }
@@ -39,6 +42,7 @@ export type ContextCompactionGenerator = ((prompt: string, content: string) => P
 export type CreateContextCompactionGeneratorOptions = {
   models: Model[]
   generate: (model: Model, prompt: string, content: string) => Promise<string>
+  canGenerate?: (model: Model, prompt: string, content: string) => boolean
   /** Validate each model result before it can be used by a later merge step. */
   validateOutput?: (output: string, prompt: string, content: string) => boolean
   shouldTryNext?: (error: unknown) => boolean
@@ -51,22 +55,18 @@ export type CreateContextCompactionGeneratorOptions = {
 /**
  * Resolve the ordered model list used only for checkpoint generation.
  *
- * Only explicitly configured models from the managed Provider are considered.
- * If the API panel has not published this field yet, or has published an
- * empty list, the caller can immediately use its deterministic local
- * checkpoint fallback instead of silently using an unrelated model.
+ * Configured models retain priority. The conversation's own text model is the
+ * last remote candidate when it is not already in the configured chain.
  */
 export const resolveContextCompactionModels = ({
   providers,
   configuredModelIds,
   currentModel
 }: ResolveContextCompactionModelsOptions): Model[] => {
-  if (!configuredModelIds || configuredModelIds.length === 0) return []
-
   const resolved: Model[] = []
   const seen = new Set<string>()
 
-  for (const modelId of configuredModelIds.slice(0, 3)) {
+  for (const modelId of (configuredModelIds ?? []).slice(0, 3)) {
     const target = modelId.trim()
     if (!target) continue
 
@@ -81,6 +81,15 @@ export const resolveContextCompactionModels = ({
     resolved.push(model)
   }
 
+  if (
+    currentModel &&
+    isContextCompactionTextModel(currentModel) &&
+    !isContextCompactionModelCoolingDown(currentModel) &&
+    !seen.has(`${currentModel.provider}:${currentModel.id}`.toLowerCase())
+  ) {
+    resolved.push(currentModel)
+  }
+
   return resolved
 }
 
@@ -93,6 +102,7 @@ export const resolveContextCompactionModels = ({
 export const createContextCompactionGenerator = ({
   models,
   generate,
+  canGenerate = () => true,
   validateOutput,
   shouldTryNext = () => true,
   shouldFreezeModel = isContextCompactionModelFailureFreezable,
@@ -106,6 +116,10 @@ export const createContextCompactionGenerator = ({
   const generator = (async (prompt: string, content: string) => {
     while (modelIndex < models.length) {
       const model = models[modelIndex]
+      if (!canGenerate(model, prompt, content)) {
+        modelIndex += 1
+        continue
+      }
       try {
         const result = await generate(model, prompt, content)
         const normalizedResult = result.trim()

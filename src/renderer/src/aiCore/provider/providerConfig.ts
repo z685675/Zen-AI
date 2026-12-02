@@ -1,6 +1,7 @@
 import { formatPrivateKey, hasProviderConfig, type StringKeys } from '@cherrystudio/ai-core/provider'
 import { loggerService } from '@logger'
 import type { AppProviderId, AppProviderSettingsMap } from '@renderer/aiCore/types'
+import { getEffectiveModelEndpointType } from '@renderer/config/models'
 import {
   getAwsBedrockAccessKeyId,
   getAwsBedrockApiKey,
@@ -563,9 +564,14 @@ function formatNewApiBaseURL(baseURL: string, endpointType?: string): string {
 }
 
 function buildNewApiConfig(ctx: BuilderContext): ProviderConfig<'newapi'> {
-  const baseURL = formatNewApiBaseURL(ctx.baseConfig.baseURL, ctx.model.endpoint_type)
-  const usesOpenAICompatibleChat =
-    !ctx.model.endpoint_type || ctx.model.endpoint_type === 'openai' || ctx.model.endpoint_type === 'image-generation'
+  const inferred = getEffectiveModelEndpointType(ctx.model, ctx.actualProvider)
+  const endpointType =
+    ctx.model.endpoint_type ??
+    (inferred === 'openai' || inferred === 'openai-response' || inferred === 'anthropic' || inferred === 'gemini'
+      ? inferred
+      : undefined)
+  const baseURL = formatNewApiBaseURL(ctx.baseConfig.baseURL, endpointType)
+  const usesOpenAICompatibleChat = !endpointType || endpointType === 'openai' || endpointType === 'image-generation'
 
   return {
     providerId: 'newapi',
@@ -573,7 +579,7 @@ function buildNewApiConfig(ctx: BuilderContext): ProviderConfig<'newapi'> {
     providerSettings: {
       ...ctx.baseConfig,
       baseURL,
-      endpointType: ctx.model.endpoint_type,
+      endpointType,
       includeUsage:
         usesOpenAICompatibleChat && isSupportStreamOptionsProvider(ctx.actualProvider)
           ? (store.getState().settings.openAI?.streamOptions?.includeUsage ?? true)

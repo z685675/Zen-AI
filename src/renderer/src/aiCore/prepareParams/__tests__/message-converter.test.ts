@@ -502,6 +502,34 @@ describe('messageConverter', () => {
   })
 
   describe('convertMessagesToSdkMessages', () => {
+    it('keeps historical visual parts byte-identical when a new attachment exhausts the image quota', async () => {
+      const model = createModel()
+      const makeDocumentMessage = (text: string) => {
+        const message = createMessage('user')
+        message.__mockContent = text
+        message.__mockFileBlocks = [createFileBlock(message.id, { file: { ext: '.xlsx', type: FILE_TYPE.DOCUMENT } })]
+        return message
+      }
+      convertEmbeddedImagesToPartsMock.mockImplementation(async (_block, _model, options) =>
+        Array.from({ length: Math.min(10, options?.maxImages ?? 0) }, (_, index) => ({
+          type: 'image',
+          image: `${options?.query}-${index}`,
+          mediaType: 'image/png'
+        }))
+      )
+      const first = makeDocumentMessage('earlier workbook')
+      const historical = await convertMessagesToSdkMessages([first], model)
+      const extended = await convertMessagesToSdkMessages([first, makeDocumentMessage('newer workbook')], model)
+      expect(extended[0]).toEqual(historical[0])
+      expect(extended[1]).toMatchObject({
+        content: [
+          { type: 'text', text: 'newer workbook' },
+          { type: 'image', image: 'newer workbook-0' },
+          { type: 'image', image: 'newer workbook-1' }
+        ]
+      })
+    })
+
     it('keeps embedded document visuals available during follow-up turns', async () => {
       const model = createModel()
       const firstUser = createMessage('user')

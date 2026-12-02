@@ -41,7 +41,7 @@ export function getErrorStatusCode(error: unknown): number | undefined {
   return getNestedStatus(record?.cause)
 }
 
-function getErrorText(error: unknown): string {
+export function getErrorText(error: unknown): string {
   const record = asRecord(error)
   const values = [
     record?.message,

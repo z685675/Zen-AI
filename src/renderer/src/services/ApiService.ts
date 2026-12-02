@@ -8,6 +8,11 @@ import {
   convertMessagesToTextOnlyMessagesWithOptions
 } from '@renderer/aiCore/prepareParams'
 import { convertEmbeddedImagesToParts } from '@renderer/aiCore/prepareParams/fileProcessor'
+import {
+  type CacheExtensionAttempt,
+  downgradeRejectedCacheExtension,
+  readDisabledCacheExtensions
+} from '@renderer/aiCore/promptCache'
 import { managedModelFetch } from '@renderer/aiCore/provider/modelTransport'
 import type { AiSdkMiddlewareConfig } from '@renderer/aiCore/types/middlewareConfig'
 import { buildProviderOptions } from '@renderer/aiCore/utils/options'
@@ -47,7 +52,7 @@ import {
   getContentWithTools,
   getMainTextContent
 } from '@renderer/utils/messageUtils/find'
-import { containsSupportedVariables, replacePromptVariables } from '@renderer/utils/prompt'
+import { appendTextToLastUserMessage, containsSupportedVariables, replacePromptVariables } from '@renderer/utils/prompt'
 import { NOT_SUPPORT_API_KEY_PROVIDER_TYPES, NOT_SUPPORT_API_KEY_PROVIDERS } from '@renderer/utils/provider'
 import { getUsageCacheStats } from '@renderer/utils/usage'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
@@ -84,11 +89,13 @@ import {
   validateCheckpointSummary
 } from './context/ContextCompactionService'
 import {
+  DEFAULT_RESOURCE_RETRIEVAL_TOKENS,
   deleteContextResources,
   findAnyCachedContextResource,
   fitResourceSearchContextToTokenBudget,
   hashContextContent,
   listContextResources,
+  planContextResourceRetrieval,
   saveCachedTextContextResource,
   saveStructuredFileContextResource,
   saveTextContextResource,
@@ -751,23 +758,7 @@ async function persistWebPageContextResources(
 }
 
 const insertResourceContextBeforeLastUser = (messages: ModelMessage[], resourceContext: string): ModelMessage[] => {
-  if (!resourceContext) {
-    return messages
-  }
-
-  let lastUserIndex = -1
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].role === 'user') {
-      lastUserIndex = index
-      break
-    }
-  }
-
-  const resourceMessage: ModelMessage = { role: 'system', content: resourceContext }
-  if (lastUserIndex < 0) {
-    return [...messages, resourceMessage]
-  }
-  return [...messages.slice(0, lastUserIndex), resourceMessage, ...messages.slice(lastUserIndex)]
+  return appendTextToLastUserMessage(messages, resourceContext)
 }
 
 /**
@@ -892,15 +883,12 @@ export async function transformMessagesAndFetch(
       )
     })
 
-    // replace prompt variables
-    assistant.prompt = await replacePromptVariables(assistant.prompt, assistant.model?.name)
-
     // 专用图像生成模型直接走 fetchImageGeneration
     const model = assistant.model || getDefaultModel()
     if (isDedicatedImageGenerationModel(model)) {
       await fetchImageGeneration({
         messages: uiMessages,
-        assistant,
+        assistant: { ...assistant, prompt: await replacePromptVariables(assistant.prompt, assistant.model?.name) },
         onChunkReceived,
         signal: request.options.signal
       })
@@ -998,7 +986,6 @@ export async function fetchChatCompletion({
 
   let sourceModelMessages = messages ?? []
   let webPageContext: WebPageContext | undefined
-  let webPageResourceIds: string[] = []
   if (!prompt && sourceModelMessages.length > 0) {
     recordDiagnostic(diagnosticId, 'preparation', 'started', { phase: 'webpage' })
     const latestUserMessage = [...(uiMessages ?? [])].reverse().find((message) => message.role === 'user')
@@ -1010,9 +997,9 @@ export async function fetchChatCompletion({
     recordDiagnostic(diagnosticId, 'preparation', 'ready', { phase: 'webpage' })
     webPageContext = preparedWebPage.context
     if (webPageContext) {
-      if (topicId) {
-        webPageResourceIds = await persistWebPageContextResources(topicId, latestUserMessage?.id, webPageContext)
-      }
+      const webPageResourceIds = topicId
+        ? await persistWebPageContextResources(topicId, latestUserMessage?.id, webPageContext)
+        : []
       logger.info('Injected application-level web page context', {
         topicId,
         urls: webPageContext.pages.map((page) => page.url),
@@ -1067,6 +1054,15 @@ export async function fetchChatCompletion({
       const fetchContextCompaction = createContextCompactionKeyFailover(topicId, diagnosticId, dailyQuotaHeaders)
       const generateCheckpoint = createContextCompactionGenerator({
         models: compactionModels,
+        canGenerate: (candidate, systemPrompt, content) => {
+          const candidateBudget = createContextBudget({
+            model: candidate,
+            provider: getProviderByModel(candidate),
+            requestedOutputTokens: Math.min(8_000, candidate.maxOutputTokens ?? 8_000),
+            fixedInputTokens: estimateTextTokens(systemPrompt) + 2_000
+          })
+          return estimateModelMessagesTokens([{ role: 'user', content }]).totalTokens <= candidateBudget.safeInputTokens
+        },
         generate: (compactionModel, systemPrompt, content) => {
           recordDiagnostic(diagnosticId, 'context', 'model-attempt', {
             modelId: compactionModel.id,
@@ -1184,30 +1180,36 @@ export async function fetchChatCompletion({
       : query
     const remainingResourceBudget = Math.max(
       0,
-      Math.min(12_000, budget.safeInputTokens - managedContext.usageAfter.totalTokens - 1_000)
+      Math.min(
+        DEFAULT_RESOURCE_RETRIEVAL_TOKENS,
+        budget.safeInputTokens - managedContext.usageAfter.totalTokens - 1_000
+      )
     )
 
-    if (query && remainingResourceBudget > 0 && managedContext.action !== 'oversized-input-compacted') {
+    if (query && remainingResourceBudget > 0) {
       try {
-        setContextProcessingStatus(topicId, 'retrieving', '正在召回相关历史和资料')
-        const resourceResults = await searchContextResources({
-          conversationId: topicId,
-          query: resourceQuery,
-          tokenBudget: remainingResourceBudget,
-          // The full webpage is already in the direct request when no
-          // checkpoint was needed. Avoid sending it a second time; after a
-          // checkpoint, retrieval remains enabled for exact page details.
-          excludeResourceIds:
-            webPageResourceIds.length > 0 &&
-            (managedContext.action === 'full' || managedContext.action === 'checkpoint-reused')
-              ? webPageResourceIds
-              : []
-        })
-        recordContextRetrieval(topicId, resourceResults.length)
-        managedMessages = insertResourceContextBeforeLastUser(
+        const excludeSourceMessageIds = (managedContext.recentUiMessages ?? uiMessages).map((message) => message.id)
+        const plan = planContextResourceRetrieval(
+          await listContextResources(topicId),
+          excludeSourceMessageIds,
           managedMessages,
-          fitResourceSearchContextToTokenBudget(resourceResults, remainingResourceBudget)
+          managedContext.checkpoint !== undefined
         )
+        if (managedContext.checkpoint || plan.resources.length || plan.unsentResources.length) {
+          setContextProcessingStatus(topicId, 'retrieving', '正在召回相关历史和资料')
+          const resourceResults = await searchContextResources({
+            conversationId: topicId,
+            query: resourceQuery,
+            tokenBudget: remainingResourceBudget,
+            excludeSourceMessageIds,
+            ...plan
+          })
+          recordContextRetrieval(topicId, resourceResults.length)
+          managedMessages = insertResourceContextBeforeLastUser(
+            managedMessages,
+            fitResourceSearchContextToTokenBudget(resourceResults, remainingResourceBudget)
+          )
+        }
       } catch (error) {
         logger.warn('Failed to retrieve local context resources', error as Error)
       }
@@ -1361,7 +1363,10 @@ export async function fetchChatCompletion({
     return attemptedCapabilities.find((capability) => isLikelyUnsupportedModelCapabilityError(error, capability))
   }
 
-  const runSingleCompletionAttempt = async (attemptMessages: ModelMessage[]): Promise<CompletionAttemptResult> => {
+  const runSingleCompletionAttempt = async (
+    attemptMessages: ModelMessage[],
+    cacheExtensionAttempt: CacheExtensionAttempt
+  ): Promise<CompletionAttemptResult> => {
     recordDiagnostic(diagnosticId, 'response', 'attempt-started', {
       inputTokens: estimateModelMessagesTokens(attemptMessages).totalTokens,
       messageCount: attemptMessages.length
@@ -1376,6 +1381,7 @@ export async function fetchChatCompletion({
       mcpTools,
       allowedTools,
       webSearchProviderId: assistant.webSearchProviderId,
+      stableSystemTime: !prompt,
       requestOptions: {
         ...requestOptions,
         headers: { ...requestOptions?.headers, ...(await dailyQuotaHeaders()) }
@@ -1456,7 +1462,8 @@ export async function fetchChatCompletion({
       mcpTools,
       uiMessages,
       knowledgeRecognition: assistant.knowledgeRecognition,
-      idleTimeout
+      idleTimeout,
+      cacheExtensionAttempt
     }
 
     try {
@@ -1519,13 +1526,15 @@ export async function fetchChatCompletion({
     return { visibleOutput, contextError, completeChunk: contextError ? undefined : pendingCompleteChunk }
   }
 
+  const disabledCacheExtensions = readDisabledCacheExtensions(baseProvider.id, model.id)
   const runCompletionAttempt = async (attemptMessages: ModelMessage[]): Promise<CompletionAttemptResult> => {
     let activeAttemptMessages = attemptMessages
     let visionFallbackTried = false
 
     while (true) {
+      const cacheExtensionAttempt: CacheExtensionAttempt = { disabled: disabledCacheExtensions, used: new Set() }
       try {
-        return await runSingleCompletionAttempt(activeAttemptMessages)
+        return await runSingleCompletionAttempt(activeAttemptMessages, cacheExtensionAttempt)
       } catch (failure) {
         // Never replay a partially delivered answer. The UI already owns
         // those chunks and a second request would duplicate visible content.
@@ -1537,6 +1546,18 @@ export async function fetchChatCompletion({
             : undefined
         const error = typedFailure?.error ?? failure
         const visibleOutput = typedFailure?.visibleOutput === true
+        const disabledExtension = downgradeRejectedCacheExtension(
+          error,
+          visibleOutput,
+          cacheExtensionAttempt.used,
+          disabledCacheExtensions,
+          baseProvider.id,
+          model.id
+        )
+        if (disabledExtension) {
+          recordDiagnostic(diagnosticId, 'response', 'prompt-cache-downgrade', { disabledExtension })
+          continue
+        }
 
         // Some OpenAI-compatible routes advertise a multimodal model but
         // reject image/file parts at request time. Retry once with local

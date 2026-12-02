@@ -4,6 +4,8 @@ import type { Assistant, Message } from '@renderer/types'
 import type { Chunk } from '@renderer/types/chunk'
 import type { IdleTimeoutHandle } from '@renderer/utils/IdleTimeoutController'
 
+import type { CacheExtensionAttempt } from '../promptCache'
+
 /**
  * AI SDK 中间件配置项（用于插件构建）
  *
@@ -28,4 +30,5 @@ export interface AiSdkMiddlewareConfig {
   knowledgeRecognition?: 'off' | 'on'
   mcpMode?: string
   idleTimeout?: IdleTimeoutHandle
+  cacheExtensionAttempt?: CacheExtensionAttempt
 }

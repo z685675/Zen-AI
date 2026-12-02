@@ -87,21 +87,26 @@ describe('oversized PDF batch conversation regression', () => {
         generate
       }
       const result = await manageConversationContext(options)
-      expect(result.usedLocalCheckpoint).toBe(true)
+      expect(result.usedLocalCheckpoint).toBe(mode === 'unavailable')
       expect(result.usageAfter.totalTokens).toBeLessThanOrEqual(budget.safeInputTokens)
       expect(result.checkpoint?.attachmentCoverage).toHaveLength(14)
-      expect(
-        result.checkpoint?.attachmentCoverage?.every((file) => file.mode === 'full' || file.mode === 'excerpt')
-      ).toBe(true)
+      expect(result.checkpoint?.attachmentCoverage?.every((file) => file.mode !== 'missing')).toBe(true)
       const text = result.messages.map((message) => String(message.content)).join('\n')
       expect(text).toContain(request)
       for (const index of order) {
         expect(text).toContain(`${index} 联合实验室.pdf`)
-        expect(text).toContain(`专属研究${index}`)
-        expect(text).toContain(`专属产出${index}`)
+        if (mode === 'unavailable') {
+          expect(text).toContain(`专属研究${index}`)
+          expect(text).toContain(`专属产出${index}`)
+        }
       }
-      expect(text).toContain('sheet="判定规则"')
-      expect(text).toContain('page="8"')
+      if (mode === 'unavailable') {
+        expect(text).toContain('sheet="判定规则"')
+        expect(text).toContain('page="8"')
+      } else {
+        expect(text).toContain('自动保留的关键附件与引用')
+        expect(text).toContain('仅记得7 联合实验室.pdf')
+      }
       const calls = generate.mock.calls.length
       const retry = await manageConversationContext(options)
       expect(retry.action).toBe('checkpoint-reused')
@@ -120,14 +125,23 @@ describe('oversized PDF batch conversation regression', () => {
       const smaller = await manageConversationContext({ ...options, budget: smallerBudget })
       expect(smaller.usageAfter.totalTokens).toBeLessThanOrEqual(smallerBudget.safeInputTokens)
       expect(smaller.checkpoint?.attachmentCoverage).toHaveLength(14)
-      for (const index of order) expect(smaller.checkpoint?.summary).toContain(`专属研究${index}`)
+      for (const index of order) {
+        expect(smaller.checkpoint?.summary).toContain(
+          mode === 'unavailable' ? `专属研究${index}` : `${index} 联合实验室.pdf`
+        )
+      }
     }
   )
 
-  it('rejects a well-formatted remote summary which silently drops middle Chinese files', () => {
-    const summary = checkpoint('仅保留7 联合实验室.pdf、12 联合实验室.pdf、13 联合实验室.pdf及领域分类建议.xlsx。')
+  it('accepts a Chinese handoff and separately reports omitted middle filenames', () => {
+    const summary = [
+      '## 1. 当前目标\n我要交接实验室材料审查。继续核对每一份分类建议并保留每个来源的独立结论。',
+      '### 已确认的决策、偏好与约束\n用户要求按原始顺序核查所有项目，附件条目必须逐一核对。',
+      '## 文件、附件与来源索引\n7 联合实验室.pdf、12 联合实验室.pdf、13 联合实验室.pdf 以及领域分类建议.xlsx。',
+      '## 已完成进展与未完成待办\n我已确认审查口径，下一位助手需要核对缺失文件及实验室细节。'
+    ].join('\n\n')
     const validation = validateCheckpointSummary(summary, source)
-    expect(validation.valid).toBe(false)
+    expect(validation.valid).toBe(true)
     expect(validation.missingAnchors).toContain('6 联合实验室.pdf')
     const complete = checkpoint(
       readCheckpointAttachments(source)

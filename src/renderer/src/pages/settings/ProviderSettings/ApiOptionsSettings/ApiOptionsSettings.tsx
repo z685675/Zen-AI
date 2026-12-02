@@ -121,8 +121,7 @@ const ApiOptionsSettings = ({ providerId }: Props) => {
     () =>
       getEffectiveAnthropicCacheControl(provider) ?? {
         tokenThreshold: 0,
-        cacheSystemMessage: true,
-        cacheLastNMessages: 0
+        cacheSystemMessage: true
       },
     [provider]
   )
@@ -167,31 +166,16 @@ const ApiOptionsSettings = ({ providerId }: Props) => {
             />
           </HStack>
           {cacheSettings.tokenThreshold > 0 && (
-            <>
-              <HStack justifyContent="space-between">
-                <HStack alignItems="center" gap={6}>
-                  <span>{t('settings.provider.api.options.anthropic_cache.cache_system')}</span>
-                  <InfoTooltip title={t('settings.provider.api.options.anthropic_cache.cache_system_help')} />
-                </HStack>
-                <Switch
-                  checked={cacheSettings.cacheSystemMessage}
-                  onChange={(v) => updateCacheSettings({ cacheSystemMessage: v })}
-                />
+            <HStack justifyContent="space-between">
+              <HStack alignItems="center" gap={6}>
+                <span>{t('settings.provider.api.options.anthropic_cache.cache_system')}</span>
+                <InfoTooltip title={t('settings.provider.api.options.anthropic_cache.cache_system_help')} />
               </HStack>
-              <HStack justifyContent="space-between">
-                <HStack alignItems="center" gap={6}>
-                  <span>{t('settings.provider.api.options.anthropic_cache.cache_last_n')}</span>
-                  <InfoTooltip title={t('settings.provider.api.options.anthropic_cache.cache_last_n_help')} />
-                </HStack>
-                <InputNumber
-                  min={0}
-                  max={10}
-                  value={cacheSettings.cacheLastNMessages}
-                  onChange={(v) => updateCacheSettings({ cacheLastNMessages: v ?? 0 })}
-                  style={{ width: 100 }}
-                />
-              </HStack>
-            </>
+              <Switch
+                checked={cacheSettings.cacheSystemMessage}
+                onChange={(v) => updateCacheSettings({ cacheSystemMessage: v })}
+              />
+            </HStack>
           )}
         </>
       )}

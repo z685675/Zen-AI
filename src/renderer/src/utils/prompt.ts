@@ -2,6 +2,7 @@ import { DEFAULT_SYSTEM_PROMPT } from '@cherrystudio/ai-core/built-in/plugins'
 import { loggerService } from '@logger'
 import store from '@renderer/store'
 import type { MCPTool } from '@renderer/types'
+import type { ModelMessage } from 'ai'
 
 const logger = loggerService.withContext('Utils:Prompt')
 
@@ -116,13 +117,34 @@ export const containsSupportedVariables = (userSystemPrompt: string): boolean =>
   return supportedVariables.some((variable) => userSystemPrompt.includes(variable))
 }
 
-export const replacePromptVariables = async (userSystemPrompt: string, modelName?: string): Promise<string> => {
+export const usesLiveTimeVariables = (prompt: string): boolean => /{{(?:time|datetime)}}/.test(prompt)
+
+export function appendTextToLastUserMessage(messages: ModelMessage[], text: string): ModelMessage[] {
+  if (!text) return messages
+  const index = messages.findLastIndex((message) => message.role === 'user')
+  const message = messages[index]
+  if (message?.role !== 'user') return messages
+  const content =
+    typeof message.content === 'string'
+      ? `${message.content}\n\n${text}`
+      : [...message.content, { type: 'text' as const, text }]
+  return messages.map((entry, i) => (i === index ? { ...message, content } : entry))
+}
+
+export const replacePromptVariables = async (
+  userSystemPrompt: string,
+  modelName?: string,
+  { stableTime = false }: { stableTime?: boolean } = {}
+): Promise<string> => {
   if (typeof userSystemPrompt !== 'string') {
     logger.warn('User system prompt is not a string:', userSystemPrompt)
     return userSystemPrompt
   }
 
   const now = new Date()
+  if (stableTime) {
+    userSystemPrompt = userSystemPrompt.replace(/{{(?:time|datetime)}}/g, '(use the latest <current-time> annotation)')
+  }
   if (userSystemPrompt.includes('{{date}}')) {
     const date = now.toLocaleDateString(undefined, {
       weekday: 'short',

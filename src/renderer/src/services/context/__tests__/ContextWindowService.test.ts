@@ -118,6 +118,12 @@ describe('ContextWindowService', () => {
     expect(budget.contextWindowTokens).toBe(1_000_000)
     expect(budget.maxOutputTokens).toBe(64_000)
     expect(budget.safeInputTokens).toBe(839_400)
+    expect(budget.compactionTriggerTokens).toBe(180_000)
+    expect(budget.compactionTargetTokens).toBe(96_000)
+    expect(
+      createContextBudget({ model: { ...model, contextWindowTokens: 1_000_000, maxOutputTokens: 128_000 } })
+        .safeInputTokens
+    ).toBe(871_200)
     expect(
       resolveModelContextProfile({ ...model, contextWindowTokens: 1_000_000, maxOutputTokens: 128_000 })
     ).toMatchObject({ maxOutputTokens: 128_000 })
@@ -149,6 +155,12 @@ describe('ContextWindowService', () => {
     expect(estimateModelMessagesTokens(messages).totalTokens).toBeGreaterThan(200_000)
     expect(planContextWindow(messages, createContextBudget({ model: largeModel })).action).toBe('full')
     expect(planContextWindow(messages, createContextBudget({ model })).action).toBe('compact')
+    expect(
+      planContextWindow(
+        [{ role: 'user', content: 'previous question' }, { role: 'assistant', content: 'earlier answer' }, ...messages],
+        createContextBudget({ model: largeModel })
+      ).action
+    ).toBe('compact')
   })
 
   it.each([NaN, Infinity, -1, 0, Number.MAX_VALUE])(

@@ -22,17 +22,8 @@ export const webSearchToolWithPreExtractedKeywords = (
   const preparedQueries = extractedKeywords.question.map(sanitizeWebSearchQuery)
 
   return tool({
-    description: `Required web search for the current conversation. The user explicitly enabled network search, so call this tool once before answering this request.
-
-This tool has been configured with search parameters based on the conversation context:
-- Prepared queries: ${preparedQueries.map((q) => `"${q}"`).join(', ')}${
-      extractedKeywords.links?.length
-        ? `
-- Relevant URLs: ${extractedKeywords.links.join(', ')}`
-        : ''
-    }
-
-Call this tool without changing the prepared queries. They preserve the user's primary request and must not be replaced by a narrower helper query.`,
+    description:
+      'Search the web using the latest user request. Use this for timely information, external sources, or when the user requests a search.',
 
     inputSchema: z.object({}),
 

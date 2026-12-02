@@ -6,11 +6,12 @@ import type {
   ContextResourceSearchResult,
   StructuredFileContent
 } from '@renderer/types'
+import type { ModelMessage } from 'ai'
 import { approximateTokenSize } from 'tokenx'
 import { v4 as uuid } from 'uuid'
 
-export const DEFAULT_RESOURCE_CHUNK_TOKENS = 4_000
-export const DEFAULT_RESOURCE_RETRIEVAL_TOKENS = 12_000
+export const DEFAULT_RESOURCE_CHUNK_TOKENS = 1_200
+export const DEFAULT_RESOURCE_RETRIEVAL_TOKENS = 6_000
 export const CONTEXT_SEMANTIC_VECTOR_DIMENSIONS = 128
 
 const resourceWriteLocks = new Map<string, Promise<unknown>>()
@@ -460,16 +461,87 @@ const scoreChunk = (chunk: ContextResourceChunk, query: string, terms: string[])
   return score
 }
 
+export function planContextResourceRetrieval(
+  resources: ContextResource[],
+  excludeSourceMessageIds: string[],
+  messages: ModelMessage[],
+  hasCheckpoint: boolean
+): { resources: ContextResource[]; unsentResources: ContextResource[] } {
+  const directIds = new Set(excludeSourceMessageIds)
+  const candidates: ContextResource[] = []
+  const unsentResources: ContextResource[] = []
+  const documents = resources.some(
+    (resource) => resource.kind === 'document' || resource.metadata.sourceType === 'web-page'
+  )
+  const directFiles = new Set<string>()
+  const directText: string[] = []
+  if (documents) {
+    for (const message of messages) {
+      if (message.role === 'system') continue
+      if (typeof message.content === 'string') {
+        directText.push(message.content)
+        continue
+      }
+      for (const part of message.content) {
+        if (part.type === 'text') directText.push(part.text)
+        if (part.type === 'file' && part.filename) directFiles.add(part.filename)
+      }
+    }
+  }
+
+  for (const resource of resources) {
+    if (resource.status !== 'ready' || !resource.chunks.length) continue
+    const current = Boolean(resource.sourceMessageId && directIds.has(resource.sourceMessageId))
+    const document = resource.kind === 'document' || resource.metadata.sourceType === 'web-page'
+    if (!document) {
+      if (hasCheckpoint && !current) candidates.push(resource)
+      continue
+    }
+    if (current && (directFiles.has(resource.sourceName) || resource.metadata.analysisStrategy === 'dialogue-first'))
+      continue
+
+    const chunks = resource.chunks.flatMap((chunk) => {
+      if (!chunk.text.trim() || directText.some((text) => text.includes(chunk.text.trim()))) return []
+
+      // A chunk may straddle the transport's truncation point. Remove a
+      // substantial direct prefix before offering the remaining passage.
+      let start = 0
+      for (const text of directText) {
+        const sharedStart = text.indexOf(chunk.text.slice(0, 80))
+        if (chunk.text.length < 80 || sharedStart < 0) continue
+        let matched = 80
+        while (matched < chunk.text.length && text[sharedStart + matched] === chunk.text[matched]) matched += 1
+        start = Math.max(start, matched)
+      }
+      if (!start) return [chunk]
+      const text = chunk.text.slice(start).trim()
+      if (!text) return []
+      const metadata = { ...chunk.metadata }
+      delete metadata.semanticVector
+      return [{ ...chunk, text, tokenEstimate: approximateTokenSize(text), metadata }]
+    })
+    if (chunks.length) (current ? unsentResources : candidates).push({ ...resource, chunks })
+  }
+  return { resources: candidates, unsentResources }
+}
+
 export async function searchContextResources({
   conversationId,
   query,
   tokenBudget = DEFAULT_RESOURCE_RETRIEVAL_TOKENS,
-  excludeResourceIds = []
+  excludeResourceIds = [],
+  excludeSourceMessageIds = [],
+  resources,
+  unsentResources = []
 }: {
   conversationId: string
   query: string
   tokenBudget?: number
   excludeResourceIds?: string[]
+  excludeSourceMessageIds?: string[]
+  resources?: ContextResource[]
+  /** Recent document/web chunks already checked against the actual input. */
+  unsentResources?: ContextResource[]
 }): Promise<ContextResourceSearchResult[]> {
   const normalizedQuery = query.trim().toLocaleLowerCase()
   if (!normalizedQuery || tokenBudget <= 0) {
@@ -477,10 +549,16 @@ export async function searchContextResources({
   }
 
   const excluded = new Set(excludeResourceIds)
-  const resources = (await listContextResources(conversationId)).filter((resource) => !excluded.has(resource.id))
+  const excludedSources = new Set(excludeSourceMessageIds)
+  const eligibleResources = [
+    ...(resources ?? (await listContextResources(conversationId))).filter(
+      (resource) => !resource.sourceMessageId || !excludedSources.has(resource.sourceMessageId)
+    ),
+    ...unsentResources
+  ].filter((resource) => !excluded.has(resource.id))
   const terms = queryTerms(normalizedQuery)
   const queryVector = buildContextSemanticVector(normalizedQuery)
-  const ranked = resources
+  const ranked = eligibleResources
     .flatMap((resource) =>
       resource.chunks.map((chunk) => {
         const lexicalScore = scoreChunk(chunk, normalizedQuery, terms)
@@ -504,8 +582,11 @@ export async function searchContextResources({
     .sort((left, right) => right.score - left.score || left.chunk.index - right.chunk.index)
 
   const selected: ContextResourceSearchResult[] = []
+  const selectedTexts = new Set<string>()
   let selectedTokens = 0
   for (const result of ranked) {
+    const textKey = result.chunk.text.trim()
+    if (selectedTexts.has(textKey)) continue
     if (selectedTokens + result.chunk.tokenEstimate > tokenBudget) {
       // A single resource chunk must never bypass the retrieval budget. This
       // is especially important when a 4k-token document chunk is retrieved
@@ -543,6 +624,7 @@ export async function searchContextResources({
       continue
     }
     selected.push(result)
+    selectedTexts.add(textKey)
     selectedTokens += result.chunk.tokenEstimate
     if (selectedTokens >= tokenBudget) {
       break
