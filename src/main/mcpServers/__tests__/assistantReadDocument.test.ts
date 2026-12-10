@@ -250,6 +250,53 @@ describe('read_document MCP', () => {
     expect(second.next_cursor).toBeNull()
   })
 
+  it('reads a binary XLS attachment through MCP with sheet provenance and cursor continuation', async () => {
+    const book = XLSX.utils.book_new()
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['商品编号', '数量', '备注'],
+      ['00123', 0, '中文数据'],
+      ['00456', 12.34, '第二条']
+    ])
+    sheet.B3.z = '0.00'
+    XLSX.utils.book_append_sheet(book, sheet, '2026年第1期')
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['最后一页', 42]]), '汇总')
+    const data = Buffer.from(XLSX.write(book, { type: 'buffer', bookType: 'biff8' }))
+    expect(data.subarray(0, 8).toString('hex')).toBe('d0cf11e0a1b11ae1')
+    const name = '2026年第1期.XLS'
+    await fs.writeFile(path.join(root, name), data)
+
+    const first = await call({ file_path: name, max_sections: 1 })
+    expect(first.result.isError).not.toBe(true)
+    expect(first.payload).toMatchObject({ format: 'xls', total_sections: 2, status: 'partial', whole_file_read: false })
+    expect(first.payload.chunks[0].provenance).toMatchObject({ sheet: '2026年第1期', cellRange: 'A1:C3' })
+    expect(first.payload.chunks[0].text).toContain('| 2 | 00123 | 0 | 中文数据 |')
+    expect(first.payload.chunks[0].text).toContain('| 3 | 00456 | 12.34 | 第二条 |')
+    expect(first.payload.next_cursor).toBeTruthy()
+
+    const second = await call({ file_path: name, cursor: first.payload.next_cursor })
+    expect(second.result.isError).not.toBe(true)
+    expect(second.payload.chunks[0].provenance).toMatchObject({ sheet: '汇总', cellRange: 'A1:B1' })
+    expect(second.payload.chunks[0].text).toContain('最后一页')
+    expect(second.payload.next_cursor).toBeNull()
+    expect((await fs.readFile(path.join(root, name))).equals(data)).toBe(true)
+  })
+
+  it('rejects text renamed to XLS and returns no text for a valid empty workbook', async () => {
+    await fs.writeFile(path.join(root, 'fake.xls'), '<table><tr><td>renamed HTML</td></tr></table>')
+    const fake = await call({ file_path: 'fake.xls' })
+    expect(fake.result.isError).toBe(true)
+    expect(fake.text).toContain('expected an Excel BIFF workbook')
+
+    const book = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([]), 'Blank')
+    await fs.writeFile(path.join(root, 'blank.xls'), XLSX.write(book, { type: 'buffer', bookType: 'biff8' }))
+    expect((await call({ file_path: 'blank.xls' })).payload).toMatchObject({
+      status: 'no_text',
+      chunks: [],
+      next_cursor: null
+    })
+  })
+
   it('returns bounded PPTX slides and notes without embedded image bytes', async () => {
     await writeZip('slides.pptx', {
       'ppt/presentation.xml': '<p:presentation xmlns:p="p"/>',

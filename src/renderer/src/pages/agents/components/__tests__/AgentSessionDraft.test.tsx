@@ -1,11 +1,13 @@
 import { CacheService } from '@renderer/services/CacheService'
+import type { FileMetadata } from '@renderer/types'
 import { getAgentSessionDraft } from '@renderer/utils/agentSessionDraft'
 import { shouldDiscardEmptyConversation } from '@renderer/utils/conversationDraft'
 import { act, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-  files: [],
+  files: [] as FileMetadata[],
+  uploadFiles: vi.fn(),
   messages: [],
   dispatch: vi.fn(),
   sendMessage: vi.fn<(...args: unknown[]) => unknown>().mockReturnValue({ type: 'send' }),
@@ -66,7 +68,7 @@ vi.mock('@renderer/store/thunk/messageThunk', () => ({
 vi.mock('@renderer/config/agentModelPolicy', () => ({ isAssistantModelAllowed: () => true }))
 vi.mock('@renderer/config/models', () => ({ isVisionModel: () => false, isGenerateImageModel: () => false }))
 vi.mock('@renderer/aiCore/utils/reasoning', () => ({ getAnthropicReasoningParams: () => ({}) }))
-vi.mock('@renderer/services/FileManager', () => ({ default: {} }))
+vi.mock('@renderer/services/FileManager', () => ({ default: { uploadFiles: mocks.uploadFiles } }))
 vi.mock('@renderer/services/SpanManagerService', () => ({ pauseTrace: vi.fn() }))
 vi.mock('@renderer/services/TokenService', () => ({
   estimateUserPromptUsage: vi.fn().mockResolvedValue({ prompt_tokens: 1 })
@@ -84,6 +86,7 @@ vi.mock('@renderer/components/ModelRecoveryNotice', () => ({
   SessionModelRecoveryNotice: ({ model }: { model?: string }) => <div role="status">{model}</div>
 }))
 vi.mock('../LegacyAssistantInputbar', () => ({ default: () => null }))
+vi.mock('../DesktopControlQuickButton', () => ({ default: () => null }))
 vi.mock('@renderer/pages/home/Inputbar/components/InputbarCore', () => ({
   InputbarCore: ({ text, onTextChange, handleSendMessage, rightToolbar, onPause, topContent, statusContent }: any) => (
     <>
@@ -110,13 +113,41 @@ beforeEach(() => {
   mocks.dispatch.mockReset()
   CacheService.clear()
   localStorage.clear()
-  window.toast = { info: vi.fn(), error: vi.fn() } as any
+  window.toast = { info: vi.fn(), error: vi.fn(), warning: vi.fn() } as any
   mocks.loading = false
+  mocks.files = []
   mocks.inboxEntries = []
 })
 afterEach(() => vi.useRealTimers())
 
 describe('assistant draft composer', () => {
+  it.each(['请查看这两个附件', ''])('sends image and file blocks with only the typed text (%j)', async (text) => {
+    const uploaded = [
+      { id: 'photo', path: 'C:\\Zen AI\\Data\\Files\\photo.jpg', origin_name: 'photo.jpg', type: 'image', ext: '.jpg' },
+      {
+        id: 'sheet',
+        path: 'C:\\Zen AI\\Data\\Files\\sheet.xlsx',
+        origin_name: 'sheet.xlsx',
+        type: 'document',
+        ext: '.xlsx'
+      }
+    ] as FileMetadata[]
+    mocks.files = uploaded.map((file) => ({ ...file, path: `C:\\Uploads\\${file.origin_name}` }))
+    mocks.uploadFiles.mockResolvedValue(uploaded)
+    const view = render(<AgentSessionInputbar agentId={agentId} sessionId="attached" />)
+    fireEvent.change(view.getByLabelText('Draft'), { target: { value: text } })
+    await act(async () => fireEvent.click(view.getByText('Send')))
+
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
+    const [message, blocks] = mocks.sendMessage.mock.calls[0] as [{ blocks: string[] }, Array<{ id: string }>]
+    expect(message.blocks).toEqual(blocks.map(({ id }) => id))
+    expect(blocks).toMatchObject([
+      { type: 'main_text', content: text },
+      { type: 'image', file: uploaded[0] },
+      { type: 'file', file: uploaded[1] }
+    ])
+  })
+
   it('shows the current session model status directly above the conversation input', () => {
     const view = render(<AgentSessionInputbar agentId={agentId} sessionId="one" />)
     const status = view.getByRole('status')

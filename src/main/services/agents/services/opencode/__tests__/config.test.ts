@@ -5,6 +5,7 @@ import { BUILTIN_MODEL_CAPACITY_CATALOG, getModelCatalogCapacity, setModelCapaci
 import type { GetAgentSessionResponse, Provider } from '@types'
 import { describe, expect, it } from 'vitest'
 
+import { applyAutomationProfile } from '../../automation/profile'
 import { buildOpenCodeConfig, buildOpenCodeEnvironment } from '../config'
 
 const session = {
@@ -39,6 +40,49 @@ const config = (id: string, type = 'new-api', endpoint?: string) =>
   })
 
 describe('OpenCode isolated model config', () => {
+  it('advertises desktop tools in opted-in Build sessions and asks for sensitive operations', () => {
+    const input = {
+      session,
+      provider: provider('alias'),
+      modelId: 'alias',
+      skillPaths: [],
+      api: { host: '0.0.0.0', port: 3000, apiKey: 'mcp-placeholder' }
+    }
+    const off = buildOpenCodeConfig(input)
+    expect(off.mcp?.servers).not.toHaveProperty('mcp__desktop_')
+    expect(evaluate(off.permissions, 'mcp__desktop__click')).toBe('deny')
+    expect(off.agents.general.system).not.toContain('mcp__desktop_*')
+    const enabled = buildOpenCodeConfig({ ...input, desktopControlEnabled: true })
+    expect(enabled.mcp?.servers.mcp__desktop_).toMatchObject({
+      url: 'http://127.0.0.1:3000/v1/desktop/session-new/mcp',
+      codemode: false,
+      headers: {
+        Authorization: 'Bearer mcp-placeholder',
+        'X-Zen-Desktop-Context': expect.stringMatching(/^[\da-f]{64}$/)
+      }
+    })
+    expect(enabled.agents.general.system).toContain('delivery_mode: "background"')
+    for (const name of ['list_apps', 'click', 'run_steps'])
+      expect(evaluate(enabled.permissions, `mcp__desktop__${name}`)).toBe('allow')
+    for (const name of ['kill_app', 'clipboard_read', 'clipboard_write', 'bring_to_front', 'run_script'])
+      expect(evaluate(enabled.permissions, `mcp__desktop__${name}`)).toBe('ask')
+    const plan = buildOpenCodeConfig({
+      ...input,
+      desktopControlEnabled: true,
+      session: { ...session, configuration: { permission_mode: 'plan' } }
+    })
+    const lightweight = buildOpenCodeConfig({
+      ...input,
+      desktopControlEnabled: true,
+      session: applyAutomationProfile(session, { kind: 'wechat', workspace: '/wechat-work' })
+    })
+    for (const restricted of [plan, lightweight]) {
+      expect(restricted.mcp?.servers?.mcp__desktop_).toBeUndefined()
+      expect(evaluate(restricted.permissions, 'mcp__desktop__click')).toBe('deny')
+      expect(restricted.agents.general.system).not.toContain('mcp__desktop_*')
+    }
+  })
+
   it('shares product and user requirements with children while keeping Plan and exploration read-only', () => {
     const built = buildOpenCodeConfig({
       session: { ...session, instructions: 'Do not install software', configuration: { permission_mode: 'plan' } },
@@ -75,22 +119,38 @@ describe('OpenCode isolated model config', () => {
   })
   it('allows native reads of private input material in Plan without granting its parent data directory', () => {
     const inputDirectory = path.resolve('private-native-storage', 'session-hash', 'inputs')
+    const skillDirectory = path.resolve('private-skills')
     const built = buildOpenCodeConfig({
       session: { ...session, configuration: { permission_mode: 'plan' } },
       provider: provider('alias'),
       modelId: 'alias',
-      skillPaths: [],
+      skillPaths: [skillDirectory],
       inputDirectory,
       api: { host: '127.0.0.1', port: 3000, apiKey: 'placeholder' }
     })
-    expect(evaluate(built.permissions, 'external_directory', inputDirectory.replaceAll('\\', '/') + '/**')).toBe(
-      'allow'
-    )
-    expect(
-      evaluate(built.permissions, 'external_directory', path.dirname(inputDirectory).replaceAll('\\', '/') + '/**')
-    ).toBe('deny')
+    for (const root of [...session.accessible_paths, skillDirectory, inputDirectory]) {
+      const normalized = root.replaceAll('\\', '/')
+      expect(evaluate(built.permissions, 'external_directory', normalized)).toBe('allow')
+      expect(evaluate(built.permissions, 'external_directory', normalized + '/**')).toBe('allow')
+    }
+    const parent = path.dirname(inputDirectory).replaceAll('\\', '/')
+    for (const pattern of [parent, parent + '/**'])
+      expect(evaluate(built.permissions, 'external_directory', pattern)).toBe('deny')
     expect(evaluate(built.permissions, 'edit')).toBe('deny')
     expect(evaluate(built.permissions, 'shell')).toBe('deny')
+  })
+  it('does not expand a literal wildcard directory name into a broader permission rule', () => {
+    const wildcardRoot = path.resolve('work?space')
+    const built = buildOpenCodeConfig({
+      session: { ...session, accessible_paths: [wildcardRoot] },
+      provider: provider('alias'),
+      modelId: 'alias',
+      skillPaths: [],
+      api: { host: '127.0.0.1', port: 3000, apiKey: 'placeholder' }
+    })
+    expect(built.permissions.filter((rule) => rule.action === 'external_directory')).toEqual([
+      { action: 'external_directory', resource: '*', effect: 'ask' }
+    ])
   })
   it('does not inherit system temporary directories or their differently cased aliases', () => {
     const workspaceTemp = path.resolve('工作目录', '.agents', '.tmp', 'session')
@@ -287,8 +347,17 @@ describe('OpenCode isolated model config', () => {
       expect(evaluate(result.permissions, 'edit')).toBe('allow')
       expect(evaluate(result.permissions, 'external_directory')).toBe('ask')
       expect(evaluate(result.permissions, 'shell')).toBe('allow')
-      for (const command of ['rm *', 'Remove-Item *', 'del *'])
-        expect(evaluate(result.permissions, 'shell', command)).toBe('ask')
+      for (const command of ['rm', 'rmdir', 'del', 'erase', 'rd', 'Remove-Item']) {
+        expect(evaluate(result.permissions, 'shell', `${command} *`)).toBe('ask')
+        expect(evaluate(result.permissions, 'shell', `* ${command} *`)).toBe('ask')
+      }
+      for (const pattern of ['*.env', '*.env.*']) expect(evaluate(result.permissions, 'read', pattern)).toBe('ask')
+      expect(
+        evaluate(result.permissions, 'external_directory', path.resolve('Data', 'Files').replaceAll('\\', '/'))
+      ).toBe('ask')
+      expect(evaluate(result.permissions, 'zen_external_example')).toBe('ask')
+      expect(evaluate(result.permissions, 'mcp__desktop__click')).toBe('deny')
+      expect(evaluate(result.agents.build.permissions, 'subagent', 'general')).toBe('ask')
       expect(evaluate(result.permissions, 'mcp__assistant__read_paper')).toBe('allow')
       expect(evaluate(result.permissions, 'execute')).toBe('allow')
       expect(evaluate(result.permissions, 'webfetch')).toBe('deny')

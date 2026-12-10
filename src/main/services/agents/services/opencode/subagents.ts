@@ -21,7 +21,17 @@ export class OpenCodeSubagents {
   ) {}
 
   private changed() {
-    this.publish([...this.jobs.values()].map(({ childID: _, started: __, ...item }) => item))
+    this.publish(
+      Array.from(this.jobs.values(), ({ id, description, agent, status, toolCalls, lastTool, background }) => ({
+        id,
+        description,
+        agent,
+        status,
+        toolCalls,
+        lastTool,
+        background
+      }))
+    )
   }
 
   toolCallPrefix(nativeSession: string) {

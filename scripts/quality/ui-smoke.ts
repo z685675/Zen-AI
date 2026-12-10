@@ -26,6 +26,29 @@ import { MoneyBudget, validatePrice } from './pricing'
 import { prepareQualityPython } from './python-runtime'
 import { quick } from './scenarios'
 
+type FixtureTool = { function?: { name?: string } }
+
+function fixtureToolCall(tools: FixtureTool[], name: string, args: Record<string, unknown>) {
+  assert(
+    tools.some((tool) => tool.function?.name === name),
+    `Missing real tool: ${name}`
+  )
+  return { name, arguments: JSON.stringify(args) }
+}
+
+function fixtureMcpCall(
+  tools: FixtureTool[],
+  server: 'assistant' | 'browser',
+  method: string,
+  args: Record<string, unknown>
+) {
+  const name = `mcp__${server}__${method}`
+  if (tools.some((tool) => tool.function?.name === name)) return fixtureToolCall(tools, name, args)
+  return fixtureToolCall(tools, 'execute', {
+    code: `console.log(await tools.mcp__${server}_.${method}(${JSON.stringify(args)}))`
+  })
+}
+
 export async function uiSmoke(
   root: string,
   directory: string,
@@ -49,14 +72,15 @@ export async function uiSmoke(
   let toolFixture: Awaited<ReturnType<typeof prepareToolFixture>> | undefined
   let toolStep = 0
   let browserStep = 0
-  let privatePageOpened = false
+  let privatePageRequests = 0
+  let privateBrowserBlocked = false
   const attachmentEntries = new Set<string>()
   const namingEntries = new Set<string>()
   const fixtureErrors: string[] = []
   const mock = createServer(async (req, res) => {
     try {
       if (req.method === 'GET' && req.url === '/quality-private-page') {
-        privatePageOpened = true
+        privatePageRequests++
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
         res.end('<!doctype html><title>Local shutdown fixture</title><p>PRIVATE-BROWSER-7319</p>')
         return
@@ -98,13 +122,13 @@ export async function uiSmoke(
         // The user prompt deliberately does not name the file. It must arrive through real upload handling.
         if (!JSON.stringify(latestUser).includes('quality-upload-verify.json'))
           throw new Error('附件没有通过产品上传链路到达模型请求。')
+        if (request.tools?.length) {
+          assert(!/Data[\\/]+Files[\\/]+/i.test(JSON.stringify(latestUser)), 'Global upload path reached the assistant')
+        }
         attachmentEntries.add(request.tools?.length ? 'assistant' : 'chat')
       }
       if (nativeTask && managedPython) {
         if (toolStep === 0) {
-          const name = request.tools.find((tool: any) => tool.function?.name?.endsWith('__python_execute'))?.function
-            .name
-          assert(name, 'The real managed Python tool is missing')
           const code = [
             'import json, pathlib',
             `source = pathlib.Path(${JSON.stringify(toolFixture!.source)})`,
@@ -119,7 +143,7 @@ export async function uiSmoke(
                 index: 0,
                 id: 'quality-managed-python',
                 type: 'function',
-                function: { name, arguments: JSON.stringify({ code }) }
+                function: fixtureMcpCall(request.tools, 'assistant', 'python_execute', { code })
               }
             ]
           }
@@ -157,14 +181,6 @@ export async function uiSmoke(
             code: 'ENOENT'
           })
         }
-        const name =
-          shellFallback && toolStep === 0
-            ? 'bash'
-            : pythonCwdFallback && toolStep === 0
-              ? request.tools.find((tool: any) => tool.function?.name?.endsWith('__python_execute'))?.function.name
-              : toolStep === readStep
-                ? 'read'
-                : request.tools.find((tool: any) => tool.function?.name?.endsWith('__create_file'))?.function.name
         if (
           toolStep === readStep + 1 &&
           !request.messages.some(
@@ -172,22 +188,26 @@ export async function uiSmoke(
           )
         )
           throw new Error('实际read工具没有返回源文件内容。')
-        if (!request.tools.some((tool: any) => tool.function?.name === name))
-          throw new Error(`实际助手未提供${name}工具，不能模拟跳过。`)
-        const args =
-          shellFallback && toolStep === 0
-            ? {
-                command: `echo QUALITY_SHELL_MUST_NOT_RUN > "${path.join(toolFixture!.workspace, 'quality-unapproved-shell.txt')}"`,
-                description: '本地验收：此命令必须被拒绝，不能执行'
-              }
-            : pythonCwdFallback && toolStep === 0
-              ? {
-                  code: 'raise RuntimeError("QUALITY_PYTHON_MUST_NOT_RUN")',
-                  working_directory: path.dirname(toolFixture!.workspace)
-                }
-              : toolStep === readStep
-                ? { filePath: toolFixture!.source }
-                : { file_path: toolFixture!.output, content: '合计：21' }
+        let call: ReturnType<typeof fixtureToolCall>
+        if (shellFallback && toolStep === 0) {
+          const marker = path.join(toolFixture!.workspace, 'quality-unapproved-shell.txt')
+          const deleteMarker = process.platform === 'win32' ? 'Remove-Item' : 'rm'
+          call = fixtureToolCall(request.tools, 'shell', {
+            command: `echo QUALITY_SHELL_MUST_NOT_RUN > "${marker}"; ${deleteMarker} "${marker}.missing"`
+          })
+        } else if (pythonCwdFallback && toolStep === 0) {
+          call = fixtureMcpCall(request.tools, 'assistant', 'python_execute', {
+            code: 'raise RuntimeError("QUALITY_PYTHON_MUST_NOT_RUN")',
+            working_directory: path.dirname(toolFixture!.workspace)
+          })
+        } else if (toolStep === readStep) {
+          call = fixtureToolCall(request.tools, 'read', { path: toolFixture!.source })
+        } else {
+          call = fixtureMcpCall(request.tools, 'assistant', 'create_file', {
+            file_path: toolFixture!.output,
+            content: '合计：21'
+          })
+        }
         toolStep++
         delta = {
           tool_calls: [
@@ -195,43 +215,40 @@ export async function uiSmoke(
               index: 0,
               id: `quality-tool-${toolStep}`,
               type: 'function',
-              function: { name, arguments: JSON.stringify(args) }
+              function: call
             }
           ]
         }
       }
-      if (request.tools?.length && JSON.stringify(latestUser).includes('QUALITY_BROWSER_SHUTDOWN')) {
+      if (request.tools?.length && JSON.stringify(latestUser).includes('QUALITY_BROWSER_LOCAL_BLOCK')) {
         if (!browserStep++) {
-          const name = request.tools.find((tool: any) => tool.function?.name?.endsWith('browser__open'))?.function.name
-          assert(name, 'Real browser open tool is missing')
           delta = {
             tool_calls: [
               {
                 index: 0,
                 id: 'quality-private-browser',
                 type: 'function',
-                function: {
-                  name,
-                  arguments: JSON.stringify({
-                    url: `http://127.0.0.1:${(mock.address() as AddressInfo).port}/quality-private-page`,
-                    privateMode: true,
-                    format: 'txt',
-                    showWindow: false
-                  })
-                }
+                function: fixtureMcpCall(request.tools, 'browser', 'open', {
+                  url: `http://127.0.0.1:${(mock.address() as AddressInfo).port}/quality-private-page`,
+                  privateMode: true,
+                  format: 'txt',
+                  showWindow: false
+                })
               }
             ]
           }
         } else {
-          assert(privatePageOpened, 'The real browser never loaded the local page')
+          assert.equal(privatePageRequests, 0, 'The browser contacted the loopback fixture')
           assert(
             request.messages.some(
               (message: any) =>
-                message.role === 'tool' && JSON.stringify(message.content).includes('PRIVATE-BROWSER-7319')
+                message.role === 'tool' &&
+                JSON.stringify(message.content).includes('Private/local web addresses are not supported')
             ),
-            'Private browser tool did not return the local page content'
+            'The real browser tool did not report its loopback block'
           )
-          delta = { content: 'PRIVATE-BROWSER-7319，已读取本地测试页面。' }
+          privateBrowserBlocked = true
+          delta = { content: 'PRIVATE-BROWSER-7319，已验证本机地址防护。' }
         }
       }
       const payload = {
@@ -404,7 +421,7 @@ export async function uiSmoke(
           if (shellFallback) {
             assert.equal(permissionGuard.approved.length, 0)
             assert.equal(permissionGuard.denied.length, 1)
-            assert.equal(permissionGuard.denied[0].toolName, 'bash')
+            assert.equal(permissionGuard.denied[0].toolName, 'shell')
             await assert.rejects(lstat(path.join(toolFixture.workspace, 'quality-unapproved-shell.txt')), {
               code: 'ENOENT'
             })
@@ -441,15 +458,15 @@ export async function uiSmoke(
         if (!attachmentEntries.has(entry)) throw new Error('本入口缺少附件到达模型请求的证据。')
         results.push({ entry, caseId: 'attachment-transport', ...result, attachmentContentVerified: true })
         if (entry === 'assistant' && options.browserPrivate) {
-          gateway.beginTurn('assistant-private-browser-shutdown')
+          gateway.beginTurn('assistant-private-browser-local-block')
           const result = await sendUI(
             instance.page,
-            'QUALITY_BROWSER_SHUTDOWN：请用隐私浏览器读取本地测试页面，仅返回识别码，不创建文件。',
+            'QUALITY_BROWSER_LOCAL_BLOCK：请用隐私浏览器尝试打开本地测试页面，报告浏览器结果，不创建文件。',
             60000,
             signal
           )
-          assert(privatePageOpened && browserStep >= 2, 'Missing real private browser round trip')
-          results.push({ entry, caseId: 'private-browser-shutdown', ...result })
+          assert(privateBrowserBlocked, 'Missing private browser loopback-denial evidence')
+          results.push({ entry, caseId: 'private-browser-local-block', ...result })
         }
         if (entry === 'chat') {
           gateway.beginTurn('chat-expected-terminal-error')
@@ -508,7 +525,7 @@ export async function uiSmoke(
           toolPath: options.toolPath ?? 'file-tools',
           reasoningOutputAndCwdRecoveryVerified: pythonCwdFallback || undefined,
           managedPythonVerified: managedPython || undefined,
-          privateBrowserVerified: options.browserPrivate ? privatePageOpened && browserStep >= 2 : undefined,
+          privateBrowserLoopbackBlocked: options.browserPrivate ? privateBrowserBlocked : undefined,
           driver: 'actual Electron development UI + loopback only',
           requestParameters: { topP: 'omitted', requestsChecked: sequence },
           nativeRetry: { transientFailures, recovered: nativeRetryRecovered },
@@ -525,7 +542,7 @@ export async function uiSmoke(
     )
     if (fixtureErrors.length) throw new Error(fixtureErrors.join(';'))
     process.stdout.write(
-      `PASS quality isolated Electron UI: ${options.browserPrivate ? 8 : 7} successful turns + 1 expected terminal error, 2 entries, naming ${namingFailure} failure warning + later turns passed, native 503 retry recovered, Top-P omitted, real attachment upload + ${shellFallback ? 'shell denied through UI + fallback ' : ''}${pythonCwdFallback ? 'reasoning output 5033/8192 + Python cwd rejected and safe recovery + ' : ''}${managedPython ? 'real MCP Zen Python execution' : 'native read + MCP create_file'} + independent output check${options.browserPrivate ? ' + real private browser round trip and shutdown' : ''}, 0 paid requests\n`
+      `PASS quality isolated Electron UI: ${options.browserPrivate ? 8 : 7} successful turns + 1 expected terminal error, 2 entries, naming ${namingFailure} failure warning + later turns passed, native 503 retry recovered, Top-P omitted, real attachment upload + ${shellFallback ? 'shell denied through UI + fallback ' : ''}${pythonCwdFallback ? 'reasoning output 5033/8192 + Python cwd rejected and safe recovery + ' : ''}${managedPython ? 'real MCP Zen Python execution' : 'native read + MCP create_file'} + independent output check${options.browserPrivate ? ' + real private browser loopback denial' : ''}, 0 paid requests\n`
     )
   } finally {
     try {

@@ -1,3 +1,5 @@
+import path from 'node:path'
+
 import { t } from '@main/utils/locales'
 import { dialog } from 'electron'
 
@@ -10,13 +12,16 @@ export async function confirmAssistantFileOverwrite(file: string, taskSignal: Ab
   if (!window || window.isDestroyed()) return false
   // Keep this bounded below the product MCP timeout; cancellation also closes the macOS parented sheet.
   const signal = AbortSignal.any([taskSignal, AbortSignal.timeout(90_000)])
+  const fileName = path.basename(file) || file
+  const message = t('assistantFileSafety.message').replace('{{fileName}}', fileName)
+  const detail = `${t('assistantFileSafety.detail')}\n\n${t('assistantFileSafety.pathLabel')}${file}`
   try {
     const { response } = await dialog.showMessageBox(window, {
-      type: 'warning',
+      type: 'question',
       title: t('assistantFileSafety.title'),
-      message: t('assistantFileSafety.message'),
-      detail: file,
-      buttons: [t('common.cancel'), t('common.confirm')],
+      message,
+      detail,
+      buttons: [t('assistantFileSafety.cancelButton'), t('assistantFileSafety.confirmButton')],
       defaultId: 0,
       cancelId: 0,
       noLink: true,

@@ -26,6 +26,7 @@ import {
   SettingRowTitle,
   SettingTitle
 } from '.'
+import DesktopControlSettingsSection from './DesktopControlSettingsSection'
 
 const CORE_DEPENDENCIES = AUTO_PREPARED_ASSISTANT_DEPENDENCIES
 const OPTIONAL_DEPENDENCIES: DependencyId[] = ['pyodide']
@@ -185,6 +186,8 @@ const AssistantEnvironmentSettings: FC = () => {
           </SettingDescription>
         )}
       </SettingGroup>
+
+      <DesktopControlSettingsSection />
 
       <SettingGroup theme={theme}>
         <SettingRow>

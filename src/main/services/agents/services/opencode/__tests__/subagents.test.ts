@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import type { OpenCodeClient } from '../client'
 import { type NativeHistoryRow, projectHistory, type SubagentJob, subagentJob } from '../protocol'
 import { OpenCodeSubagents } from '../subagents'
 
@@ -8,8 +9,8 @@ function fixture() {
   const signal = new AbortController().signal
   const client = {
     getSession: vi.fn(async (id: string) => ({ id, parentID: id === 'foreign' ? 'other' : 'root' })),
-    messages: vi.fn(async (_id: string) => projectHistory([])),
-    subagentJobs: vi.fn(async (_id: string): Promise<SubagentJob[]> => []),
+    messages: vi.fn<OpenCodeClient['messages']>(async () => projectHistory([])),
+    subagentJobs: vi.fn<OpenCodeClient['subagentJobs']>(async () => []),
     cancelJob: vi.fn(async () => {})
   }
   const tree = new OpenCodeSubagents(client, 'root', 'zen', signal, publish)

@@ -10,6 +10,15 @@ import type {
 } from '@shared/agents/assistantFileChanges'
 import type { AutomationRequest, AutomationResponse } from '@shared/agents/automation'
 import type { AgentInputReceipt, AgentRunInput, AgentRunInputStatus } from '@shared/agents/sessionInput'
+import type {
+  BrowserLiveFrame,
+  BrowserLiveInput,
+  BrowserLiveNavigation,
+  BrowserLivePageScroll,
+  BrowserLiveScrollRequest,
+  BrowserLiveState,
+  BrowserLiveViewport
+} from '@shared/browserLive'
 import type { GitBashPathInfo, TerminalConfig } from '@shared/config/constant'
 import type {
   ImageCanvasAppearance,
@@ -34,6 +43,12 @@ import type {
   WebviewKeyEvent
 } from '@shared/config/types'
 import type { MCPServerLogEntry } from '@shared/config/types'
+import type {
+  DesktopControlPermissions,
+  DesktopControlStateEvent,
+  DesktopControlStatus,
+  DesktopPermissionKind
+} from '@shared/desktopControl'
 import { DSH_PREVIEW_IPC, type DshPreviewStatus } from '@shared/dshPreview'
 import type { ExternalAppInfo } from '@shared/externalApp/types'
 import type { FilePathCheck } from '@shared/filePathStatus'
@@ -125,6 +140,59 @@ export function tracedInvoke(channel: string, spanContext: SpanContext | undefin
 
 // Custom APIs for renderer
 const api = {
+  browserLive: {
+    getState: (sessionId: string): Promise<BrowserLiveState> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_GetState, sessionId),
+    subscribe: (sessionId: string): Promise<BrowserLiveState> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_Subscribe, sessionId),
+    unsubscribe: (sessionId: string): Promise<void> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_Unsubscribe, sessionId),
+    setViewport: (sessionId: string, viewport: BrowserLiveViewport): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_SetViewport, sessionId, viewport),
+    pageScroll: (sessionId: string, request: BrowserLiveScrollRequest): Promise<BrowserLivePageScroll | null> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_PageScroll, sessionId, request),
+    sendInput: (sessionId: string, input: BrowserLiveInput): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_SendInput, sessionId, input),
+    switchTab: (sessionId: string, tabId: string): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_SwitchTab, sessionId, tabId),
+    closeTab: (sessionId: string, tabId: string): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_CloseTab, sessionId, tabId),
+    navigate: (sessionId: string, action: BrowserLiveNavigation): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_Navigate, sessionId, action),
+    takeControl: (sessionId: string): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_TakeControl, sessionId),
+    continueHandoff: (sessionId: string): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_ContinueHandoff, sessionId),
+    popOutWindow: (sessionId: string): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_PopOutWindow, sessionId),
+    dockWindow: (sessionId: string): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.BrowserLive_DockWindow, sessionId),
+    onStateChanged: (callback: (state: BrowserLiveState) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: BrowserLiveState) => callback(state)
+      ipcRenderer.on(IpcChannel.BrowserLive_StateChanged, listener)
+      return () => ipcRenderer.removeListener(IpcChannel.BrowserLive_StateChanged, listener)
+    },
+    onFrame: (callback: (frame: BrowserLiveFrame) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, frame: BrowserLiveFrame) => callback(frame)
+      ipcRenderer.on(IpcChannel.BrowserLive_Frame, listener)
+      return () => ipcRenderer.removeListener(IpcChannel.BrowserLive_Frame, listener)
+    }
+  },
+  desktopControl: {
+    getStatus: (): Promise<DesktopControlStatus> => ipcRenderer.invoke(IpcChannel.DesktopControl_GetStatus),
+    setEnabled: (enabled: boolean): Promise<DesktopControlStatus> =>
+      ipcRenderer.invoke(IpcChannel.DesktopControl_SetEnabled, enabled),
+    checkPermissions: (): Promise<DesktopControlPermissions> =>
+      ipcRenderer.invoke(IpcChannel.DesktopControl_CheckPermissions),
+    openPermissionSettings: (kind: DesktopPermissionKind): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.DesktopControl_OpenPermissionSettings, kind),
+    emergencyStop: (): Promise<void> => ipcRenderer.invoke(IpcChannel.DesktopControl_EmergencyStop),
+    onStateChanged: (callback: (event: DesktopControlStateEvent) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: DesktopControlStateEvent) => callback(state)
+      ipcRenderer.on(IpcChannel.DesktopControl_StateChanged, listener)
+      return () => ipcRenderer.removeListener(IpcChannel.DesktopControl_StateChanged, listener)
+    }
+  },
   modelTransport: {
     start: (request) => ipcRenderer.invoke(MODEL_TRANSPORT_IPC.start, request),
     pull: (id) => ipcRenderer.invoke(MODEL_TRANSPORT_IPC.pull, id),

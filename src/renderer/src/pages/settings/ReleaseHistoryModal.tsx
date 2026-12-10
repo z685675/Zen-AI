@@ -62,7 +62,7 @@ export default function ReleaseHistoryModal({ open, onClose }: { open: boolean; 
         setLoadFailed(true)
       })
     return () => {
-      generation.current++
+      generation.current = current + 1
     }
   }, [open, applySnapshot, refresh])
 

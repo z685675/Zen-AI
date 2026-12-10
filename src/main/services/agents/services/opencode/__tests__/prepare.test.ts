@@ -2,7 +2,8 @@ import path from 'node:path'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), stat: vi.fn(), list: vi.fn(), process: vi.fn() }))
+const mocks = vi.hoisted(() => ({ read: vi.fn(), stat: vi.fn(), list: vi.fn(), process: vi.fn(), desktop: vi.fn() }))
+vi.mock('@main/services/ConfigManager', () => ({ configManager: { getDesktopControlEnabled: mocks.desktop } }))
 vi.mock('node:fs/promises', () => ({ default: { readdir: async () => [], readFile: mocks.read, stat: mocks.stat } }))
 vi.mock('@main/utils', () => ({
   getDataPath: () => '/global-skills',
@@ -27,6 +28,7 @@ import { prepareOpenCodeRuntime } from '../prepare'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.desktop.mockReturnValue(false)
   mocks.list.mockResolvedValue([
     { folderName: 'custom', isEnabled: true },
     { folderName: 'disabled', isEnabled: false }
@@ -35,6 +37,21 @@ beforeEach(() => {
   mocks.stat.mockResolvedValue({ isFile: () => true })
 })
 describe('continuation workspace skills', () => {
+  it('injects the packaged desktop skill only in opted-in Build mode', async () => {
+    const session = { id: 'new', model: 'p:chat', accessible_paths: ['/user-work'], configuration: {} } as any
+    mocks.list.mockResolvedValue([{ folderName: 'desktop-control', isEnabled: true }])
+    const desktopSkill = path.join('/bundled-resources', 'skills', 'desktop-control')
+    const signal = new AbortController().signal
+    await prepareOpenCodeRuntime(session, signal)
+    expect(mocks.process.mock.lastCall?.[2].skills).toEqual([])
+    mocks.desktop.mockReturnValue(true)
+    await prepareOpenCodeRuntime(session, signal)
+    expect(mocks.process.mock.lastCall?.[2].skills).toEqual([desktopSkill])
+    expect(mocks.process.mock.lastCall?.[3]).toContain(desktopSkill)
+    await prepareOpenCodeRuntime({ ...session, configuration: { permission_mode: 'plan' } }, signal)
+    expect(mocks.process.mock.lastCall?.[2].skills).toEqual([])
+  })
+
   it('does not scan global or user workspace skills for trusted lightweight entries', async () => {
     const session = applyAutomationProfile(
       { id: 'wechat', model: 'p:chat', accessible_paths: ['/wechat-work'], configuration: {} } as any,

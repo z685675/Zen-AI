@@ -41,6 +41,26 @@ describe('new assistant controlled writes', () => {
     expect(await fs.readFile(path.join(root, '.zen-backups', backups[0]), 'utf8')).toBe('original')
     expect(await fs.readFile(file, 'utf8')).toBe('original')
   })
+  it('allows revising internal .zen-slides HTML drafts without an overwrite popup while still protecting deliverables', async () => {
+    const draftDir = path.join(root, '.zen-slides')
+    await fs.mkdir(draftDir, { recursive: true })
+    const htmlDraft = path.join(draftDir, 'launch.html')
+    await fs.writeFile(htmlDraft, '<section class="slide"></section>')
+    const confirm = vi.fn(async () => false)
+
+    await authorizeNativeFileChange(htmlDraft, [root], confirm)
+    expect(confirm).not.toHaveBeenCalled()
+
+    const pptxTarget = path.join(draftDir, 'launch.pptx')
+    await fs.writeFile(pptxTarget, 'pptx-bytes')
+    await expect(authorizeNativeFileChange(pptxTarget, [root], confirm)).rejects.toThrow('not approved')
+    expect(confirm).toHaveBeenCalledWith(pptxTarget)
+
+    const previewFile = path.join(draftDir, '_preview', 'contact.html')
+    await fs.mkdir(path.dirname(previewFile), { recursive: true })
+    await fs.writeFile(previewFile, '<html></html>')
+    await expect(authorizeNativeFileChange(previewFile, [root], confirm)).rejects.toThrow('not approved')
+  })
   it('publishes a new complete file without creating a backup', async () => {
     const file = path.join(root, 'new.txt')
     expect(await writeAssistantFile(file, 'complete', [root])).toEqual({

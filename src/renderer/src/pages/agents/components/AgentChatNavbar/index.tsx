@@ -1,5 +1,4 @@
 import { NavbarHeader } from '@renderer/components/app/Navbar'
-import NavbarIcon from '@renderer/components/NavbarIcon'
 import AgentSearchPopup from '@renderer/components/Popups/AgentSearchPopup'
 import { useAgentWorkspace } from '@renderer/context/AgentWorkspaceProvider'
 import { useActiveAgent } from '@renderer/hooks/agents/useActiveAgent'
@@ -7,8 +6,7 @@ import { useAgents } from '@renderer/hooks/agents/useAgents'
 import { useEnableDeveloperMode } from '@renderer/hooks/useSettings'
 import { useShortcut } from '@renderer/hooks/useShortcuts'
 import type { AgentEntity } from '@renderer/types'
-import { Select, Tooltip } from 'antd'
-import { Search } from 'lucide-react'
+import { Select } from 'antd'
 import { useTranslation } from 'react-i18next'
 
 import AgentContent from './AgentContent'
@@ -23,11 +21,9 @@ export default function AgentChatNavbar({ activeAgent }: Props) {
   const { enableDeveloperMode } = useEnableDeveloperMode()
   const { agents } = useAgents()
   const { setActiveAgentId } = useActiveAgent()
-  const searchLabel = t('agent.session.search.placeholder')
-  const search = () => {
+  useShortcut('search_message', () => {
     void AgentSearchPopup.show(workspace)
-  }
-  useShortcut('search_message', search)
+  })
 
   return (
     <NavbarHeader className="min-w-0 gap-2">
@@ -43,11 +39,6 @@ export default function AgentChatNavbar({ activeAgent }: Props) {
         />
       )}
       <AgentContent />
-      <Tooltip title={searchLabel}>
-        <NavbarIcon onClick={search} aria-label={searchLabel}>
-          <Search size={16} />
-        </NavbarIcon>
-      </Tooltip>
     </NavbarHeader>
   )
 }

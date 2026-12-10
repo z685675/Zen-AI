@@ -1,3 +1,6 @@
+import { EventEmitter } from 'node:events'
+
+import { BrowserLiveService } from '@main/services/BrowserLiveService'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@main/utils/locales', () => ({ t: (key: string) => key }))
@@ -29,6 +32,8 @@ vi.mock('electron', () => {
     isAttached: vi.fn(() => true),
     attach: vi.fn(),
     detach: vi.fn(),
+    on: vi.fn(),
+    off: vi.fn(),
     sendCommand
   }
 
@@ -49,6 +54,9 @@ vi.mock('electron', () => {
     reload: vi.fn(),
     stop: vi.fn(),
     close: vi.fn(),
+    getBackgroundThrottling: vi.fn(() => true),
+    setBackgroundThrottling: vi.fn(),
+    capturePage: vi.fn(async () => ({ isEmpty: () => true })),
     executeJavaScript: vi.fn(async () => null),
     setWindowOpenHandler: vi.fn()
   })
@@ -72,9 +80,17 @@ vi.mock('electron', () => {
     public removeBrowserView = vi.fn()
     public getContentSize = vi.fn(() => [1200, 800])
     public show = vi.fn()
+    public showInactive = vi.fn()
+    public hide = vi.fn()
+    public setOpacity = vi.fn()
+    public setIgnoreMouseEvents = vi.fn()
+    public setSkipTaskbar = vi.fn()
+    public setFocusable = vi.fn()
+    public isMaximized = vi.fn(() => false)
+    public setContentSize = vi.fn()
     public focus = vi.fn()
 
-    constructor() {
+    constructor(public readonly options?: Electron.BrowserWindowConstructorOptions) {
       windows.push(this)
     }
   }
@@ -138,6 +154,7 @@ vi.mock('electron', () => {
 import { beforeEach } from 'vitest'
 
 import { CdpBrowserController } from '../browser'
+import { TAB_BAR_HEIGHT } from '../browser/constants'
 
 describe('CdpBrowserController', () => {
   // Reset mock state before each test to prevent state leakage
@@ -435,7 +452,8 @@ describe('CdpBrowserController', () => {
     it('closes specific tab', async () => {
       const controller = new CdpBrowserController()
       const result1 = await controller.open('https://site1.com/', 5000, false, true)
-      await controller.open('https://site2.com/', 5000, false, true)
+      const result2 = await controller.open('https://site2.com/', 5000, false, true)
+      await controller.switchTab(false, result1.tabId)
 
       const tabsBefore = await controller.listTabs(false)
       expect(tabsBefore.length).toBe(2)
@@ -445,6 +463,10 @@ describe('CdpBrowserController', () => {
       const tabsAfter = await controller.listTabs(false)
       expect(tabsAfter.length).toBe(1)
       expect(tabsAfter.find((t) => t.tabId === result1.tabId)).toBeUndefined()
+      expect(controller.getLiveWindows()[0].tabId).toBe(result2.tabId)
+
+      await controller.closeTab(false, result2.tabId)
+      expect(controller.getLiveWindows()).toEqual([])
     })
 
     it('switches active tab', async () => {
@@ -583,6 +605,126 @@ describe('CdpBrowserController', () => {
   })
 
   describe('showWindow parameter', () => {
+    it('resizes docked windows and both views while retaining an independent native pop-out size', async () => {
+      const controller = new CdpBrowserController()
+      const { __mockWindows: windows } = (await import('electron')) as any
+      const observer = vi.fn()
+      controller.observeLive(observer)
+      try {
+        controller.setLiveViewport({ width: 743.6, height: 532.2 })
+        await controller.createTab()
+        const normal = windows.at(-1)
+        await controller.createTab(true)
+        const privateWindow = windows.at(-1)
+        for (const window of [normal, privateWindow]) {
+          expect(window.options).toMatchObject({ width: 744, height: 532 + TAB_BAR_HEIGHT })
+        }
+        expect(controller.getLiveWindows().map(({ viewport }) => viewport)).toEqual([
+          { width: 744, height: 532 },
+          { width: 744, height: 532 }
+        ])
+
+        observer.mockClear()
+        controller.setLiveViewport({ width: 333, height: 550 })
+        for (const window of [normal, privateWindow]) {
+          const [[tabBar], [tab]] = window.addBrowserView.mock.calls
+          expect(window.setContentSize).toHaveBeenCalledExactlyOnceWith(333, 550 + TAB_BAR_HEIGHT)
+          expect(tabBar.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 333, height: TAB_BAR_HEIGHT })
+          expect(tab.setBounds).toHaveBeenLastCalledWith({ x: 0, y: TAB_BAR_HEIGHT, width: 333, height: 550 })
+        }
+        expect(observer).toHaveBeenCalledTimes(2)
+
+        controller.setLiveViewport({ width: 333.2, height: 550.1 })
+        expect(normal.setContentSize).toHaveBeenCalledOnce()
+        expect(observer).toHaveBeenCalledTimes(2)
+
+        normal.getContentSize.mockReturnValue([918, 680 + TAB_BAR_HEIGHT])
+        expect(controller.setWindowPoppedOut(false, true)).toBe(true)
+        normal.setContentSize.mockClear()
+        controller.setLiveViewport({ width: 100, height: 1700 })
+        expect(normal.setContentSize).not.toHaveBeenCalled()
+        expect(privateWindow.setContentSize).toHaveBeenLastCalledWith(320, 1600 + TAB_BAR_HEIGHT)
+        expect(controller.getLiveWindows()[0].viewport).toEqual({ width: 918, height: 680 })
+
+        expect(controller.setWindowPoppedOut(false, false)).toBe(true)
+        expect(normal.setContentSize).toHaveBeenCalledExactlyOnceWith(320, 1600 + TAB_BAR_HEIGHT)
+        expect(controller.getLiveWindows()[0].viewport).toEqual({ width: 320, height: 1600 })
+      } finally {
+        await controller.dispose()
+      }
+    })
+
+    it('keeps the docked host transparent until unsubscribe and restores it for a pop-out', async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      const controller = new CdpBrowserController()
+      try {
+        const { tabId } = await controller.createTab()
+        const win = ((await import('electron')) as any).__mockWindows.at(-1)
+        expect(win.options.show).toBe(false)
+        controller.setLiveSubscribed(true)
+        expect(win.showInactive).toHaveBeenCalledOnce()
+        expect(win.setOpacity).toHaveBeenLastCalledWith(0)
+        expect(win.setFocusable).toHaveBeenLastCalledWith(false)
+        expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true)
+        expect(win.setSkipTaskbar).toHaveBeenLastCalledWith(true)
+
+        const other = await controller.createTab()
+        await controller.switchTab(false, other.tabId)
+        await controller.switchTab(false, tabId)
+        expect(win.showInactive).toHaveBeenCalledOnce()
+        expect(win.hide).not.toHaveBeenCalled()
+
+        controller.setWindowPoppedOut(false, true)
+        expect(win.show).toHaveBeenCalledOnce()
+        expect(win.focus).toHaveBeenCalledOnce()
+        expect(win.setFocusable).toHaveBeenLastCalledWith(true)
+        expect(win.setOpacity).toHaveBeenLastCalledWith(1)
+
+        controller.setWindowPoppedOut(false, false)
+        expect(win.setContentSize).toHaveBeenLastCalledWith(1280, 892)
+        expect(win.showInactive).toHaveBeenCalledTimes(2)
+        expect(win.hide).not.toHaveBeenCalled()
+
+        controller.setLiveSubscribed(false)
+        expect(win.hide).toHaveBeenCalledOnce()
+        expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false)
+        expect(win.setSkipTaskbar).toHaveBeenLastCalledWith(false)
+      } finally {
+        Object.defineProperty(process, 'platform', platform)
+        await controller.dispose()
+      }
+    })
+
+    it('publishes automating without showing a native window before a live renderer subscribes', async () => {
+      const controller = new CdpBrowserController()
+      const state = vi.fn()
+      const frame = vi.fn()
+      const service = new BrowserLiveService(state, frame)
+      const renderer = Object.assign(new EventEmitter(), { isDestroyed: () => false })
+      service.bindRenderer(renderer as unknown as Electron.WebContents)
+      const viewport = { width: 840, height: 560 }
+      service.setViewport('official', viewport)
+      const unregister = service.register('official', controller)
+      const electron = await import('electron')
+
+      try {
+        const { tabId } = await controller.open('https://example.com/', 5000, false, false, true)
+        const win = (electron as any).__mockWindows.at(-1)
+        expect(win.options).toMatchObject({ show: false, width: 840, height: 560 + TAB_BAR_HEIGHT })
+        expect(state).toHaveBeenLastCalledWith(
+          expect.objectContaining({ sessionId: 'official', mode: 'automating', activeTabId: tabId, viewport })
+        )
+        await controller.open('https://example.com/next', 5000, false, false, true)
+        expect(win.show).not.toHaveBeenCalled()
+        expect(win.focus).not.toHaveBeenCalled()
+        expect(frame).not.toHaveBeenCalled()
+      } finally {
+        unregister()
+        await controller.dispose()
+      }
+    })
+
     it('passes showWindow parameter through open', async () => {
       const controller = new CdpBrowserController()
       const result = await controller.open('https://example.com/', 5000, false, false, true)
@@ -611,10 +753,206 @@ describe('CdpBrowserController', () => {
       // Second call with showWindow=true should show existing window
       const result = await controller.open('https://example.com/', 5000, false, false, true)
       expect(result.currentUrl).toBe('https://example.com/')
+      expect(controller.getLiveWindows()[0].poppedOut).toBe(true)
+      await controller.dispose()
+    })
+
+    it('creates a visible native window for showWindow=true without a live host', async () => {
+      const controller = new CdpBrowserController()
+      const electron = await import('electron')
+      await controller.open('https://example.com/', 5000, false, false, true)
+      expect((electron as any).__mockWindows.at(-1).options.show).toBe(true)
+      expect(controller.getLiveWindows()[0].poppedOut).toBe(true)
+      await controller.dispose()
     })
   })
 
   describe('User handoff', () => {
+    it.each([true, false])(
+      'keeps a pending handoff reachable when the live connection is replaced (%s)',
+      async (subscribed) => {
+        const old = new CdpBrowserController()
+        const replacement = new CdpBrowserController()
+        const service = new BrowserLiveService(vi.fn(), vi.fn())
+        const renderer = Object.assign(new EventEmitter(), { isDestroyed: () => false })
+        service.bindRenderer(renderer as unknown as Electron.WebContents)
+        const unregister = service.register('official', old)
+        if (subscribed) service.subscribe('official')
+        const { tabId } = await old.createTab()
+        const win = ((await import('electron')) as any).__mockWindows.at(-1)
+
+        vi.useFakeTimers()
+        try {
+          const wait = old.waitForUser('Sign in', 'login_required', 5000, false, tabId)
+          await vi.advanceTimersByTimeAsync(0)
+          expect(old.getLiveWindows()[0]).toMatchObject({ poppedOut: false, handoff: { tabId } })
+
+          const unregisterReplacement = service.register('official', replacement)
+          unregister()
+          expect(old.getLiveWindows()[0]).toMatchObject({ poppedOut: true, handoff: { tabId } })
+          expect(win.show).toHaveBeenCalledOnce()
+          expect(old.completeUserHandoff(false)).toBe(true)
+          await expect(wait).resolves.toMatchObject({ status: 'continued' })
+          unregisterReplacement()
+        } finally {
+          service.shutdown()
+          await old.dispose()
+          await replacement.dispose()
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it.each([true, false])(
+      'allows a live renderer to subscribe before handoff fallback (subscribes: %s)',
+      async (subscribe) => {
+        const controller = new CdpBrowserController()
+        const state = vi.fn()
+        const service = new BrowserLiveService(state, vi.fn())
+        const renderer = Object.assign(new EventEmitter(), { isDestroyed: () => false })
+        service.bindRenderer(renderer as unknown as Electron.WebContents)
+        const unregister = service.register('official', controller)
+        const { tabId } = await controller.createTab()
+        const electron = await import('electron')
+        const win = (electron as any).__mockWindows.at(-1)
+
+        vi.useFakeTimers()
+        try {
+          const wait = controller.waitForUser('Sign in', 'login_required', 5000, false, tabId)
+          await vi.advanceTimersByTimeAsync(0)
+          expect(state).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'handoff', activeTabId: tabId }))
+          await vi.advanceTimersByTimeAsync(1499)
+          expect(win.show).not.toHaveBeenCalled()
+          if (subscribe) service.subscribe('official')
+          await vi.advanceTimersByTimeAsync(1)
+
+          expect(win.show).toHaveBeenCalledTimes(subscribe ? 0 : 1)
+          expect(service.getState('official').mode).toBe(subscribe ? 'handoff' : 'popped-out')
+          if (subscribe) {
+            service.unsubscribe('official')
+            expect(win.show).toHaveBeenCalledOnce()
+            expect(service.getState('official').mode).toBe('popped-out')
+          }
+          expect(controller.completeUserHandoff(false)).toBe(true)
+          await expect(wait).resolves.toMatchObject({ status: 'continued' })
+        } finally {
+          vi.useRealTimers()
+          unregister()
+          await controller.dispose()
+        }
+      }
+    )
+
+    it('clears the native fallback when handoff completes before a subscriber arrives', async () => {
+      const controller = new CdpBrowserController()
+      controller.setLiveHostAvailable(true)
+      const { tabId } = await controller.createTab()
+      const electron = await import('electron')
+      const win = (electron as any).__mockWindows.at(-1)
+
+      vi.useFakeTimers()
+      try {
+        const wait = controller.waitForUser('Sign in', 'login_required', 5000, false, tabId)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(vi.getTimerCount()).toBe(2)
+        expect(controller.completeUserHandoff(false)).toBe(true)
+        await expect(wait).resolves.toMatchObject({ status: 'continued' })
+        expect(vi.getTimerCount()).toBe(0)
+        expect(win.show).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+        await controller.dispose()
+      }
+    })
+
+    it('opens a native handoff without waiting for a subscription when no live host exists', async () => {
+      const controller = new CdpBrowserController()
+      const { tabId } = await controller.createTab()
+      const electron = await import('electron')
+      const win = (electron as any).__mockWindows.at(-1)
+
+      vi.useFakeTimers()
+      try {
+        const wait = controller.waitForUser('Sign in', 'login_required', 5000, false, tabId)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(win.show).toHaveBeenCalledOnce()
+        expect(win.focus).toHaveBeenCalledOnce()
+        expect(controller.getLiveWindows()[0]).toMatchObject({ poppedOut: true, handoff: { tabId } })
+        expect(controller.completeUserHandoff(false)).toBe(true)
+        await expect(wait).resolves.toMatchObject({ status: 'continued' })
+      } finally {
+        vi.useRealTimers()
+        await controller.dispose()
+      }
+    })
+
+    it('continues a docked wait on the same tab and keeps the desktop viewport while hidden', async () => {
+      const controller = new CdpBrowserController()
+      controller.setLiveHostAvailable(true)
+      controller.setLiveSubscribed(true)
+      const { tabId, view } = await controller.createTab()
+      expect(view.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 92, width: 1280, height: 800 })
+      const electron = await import('electron')
+      const win = (electron as any).__mockWindows.at(-1)
+      const wait = controller.waitForUser('Paste your secret here', 'login_required', 5000, false, tabId)
+      await vi.waitFor(() => expect(controller.getLiveWindows()[0].handoff?.tabId).toBe(tabId))
+      expect(win.show).not.toHaveBeenCalled()
+      expect(win.focus).not.toHaveBeenCalled()
+      expect(JSON.stringify(controller.getLiveWindows()[0].handoff)).not.toContain('secret')
+      await expect(controller.execute('1+1', 5000, false, tabId)).rejects.toThrow('under user control')
+      expect(controller.completeUserHandoff(false)).toBe(true)
+      await expect(wait).resolves.toMatchObject({ status: 'continued' })
+      expect(controller.getLiveWindows()[0]).toMatchObject({ tabId, handoff: null, manual: false, poppedOut: false })
+      await expect(controller.execute('1+1', 5000, false, tabId)).resolves.toBe('ok')
+      await controller.dispose()
+    })
+
+    it('pauses new and existing tabs selected during handoff and resumes on the final active tab', async () => {
+      const controller = new CdpBrowserController()
+      controller.setLiveHostAvailable(true)
+      controller.setLiveSubscribed(true)
+      const { tabId, view } = await controller.createTab()
+      const existing = await controller.createTab()
+      const wait = controller.waitForUser('Sign in', 'login_required', 5000, false, tabId)
+      await vi.waitFor(() => expect(controller.getLiveWindows()[0].handoff?.tabId).toBe(tabId))
+      const openPopup = vi.mocked(view.webContents.setWindowOpenHandler).mock.calls[0][0]
+      expect(openPopup({ url: 'https://example.com/login' } as Electron.HandlerDetails)).toEqual({ action: 'deny' })
+      await vi.waitFor(() => expect(controller.getLiveWindows()[0].tabs).toHaveLength(3))
+      const popup = controller.getLiveWindows()[0]
+      expect(popup.tabId).not.toBe(tabId)
+      expect(popup.manual).toBe(true)
+      await expect(controller.screenshot({}, false, popup.tabId!)).rejects.toThrow('under user control')
+      await controller.switchTab(false, existing.tabId)
+      expect(controller.navigateHistory(false, 'reload')).toBe(true)
+      expect(controller.completeUserHandoff(false)).toBe(true)
+      await expect(wait).resolves.toMatchObject({
+        status: 'continued',
+        activeTabId: existing.tabId,
+        currentUrl: 'https://example.com/',
+        title: 'Example Title'
+      })
+      expect(controller.getLiveWindows()[0]).toMatchObject({ tabId: existing.tabId, handoff: null, manual: false })
+      await expect(controller.execute('1+1', 5000, false, tabId)).resolves.toBe('ok')
+      await controller.dispose()
+    })
+
+    it('keeps Continue reachable in the native window when a manually controlled live stream is closed', async () => {
+      const controller = new CdpBrowserController()
+      controller.setLiveHostAvailable(true)
+      controller.setLiveSubscribed(true)
+      const { tabId } = await controller.createTab()
+      expect(await controller.enterManualControl(false, tabId)).toBe(true)
+      const info = [...(controller as any).windows.values()][0]
+      expect(info.tabBarView.webContents.executeJavaScript).toHaveBeenLastCalledWith(
+        expect.stringContaining('window.showHandoff("browser.handoff_default"')
+      )
+      controller.setLiveSubscribed(false)
+      expect(info.window.show).toHaveBeenCalled()
+      expect(controller.getLiveWindows()[0]).toMatchObject({ tabId, poppedOut: true, manual: true })
+      expect(controller.completeUserHandoff(false)).toBe(true)
+      await controller.dispose()
+    })
+
     it('keeps an automatic handoff reachable after the user switches to another tab', async () => {
       const controller = new CdpBrowserController()
       const opened = await controller.open('https://example.com/')
@@ -774,6 +1112,60 @@ describe('CdpBrowserController', () => {
         controller.waitForUser('请完成登录。', 'login_required', 1000, false, 'missing-tab')
       ).rejects.toThrow('Tab missing-tab not found')
     })
+  })
+
+  it('reports normalized click coordinates without publishing element text', async () => {
+    const electron = await import('electron')
+    const dbg = (electron as any).__mockDebugger
+    const controller = new CdpBrowserController()
+    const { tabId } = await controller.createTab()
+    const observer = vi.fn()
+    const unobserve = controller.observeLive(observer)
+    dbg.sendCommand.mockResolvedValueOnce({ result: { value: { x: 320, y: 600, text: 'private page text' } } })
+    try {
+      await expect(controller.click('observed', 1, undefined, 100, false, tabId)).resolves.toMatchObject({
+        clicked: true
+      })
+      expect(observer).toHaveBeenCalledWith({
+        privateMode: false,
+        step: { tool: 'click', phase: 'click', tabId, point: { nx: 0.25, ny: 0.75 } }
+      })
+      expect(JSON.stringify(observer.mock.calls)).not.toContain('private page text')
+    } finally {
+      unobserve()
+      await controller.dispose()
+    }
+  })
+
+  it('reports the opened tab when the native popup arrives after the click is dispatched', async () => {
+    const { __mockSendCommand: sendCommand } = (await import('electron')) as any
+    const controller = new CdpBrowserController()
+    const { tabId, view } = await controller.createTab()
+    const openPopup = vi.mocked(view.webContents.setWindowOpenHandler).mock.calls[0][0]
+    sendCommand
+      .mockResolvedValueOnce({ result: { value: { x: 120, y: 90, text: 'new page', opensNewTab: true } } })
+      .mockResolvedValueOnce({})
+      .mockImplementationOnce(async () => {
+        setTimeout(() => openPopup({ url: 'https://example.com/next' } as Electron.HandlerDetails), 20)
+        return {}
+      })
+    try {
+      const result = await controller.click('observed', 1, undefined, 100, false, tabId)
+      const activeTabId = controller.getLiveWindows()[0].tabId
+      expect(activeTabId).not.toBe(tabId)
+      expect(result).toMatchObject({ clicked: true, activeTabId, openedTabId: activeTabId })
+    } finally {
+      await controller.dispose()
+    }
+  })
+
+  it('resolves an outstanding handoff when the browser window is disposed', async () => {
+    const controller = new CdpBrowserController()
+    const { tabId } = await controller.createTab()
+    const pending = controller.waitForUser('Sign in', 'confirmation', 5000, false, tabId)
+    await vi.waitFor(() => expect(controller.getLiveWindows()[0].handoff?.tabId).toBe(tabId))
+    await controller.dispose()
+    await expect(pending).resolves.toMatchObject({ status: 'closed' })
   })
 
   describe('Window limits and eviction', () => {

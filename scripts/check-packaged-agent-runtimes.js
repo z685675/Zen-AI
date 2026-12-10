@@ -2,6 +2,7 @@ const { spawnSync } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
 const { verifyNativeAgentBinary } = require('./agent-runtime-packaging')
+const { verifyPackagedCuaDriver } = require('./cua-driver-packaging')
 
 const [resourcesDir, platform, arch] = process.argv.slice(2)
 if (!resourcesDir || !platform || !arch || process.argv.length !== 5) {
@@ -34,6 +35,7 @@ for (const required of [
     throw new Error(`Missing OpenCode installer resource: ${required}`)
 }
 const hostPlatform = { darwin: 'mac', win32: 'windows', linux: 'linux' }[process.platform]
+verifyPackagedCuaDriver(resourcesDir, platform, arch)
 if (platform === hostPlatform && arch === process.arch) {
   for (const [name, binary] of [
     ['OpenCode', opencodeBinary],

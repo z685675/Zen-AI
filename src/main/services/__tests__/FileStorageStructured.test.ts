@@ -117,6 +117,17 @@ describe('FileStorage structured Office parsing', () => {
     expect(result.sections[0].metadata.cellRange).toBe('A1:B1')
   })
 
+  it('reads a stored binary XLS workbook without using the Office ZIP parser', async () => {
+    const workbook = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['期数', 22]]), '数据')
+    fs.writeFileSync(path.join(tempDir, 'legacy.xls'), XLSX.write(workbook, { bookType: 'biff8', type: 'buffer' }))
+
+    const result = await fileStorage.readStructuredFile({} as Electron.IpcMainInvokeEvent, 'legacy.xls')
+    expect(result.format).toBe('xls')
+    expect(result.sections[0].metadata).toMatchObject({ sheet: '数据', cellRange: 'A1:B1' })
+    expect(result.sections[0].text).toContain('| 1 | 期数 | 22 |')
+  })
+
   it('extracts embedded Office images for multimodal prompts', async () => {
     const zip = new AdmZip()
     zip.addFile(

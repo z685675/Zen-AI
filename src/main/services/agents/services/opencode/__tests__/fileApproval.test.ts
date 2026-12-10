@@ -16,16 +16,18 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('visible file overwrite confirmation', () => {
-  it('shows the exact file and requires an explicit non-default confirm', async () => {
+  it('shows a clear non-alarming prompt with exact path and requires an explicit non-default confirm', async () => {
     expect(await confirmAssistantFileOverwrite('/data/预算.xlsx', new AbortController().signal)).toBe(true)
     expect(mocks.show).toHaveBeenCalledWith(
       mocks.window(),
       expect.objectContaining({
-        detail: '/data/预算.xlsx',
+        type: 'question',
+        title: 'assistantFileSafety.title',
+        message: 'assistantFileSafety.message',
+        detail: 'assistantFileSafety.detail\n\nassistantFileSafety.pathLabel/data/预算.xlsx',
         defaultId: 0,
         cancelId: 0,
-        buttons: ['common.cancel', 'common.confirm'],
-        title: 'assistantFileSafety.title'
+        buttons: ['assistantFileSafety.cancelButton', 'assistantFileSafety.confirmButton']
       })
     )
     mocks.show.mockResolvedValue({ response: 0 })

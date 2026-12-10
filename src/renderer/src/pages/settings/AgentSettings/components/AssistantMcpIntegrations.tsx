@@ -92,9 +92,13 @@ export default function AssistantMcpIntegrations({
               {server.description && <p className="text-(--color-text-2) text-xs">{server.description}</p>}
               <div className="flex flex-wrap items-center gap-2">
                 <Tag color={status && status !== 'failed' && server.isActive ? 'success' : undefined}>
-                  {t(
-                    `assistantMcpIntegrations.${!server.isActive ? 'disabled' : status === 'failed' ? 'failed' : status ? 'connected' : 'unchecked'}`
-                  )}
+                  {!server.isActive
+                    ? t('assistantMcpIntegrations.disabled')
+                    : status === 'failed'
+                      ? t('assistantMcpIntegrations.failed')
+                      : status
+                        ? t('assistantMcpIntegrations.connected')
+                        : t('assistantMcpIntegrations.unchecked')}
                 </Tag>
                 <Button
                   size="small"

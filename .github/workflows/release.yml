@@ -155,6 +155,14 @@ jobs:
           node scripts/build-release-history.js --input release-history-source.json --output resources/release-history.generated.json
           rm release-history-source.json
 
+      - name: Prepare pinned Cua Driver for macOS
+        if: matrix.os == 'macos-latest'
+        run: node scripts/download-cua-driver-binaries.js darwin arm64
+
+      - name: Prepare pinned Cua Driver for Windows x64
+        if: matrix.os == 'windows-2022'
+        run: node scripts/download-cua-driver-binaries.js win32 x64
+
       - name: Build Mac
         if: matrix.os == 'macos-latest'
         run: |
@@ -171,6 +179,7 @@ jobs:
           pnpm validate:release
           pnpm exec electron-builder --mac --arm64 --x64 --publish never
         env:
+          ZEN_REQUIRE_CUA_DRIVER: '1'
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -189,6 +198,7 @@ jobs:
           pnpm validate:release
           pnpm exec electron-builder --win --x64 --arm64 --publish never
         env:
+          ZEN_REQUIRE_CUA_DRIVER: '1'
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NODE_OPTIONS: --max-old-space-size=8192
           MAIN_VITE_CHERRYAI_CLIENT_SECRET: ${{ secrets.MAIN_VITE_CHERRYAI_CLIENT_SECRET }}
@@ -198,6 +208,8 @@ jobs:
 
       - name: Verify Mac agent runtimes
         if: matrix.os == 'macos-latest'
+        env:
+          ZEN_REQUIRE_CUA_DRIVER: '1'
         run: |
           node scripts/check-packaged-agent-runtimes.js "dist/mac-arm64/Zen AI.app/Contents/Resources" mac arm64
           node scripts/check-packaged-agent-runtimes.js "dist/mac/Zen AI.app/Contents/Resources" mac x64
@@ -213,6 +225,8 @@ jobs:
 
       - name: Verify Windows agent runtimes
         if: matrix.os == 'windows-2022'
+        env:
+          ZEN_REQUIRE_CUA_DRIVER: '1'
         run: |
           node scripts/check-packaged-agent-runtimes.js "dist/win-unpacked/resources" windows x64
           node scripts/check-packaged-agent-runtimes.js "dist/win-arm64-unpacked/resources" windows arm64

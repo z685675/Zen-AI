@@ -489,5 +489,26 @@ export enum IpcChannel {
 
   // Analytics
   AssistantAutomation_Action = 'assistant-automation:action',
+  DesktopControl_GetStatus = 'desktopControl:getStatus',
+  DesktopControl_SetEnabled = 'desktopControl:setEnabled',
+  DesktopControl_CheckPermissions = 'desktopControl:checkPermissions',
+  DesktopControl_OpenPermissionSettings = 'desktopControl:openPermissionSettings',
+  DesktopControl_EmergencyStop = 'desktopControl:emergencyStop',
+  DesktopControl_StateChanged = 'desktopControl:stateChanged',
+  BrowserLive_GetState = 'browserLive:getState',
+  BrowserLive_Subscribe = 'browserLive:subscribe',
+  BrowserLive_Unsubscribe = 'browserLive:unsubscribe',
+  BrowserLive_SetViewport = 'browserLive:setViewport',
+  BrowserLive_PageScroll = 'browserLive:pageScroll',
+  BrowserLive_SendInput = 'browserLive:sendInput',
+  BrowserLive_SwitchTab = 'browserLive:switchTab',
+  BrowserLive_CloseTab = 'browserLive:closeTab',
+  BrowserLive_Navigate = 'browserLive:navigate',
+  BrowserLive_TakeControl = 'browserLive:takeControl',
+  BrowserLive_ContinueHandoff = 'browserLive:continueHandoff',
+  BrowserLive_PopOutWindow = 'browserLive:popOutWindow',
+  BrowserLive_DockWindow = 'browserLive:dockWindow',
+  BrowserLive_StateChanged = 'browserLive:stateChanged',
+  BrowserLive_Frame = 'browserLive:frame',
   Analytics_TrackTokenUsage = 'analytics:track-token-usage'
 }

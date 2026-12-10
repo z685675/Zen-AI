@@ -265,6 +265,7 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     const { registerBrowserMcpContext } = await import('@main/apiServer/routes/browser-mcp')
     const runtime = await start()
     runtime.observeToolArguments('session:call-a', 'mcp__assistant__create_file', {}, 'call-a')
+    expect(registerBrowserMcpContext).toHaveBeenLastCalledWith('session', expect.any(Function), { live: true })
     expect(mocks.nativeArguments).toHaveBeenCalledWith('session:call-a', 'mcp__assistant__create_file', {}, 'call-a')
     vi.mocked(registerAssistantMcpContext).mock.calls.at(-1)![3]!('create_file', {}, 'rpc-a')
     vi.mocked(registerBrowserMcpContext).mock.calls.at(-1)![1]!('navigate', { url: 'https://example.test/' }, 'rpc-b')

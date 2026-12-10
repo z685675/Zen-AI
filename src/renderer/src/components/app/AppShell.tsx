@@ -1,10 +1,12 @@
 import './appShell.css'
 
+import AgentSearchPopup from '@renderer/components/Popups/AgentSearchPopup'
 import SearchPopup from '@renderer/components/Popups/SearchPopup'
 import { isMac } from '@renderer/config/constant'
 import { useAnnouncements } from '@renderer/context/AnnouncementProvider'
 import { SIDEBAR_RESIZED, useSidebarShell } from '@renderer/context/SidebarSlotProvider'
 import { useTheme } from '@renderer/context/ThemeProvider'
+import { formatDesktopShortcut, useDesktopControl } from '@renderer/hooks/useDesktopControl'
 import { useFullscreen } from '@renderer/hooks/useFullscreen'
 import { useMCPServers } from '@renderer/hooks/useMCPServers'
 import { modelGenerating } from '@renderer/hooks/useRuntime'
@@ -22,15 +24,30 @@ import UnifiedSidebar from './UnifiedSidebar'
 
 function TitlebarActions() {
   const { t } = useTranslation()
+  const { pathname, search } = useLocation()
   const { unreadCount } = useAnnouncements()
   const { preset, setPreset, settedTheme, setTheme } = useTheme()
   const searchShortcut = useShortcutDisplay('search_message')
   const [appearanceOpen, setAppearanceOpen] = useState(false)
-  const searchLabel = t('chat.assistant.search.placeholder')
+  const isAgentRoute = pathname === '/new-assistant' || pathname === '/internal-assistant'
+  const searchLabel = isAgentRoute ? t('agent.session.search.placeholder') : t('chat.assistant.search.placeholder')
   const searchTooltip = searchShortcut ? `${searchLabel} (${searchShortcut})` : searchLabel
   const presetName =
     preset === 'codex' ? t('settings.theme.preset.codex.name') : t('settings.theme.preset.zen-paper.name')
   const appearanceTooltip = `${t('settings.theme.preset.title')} · ${presetName}`
+
+  const handleOpenSearch = () => {
+    if (pathname === '/internal-assistant') {
+      void AgentSearchPopup.show('dsh')
+      return
+    }
+    if (pathname === '/new-assistant') {
+      const workspace = new URLSearchParams(search).get('history') === 'legacy' ? 'legacy' : 'opencode'
+      void AgentSearchPopup.show(workspace)
+      return
+    }
+    void SearchPopup.show()
+  }
 
   const guardNavigation = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (store.getState().runtime.generating) {
@@ -98,11 +115,7 @@ function TitlebarActions() {
   return (
     <div className="zen-titlebar-actions">
       <Tooltip title={searchTooltip} placement="bottom">
-        <button
-          type="button"
-          className="zen-titlebar-icon"
-          aria-label={searchLabel}
-          onClick={() => void SearchPopup.show()}>
+        <button type="button" className="zen-titlebar-icon" aria-label={searchLabel} onClick={handleOpenSearch}>
           <Search size={15} strokeWidth={1.75} />
         </button>
       </Tooltip>
@@ -159,6 +172,7 @@ export function AppShell({ children }: PropsWithChildren) {
   const isFullscreen = useFullscreen()
   const { pathname } = useLocation()
   const { activedMcpServers } = useMCPServers()
+  const desktopControl = useDesktopControl()
   const { t } = useTranslation()
   if (!shell) return null
   const { collapsed, toggleSidebar, setTitleSlot } = shell
@@ -167,22 +181,57 @@ export function AppShell({ children }: PropsWithChildren) {
   const showMcpStatus =
     activedMcpServers.length > 0 &&
     (pathname === '/' || pathname === '/new-assistant' || pathname === '/internal-assistant')
+  const desktopLeaseActive = Boolean(desktopControl.status?.activeLease)
+  const showDesktopStop = desktopLeaseActive || desktopControl.stopFailed
+  const desktopShortcutLabel = formatDesktopShortcut(
+    desktopControl.status?.emergencyShortcut,
+    desktopControl.status?.permissions.platform
+  )
+  const desktopStopLabel = desktopLeaseActive
+    ? t('desktopControl.titlebarActiveStop')
+    : t('desktopControl.titlebarRetryStop')
+  const desktopStopTooltip = desktopLeaseActive
+    ? desktopShortcutLabel
+      ? t('desktopControl.titlebarStopTooltipWithShortcut', { shortcut: desktopShortcutLabel })
+      : t('desktopControl.titlebarStopTooltip')
+    : t('desktopControl.titlebarRetryStopTooltip')
+
+  const handleDesktopEmergencyStop = async () => {
+    try {
+      await desktopControl.emergencyStop()
+      window.toast?.info(t('desktopControl.stoppedToast'))
+    } catch (error: any) {
+      window.toast?.error(`${t('desktopControl.stopFailed')}: ${error?.message ?? String(error)}`)
+    }
+  }
 
   return (
     <div className="zen-app-shell" data-sidebar-collapsed={collapsed}>
       <header className="zen-titlebar" data-traffic-lights={isMac && !isFullscreen}>
-        <Tooltip title={toggleLabel} placement="bottom">
-          <button
-            type="button"
-            className="zen-titlebar-toggle"
-            aria-label={toggleLabel}
-            aria-controls="app-sidebar"
-            aria-expanded={!collapsed}
-            onClick={toggleSidebar}>
-            <ToggleIcon size={16} />
-          </button>
-        </Tooltip>
+        <button
+          type="button"
+          className="zen-titlebar-toggle"
+          title={toggleLabel}
+          aria-label={toggleLabel}
+          aria-controls="app-sidebar"
+          aria-expanded={!collapsed}
+          onClick={toggleSidebar}>
+          <ToggleIcon size={16} />
+        </button>
         <div className="zen-titlebar-slot" ref={setTitleSlot} />
+        {showDesktopStop && (
+          <Tooltip title={desktopStopTooltip} placement="bottom">
+            <button
+              type="button"
+              className="zen-titlebar-desktop-stop"
+              disabled={desktopControl.stopping}
+              aria-label={desktopStopTooltip}
+              onClick={handleDesktopEmergencyStop}>
+              <span className="zen-status-dot zen-status-dot-pulse" data-tone="failed" aria-hidden="true" />
+              <span>{desktopStopLabel}</span>
+            </button>
+          </Tooltip>
+        )}
         {showMcpStatus && (
           <Tooltip title={t('settings.mcp.title')} placement="bottom">
             <Link to="/settings/mcp" className="zen-titlebar-mcp" aria-label={t('settings.mcp.title')}>

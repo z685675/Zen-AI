@@ -1,7 +1,13 @@
+import { getDataPath } from '@main/utils'
 import type { GetAgentSessionResponse } from '@types'
 
 import { agentMessageRepository } from '../../database/sessionMessageRepository'
-import { buildContinuationContext, queueContinuationMemory, readContinuationHistory } from './continuation'
+import {
+  buildContinuationContext,
+  queueContinuationMemory,
+  readContinuationHistory,
+  resolveContinuationAttachmentPaths
+} from './continuation'
 import type { OpenCodeProcess } from './process'
 
 /** Called before the first v2 binding is published, inside the active run lease. */
@@ -31,10 +37,17 @@ export async function continueOpenCodeV1(
   }
   if (selected.length) {
     const limit = Math.min(24_000, Math.max(512, Math.floor(usableInput / 2)))
+    const history = selected.reverse()
+    const attachmentPaths = await resolveContinuationAttachmentPaths(history, session.accessible_paths, {
+      sessionId: session.id,
+      storage: getDataPath('Files'),
+      signal
+    })
+    signal.throwIfAborted()
     await queueContinuationMemory(
       runtime.client,
       nativeId,
-      buildContinuationContext(selected.reverse(), undefined, limit),
+      buildContinuationContext(history, undefined, limit, attachmentPaths),
       signal
     )
   }

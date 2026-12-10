@@ -73,6 +73,7 @@ import { v4 as uuid } from 'uuid'
 
 import { AgentSessionInboxPanel } from './AgentSessionInbox'
 import AssistantTaskCommands from './AssistantTaskCommands'
+import DesktopControlQuickButton from './DesktopControlQuickButton'
 import LegacyAssistantInputbar from './LegacyAssistantInputbar'
 
 const logger = loggerService.withContext('AgentSessionInputbar')
@@ -438,15 +439,7 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
       // request layer copy them into the workspace and extract Office/PDF text.
       const uploadedFiles = files.length > 0 ? await FileManager.uploadFiles(files) : []
       const expandedText = agentId === DEFAULT_OPENCODE_AGENT_ID ? await expandAssistantTaskCommand(text, t) : text
-      let messageText = expandedText
-      if (uploadedFiles.length > 0) {
-        const filePaths = uploadedFiles.map((file) => file.path).join('\n')
-        messageText = expandedText
-          ? `${expandedText}\n\nAttached files:\n${filePaths}`
-          : `Attached files:\n${filePaths}`
-      }
-
-      const mainBlock = createMainTextBlock(userMessageId, messageText, {
+      const mainBlock = createMainTextBlock(userMessageId, expandedText, {
         status: MessageBlockStatus.SUCCESS
       })
       const attachmentBlocks: MessageBlock[] = uploadedFiles.map((file) =>
@@ -641,12 +634,15 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
           />
         )}
         {agentId === DEFAULT_OPENCODE_AGENT_ID && (
-          <AssistantTaskCommands
-            onSelect={(command) => {
-              setText((previous) => selectAssistantTaskCommand(previous, command))
-              focusTextarea()
-            }}
-          />
+          <>
+            <AssistantTaskCommands
+              onSelect={(command) => {
+                setText((previous) => selectAssistantTaskCommand(previous, command))
+                focusTextarea()
+              }}
+            />
+            <DesktopControlQuickButton />
+          </>
         )}
       </ToolbarGroup>
     ),

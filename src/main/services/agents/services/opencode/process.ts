@@ -15,6 +15,11 @@ import {
   registerBrowserMcpContext,
   touchBrowserMcpContext
 } from '@main/apiServer/routes/browser-mcp'
+import {
+  cleanupDesktopMcpContext,
+  registerDesktopMcpContext,
+  touchDesktopMcpContext
+} from '@main/apiServer/routes/desktop-mcp'
 import type { AssistantPptxDelivery } from '@main/mcpServers/assistantProductTools'
 import { configManager } from '@main/services/ConfigManager'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
@@ -304,9 +309,12 @@ export class OpenCodeProcess {
       !readOnly && !lightweight ? { token: fileChangeToken, current: () => this.fileChangeTurn } : undefined
     )
     if (!lightweight && !readOnly)
-      registerBrowserMcpContext(this.key, (name, input, requestId) =>
-        this.gateway?.observeExecutionArguments(`mcp__browser__${name}`, input, requestId)
+      registerBrowserMcpContext(
+        this.key,
+        (name, input, requestId) => this.gateway?.observeExecutionArguments(`mcp__browser__${name}`, input, requestId),
+        { live: true }
       )
+    if (runtimeConfig.mcp?.servers.mcp__desktop_) registerDesktopMcpContext(this.key)
     const password = randomBytes(32).toString('hex')
     const searchBinary = getRipgrepBinaryPath()
     const env = buildOpenCodeEnvironment(
@@ -603,6 +611,7 @@ export class OpenCodeProcess {
     this.idleTimer.unref()
     touchAssistantMcpContext(this.key)
     touchBrowserMcpContext(this.key)
+    touchDesktopMcpContext(this.key)
   }
 
   async finishTurn() {
@@ -655,6 +664,7 @@ export class OpenCodeProcess {
     clearTimeout(this.idleTimer)
     cleanupAssistantMcpContext(this.key)
     cleanupBrowserMcpContext(this.key)
+    cleanupDesktopMcpContext(this.key)
     if (processes.get(this.key) === this) processes.delete(this.key)
     const child = this.child
     const pid = child?.pid
@@ -731,7 +741,8 @@ export async function getOpenCodeProcess(
         runtime.configHash !== configHash ||
         runtime.directory !== directory ||
         !touchAssistantMcpContext(key) ||
-        ((config as OpenCodeConfig).default_agent === 'build' && !touchBrowserMcpContext(key)))
+        ((config as OpenCodeConfig).default_agent === 'build' && !touchBrowserMcpContext(key)) ||
+        ((config as OpenCodeConfig).mcp?.servers.mcp__desktop_ && !touchDesktopMcpContext(key)))
     ) {
       await runtime.stopAndWait()
       runtime = undefined
@@ -761,6 +772,7 @@ export async function getOpenCodeProcess(
     runtime.activate()
     touchAssistantMcpContext(key)
     touchBrowserMcpContext(key)
+    touchDesktopMcpContext(key)
     return runtime
   } finally {
     reservations.delete(key)

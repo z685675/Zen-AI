@@ -113,6 +113,7 @@ async function main() {
   let overflowCount = 0
   let overflow: 'once' | 'persistent' | 'payload' | undefined
   let writeTarget = resultFile
+  let permissionProbe: { tool: string; args: unknown } | undefined
   let material: { path: string; count: number; limit: number } | undefined
   let port = 0
   let gateway: Awaited<ReturnType<typeof createOpenCodeGateway>> | undefined
@@ -269,8 +270,8 @@ async function main() {
                 })
               : tool('write', { path: writeTarget, content: contents })
           ]
-        if (input?.includes('DELETE_PROBE'))
-          calls = [tool('shell', { command: input.match(/DELETE_PROBE_([\w-]+)/)?.[1] + ' result.txt' })]
+        if (input?.includes('PERMISSION_PROBE ') && permissionProbe)
+          calls = [tool(permissionProbe.tool, permissionProbe.args)]
         if (input?.includes('PRIVATE_PATH_PROBE'))
           calls = [
             tool('shell', { command: process.platform === 'win32' ? 'cmd /c zen-smoke-tool.cmd' : 'zen-smoke-tool' })
@@ -505,6 +506,27 @@ async function main() {
       assert.deepEqual(mcpCalls, readOnly ? [] : ['assistant:create_file'])
       line('PASS native ' + (readOnly ? 'Plan read-only' : 'lightweight five-tool allowlist') + ' and execute denial')
     } else if (mode === '--permissions') {
+      const rootEvidence = 'authorized-root-evidence'
+      await writeFile(path.join(authorized, 'root-probe.txt'), rootEvidence)
+      for (const tool of ['read', 'glob', 'grep']) {
+        permissionProbe = {
+          tool,
+          args: { path: authorized, ...(tool !== 'read' && { pattern: tool === 'glob' ? '*.txt' : rootEvidence }) }
+        }
+        const rootRead = await turn(id, 'PERMISSION_PROBE authorized root ' + tool)
+        assert.deepEqual(rootRead.approvals, [])
+        assert(
+          rootRead.events.some(({ type }) => type === 'session.tool.success'),
+          JSON.stringify(rootRead.events)
+        )
+        assert(JSON.stringify(rootRead.events).includes('root-probe.txt'))
+      }
+      permissionProbe = { tool: 'read', args: { path: path.dirname(authorized) } }
+      const parentRead = await turn(id, 'PERMISSION_PROBE unauthorized parent', {
+        permission: 'reject',
+        terminal: /succeeded|failed|interrupted/
+      })
+      assert.deepEqual(parentRead.approvals, ['external_directory'])
       for (const file of [
         resultFile,
         path.join(temporaryDirectory, 'sources.json'),
@@ -535,9 +557,14 @@ async function main() {
       const { readdir } = await import('node:fs/promises')
       const backup = (await readdir(path.join(workspace, '.zen-backups')))[0]
       assert.equal(await readFile(path.join(workspace, '.zen-backups', backup), 'utf8'), 'original content')
-      for (const alias of ['rm', 'DEL', 'RD', 'remove-item']) {
-        const command = alias
-        const deletion = await turn(id, 'DELETE_PROBE_' + command, {
+      for (const command of [
+        ...['rm', 'rmdir', 'del', 'DEL', 'erase', 'rd', 'RD', 'Remove-Item', 'remove-item'].map(
+          (alias) => alias + ' result.txt'
+        ),
+        ...['&&', '||', ';', '|'].map((separator) => 'echo test ' + separator + ' rm result.txt')
+      ]) {
+        permissionProbe = { tool: 'shell', args: { command } }
+        const deletion = await turn(id, 'PERMISSION_PROBE deletion ' + command, {
           permission: 'reject',
           terminal: /succeeded|failed|interrupted/
         })
@@ -545,7 +572,7 @@ async function main() {
         assert.equal(await readFile(resultFile, 'utf8'), contents)
       }
       line(
-        'PASS workspace/temp/authorized writes, outside once/reject, overwrite confirmation/backup, deletion aliases'
+        'PASS authorized root reads and parent approval, workspace/temp/authorized writes, outside once/reject, overwrite confirmation/backup, deletion aliases and chained commands'
       )
     } else if (mode === '--context-recovery') {
       await turn(id, 'SOURCE_BEFORE_OVERFLOW')

@@ -4,7 +4,9 @@ import { EventEmitter } from 'node:events'
 import { loggerService } from '@logger'
 import { touchAssistantMcpContext } from '@main/apiServer/routes/assistant-mcp'
 import { touchBrowserMcpContext } from '@main/apiServer/routes/browser-mcp'
+import { beginDesktopMcpTurn, touchDesktopMcpContext } from '@main/apiServer/routes/desktop-mcp'
 import { validateModelId } from '@main/apiServer/utils'
+import { DESKTOP_APPROVAL_TOOLS } from '@main/mcpServers/desktop/toolFilter'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
 import type { OpenCodeUsageObservation } from '@shared/agents/opencodeDiagnostics'
 import { getOpenCodeAgentMode } from '@shared/agents/opencodeMode'
@@ -241,9 +243,11 @@ export default class OpenCodeService implements AgentServiceInterface {
       retryTimeout = undefined
       retryStarted.at = 0
     }
+    let desktopTurn: ReturnType<typeof beginDesktopMcpTurn>
     const heartbeat = setInterval(() => {
       touchAssistantMcpContext(session.id)
       touchBrowserMcpContext(session.id)
+      touchDesktopMcpContext(session.id)
     }, 60_000)
     try {
       signal.throwIfAborted()
@@ -343,10 +347,11 @@ export default class OpenCodeService implements AgentServiceInterface {
       const messageId = newOpenCodeMessageId()
       if (!getAutomationProfile(session) && getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan')
         runtime.beginFileChanges?.(messageId, session.accessible_paths, signal)
+      desktopTurn = beginDesktopMcpTurn(session.id, signal)
       emit({ type: 'raw', rawValue: { type: 'opencode_turn', user_message_id: messageId, session_id: nativeId } })
       const system = getAutomationProfile(session)
         ? automationInstructions(getAutomationProfile(session)!)
-        : getOpenCodeSharedInstructions(session)
+        : getOpenCodeSharedInstructions(session, Boolean(desktopTurn))
       const prepareText = async (text: string) => {
         // Lightweight automation intentionally has no native read tool.
         if (getAutomationProfile(session)) return text
@@ -525,6 +530,7 @@ export default class OpenCodeService implements AgentServiceInterface {
         clearRetryBudget()
         status('waiting_permission')
         const name = permissionTool(props.action)
+        const desktopTool = name.startsWith('mcp__desktop__') ? name.slice('mcp__desktop__'.length) : undefined
         const permissionToolCallId =
           (subagents?.toolCallPrefix(props.sessionID) ?? session.id) +
           ':' +
@@ -538,13 +544,21 @@ export default class OpenCodeService implements AgentServiceInterface {
           linkedTool: Boolean(props.source?.id)
         })
         try {
+          const approvalScope =
+            desktopTool === 'run_script'
+              ? 'This script may operate the foreground desktop.'
+              : desktopTool === 'bring_to_front'
+                ? 'This approves foreground desktop input for this assistant turn. It can move focus or the pointer until the turn ends or you stop desktop control.'
+                : undefined
           const result = await promptForToolApproval(
             name,
-            {
-              ...props.metadata,
-              patterns: props.resources,
-              ...(name === 'bash' ? { command: props.resources.join('\n') } : {})
-            },
+            approvalScope
+              ? { approval_scope: approvalScope, input: props.metadata, patterns: props.resources }
+              : {
+                  ...props.metadata,
+                  patterns: props.resources,
+                  ...(name === 'bash' ? { command: props.resources.join('\n') } : {})
+                },
             { signal: approvalSignal, toolCallId: permissionToolCallId }
           )
           if (approvalSignal.aborted) return
@@ -561,19 +575,30 @@ export default class OpenCodeService implements AgentServiceInterface {
             await subagents?.cancelBackground()
             turnInput?.ready(false)
           }
-          await runtime!.client.replyPermission(
-            props.sessionID,
-            props.id,
-            result.behavior === 'allow' ? 'once' : 'reject',
-            result.behavior === 'deny' ? result.message : undefined,
-            approvalSignal
-          )
+          const desktopApproval = desktopTool !== undefined && DESKTOP_APPROVAL_TOOLS.includes(desktopTool)
+          const revoke =
+            desktopApproval && result.behavior === 'allow' && result.decisionSource === 'response'
+              ? desktopTurn?.approve(desktopTool)
+              : undefined
+          const decision = result.behavior === 'allow' && (!desktopApproval || revoke) ? 'once' : 'reject'
+          try {
+            await runtime!.client.replyPermission(
+              props.sessionID,
+              props.id,
+              decision,
+              result.behavior === 'deny' ? result.message : undefined,
+              approvalSignal
+            )
+          } catch (error) {
+            revoke?.()
+            throw error
+          }
           recordMainDiagnostic(options?.diagnosticId, 'runtime', 'permission-resolved', {
             runtime: 'opencode',
             permission: name,
             requestId: props.id,
             toolCallId: permissionToolCallId,
-            behavior: result.behavior
+            behavior: decision === 'once' ? 'allow' : 'deny'
           })
         } catch (error) {
           if (!approvalSignal.aborted) throw error
@@ -976,6 +1001,7 @@ export default class OpenCodeService implements AgentServiceInterface {
       runtime?.setProgressListener(undefined)
       runtime?.setPptxDeliveryListener?.(undefined)
       try {
+        if (desktopTurn) await desktopTurn.finish().catch(() => logger.warn('Desktop MCP turn cleanup failed'))
         await runtime?.finishTurn?.()
       } finally {
         runtime?.release()

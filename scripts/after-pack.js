@@ -3,6 +3,7 @@ const path = require('path')
 const { execFileSync } = require('child_process')
 const { copyOpenCodeRuntime, copyOpenCodeOfflineRuntime } = require('./opencode-runtime-packaging')
 const { copyDshPreviewRuntime } = require('./dsh-runtime-packaging')
+const { copyCuaDriverRuntime } = require('./cua-driver-packaging')
 const { prepareMacBundleLinks } = require('./mac-bundle-links')
 const { copySearchBinary } = require('./ripgrep-packaging')
 
@@ -76,6 +77,7 @@ exports.default = async function (context) {
   copyOpenCodeRuntime(context)
   copyOpenCodeOfflineRuntime(context)
   copyDshPreviewRuntime(context)
+  copyCuaDriverRuntime(context)
   if (platform === 'mac') {
     const links = prepareMacBundleLinks(context.packager.getResourcesDir(context.appOutDir), path.join(__dirname, '..'))
     console.log(`[after-pack] verified Mac bundle links; materialized ${links.length} resource links`)

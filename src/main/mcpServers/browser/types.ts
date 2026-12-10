@@ -1,5 +1,11 @@
 import { loggerService } from '@logger'
-import type { BrowserView, BrowserWindow } from 'electron'
+import type {
+  BrowserLiveHandoff,
+  BrowserLiveStep,
+  BrowserLiveTabSummary,
+  BrowserLiveViewport
+} from '@shared/browserLive'
+import type { BrowserView, BrowserWindow, WebContents } from 'electron'
 
 type McpLogger = Pick<typeof loggerService, 'debug' | 'error' | 'info' | 'silly' | 'verbose' | 'warn'>
 
@@ -22,6 +28,8 @@ export interface TabInfo {
   userActionDetectionTimer?: ReturnType<typeof setTimeout>
   manualControl?: boolean
   externalBrowserOpened?: boolean
+  pendingPopup?: Promise<string | undefined>
+  popupListeners?: Set<() => void>
 }
 
 export interface WindowInfo {
@@ -33,7 +41,31 @@ export interface WindowInfo {
   lastActive: number
   tabBarView?: BrowserView
   handoff?: BrowserHandoffInfo
+  poppedOut?: boolean
+  presentation: 'hidden' | 'docked-live' | 'popped-out'
+  liveHandoffFallback?: ReturnType<typeof setTimeout>
 }
+
+export type BrowserLiveWindow = {
+  privateMode: boolean
+  tabs: BrowserLiveTabSummary[]
+  tabId: string | null
+  contents?: WebContents
+  viewport: BrowserLiveViewport
+  poppedOut: boolean
+  manual: boolean
+  handoff: BrowserLiveHandoff | null
+}
+
+export type BrowserLiveObservation = {
+  privateMode?: boolean
+  step?: Omit<BrowserLiveStep, 'id' | 'at'>
+  navigatedTabId?: string
+}
+
+export type BrowserActiveTab = { activeTabId: string; currentUrl: string; title: string }
+
+export type BrowserHandoffResult = { id: string; status: 'continued' | 'closed' } & Partial<BrowserActiveTab>
 
 export interface BrowserHandoffInfo {
   id: string
@@ -41,7 +73,7 @@ export interface BrowserHandoffInfo {
   reason?: string
   tabId?: string
   createdAt: number
-  resolve: (value: { id: string; status: 'continued' | 'closed' }) => void
+  resolve: (value: BrowserHandoffResult) => void
   timeoutHandle?: ReturnType<typeof setTimeout>
 }
 

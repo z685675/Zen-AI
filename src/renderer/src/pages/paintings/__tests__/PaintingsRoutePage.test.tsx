@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import PaintingsRoutePage from '../PaintingsRoutePage'
@@ -103,6 +103,40 @@ describe('image and video page shell', () => {
     expect(mocks.open).toHaveBeenCalledOnce()
     page.unmount()
     expect(mocks.close).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the native workbench open under hover hints and yields to interactive popovers', async () => {
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 46, 400, 400))
+    const tooltip = document.createElement('div')
+    tooltip.className = 'ant-tooltip'
+    tooltip.setAttribute('role', 'tooltip')
+    const popover = document.createElement('div')
+    popover.className = 'ant-popover'
+    try {
+      render(<PaintingsRoutePage />)
+      await waitFor(() => expect(mocks.visible).toHaveBeenLastCalledWith(true))
+      mocks.visible.mockClear()
+
+      await act(async () => {
+        document.body.append(tooltip)
+        // Let MutationObserver enqueue the visibility calculation, then run the frame.
+        await Promise.resolve()
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      })
+      expect(mocks.visible).not.toHaveBeenCalled()
+
+      document.body.append(popover)
+      await waitFor(() => expect(mocks.visible).toHaveBeenLastCalledWith(false))
+      popover.remove()
+      await waitFor(() => expect(mocks.visible).toHaveBeenLastCalledWith(true))
+      expect(mocks.open).toHaveBeenCalledOnce()
+    } finally {
+      tooltip.remove()
+      popover.remove()
+      bounds.mockRestore()
+    }
   })
 
   it('imports completed legacy results once per ID, with only their prompts and asset locations', async () => {

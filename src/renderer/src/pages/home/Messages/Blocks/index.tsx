@@ -4,7 +4,7 @@ import { useAgentWorkspace } from '@renderer/context/AgentWorkspaceProvider'
 import type { RootState } from '@renderer/store'
 import { messageBlocksSelectors } from '@renderer/store/messageBlock'
 import type { ImageMessageBlock, Message, MessageBlock } from '@renderer/types/newMessage'
-import { MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage'
+import { MessageBlockType } from '@renderer/types/newMessage'
 import { getMessageTimingStats } from '@renderer/utils/messageTiming'
 import { isMainTextBlock, isMessageProcessing, isToolBlock, isVideoBlock } from '@renderer/utils/messageUtils/is'
 import { AnimatePresence, motion, type Variants } from 'motion/react'
@@ -18,9 +18,9 @@ import CompactBlock from './CompactBlock'
 import ErrorBlock from './ErrorBlock'
 import FileBlock from './FileBlock'
 import ImageBlock from './ImageBlock'
+import InlineLiveStatus from './InlineLiveStatus'
 import MainTextBlock from './MainTextBlock'
 import NativeActivity, { collectNativeActivity } from './NativeActivity'
-import PlaceholderBlock from './PlaceholderBlock'
 import ThinkingBlock from './ThinkingBlock'
 import ToolBlock from './ToolBlock'
 import ToolBlockGroup from './ToolBlockGroup'
@@ -282,16 +282,12 @@ const MessageBlockRenderer: React.FC<Props> = ({ blocks, message, isStreaming })
           </AnimatedBlockWrapper>
         )
       })}
-      {isProcessing && !nativeProgress && (
-        <AnimatedBlockWrapper key="message-loading-placeholder" enableAnimation={true}>
-          <PlaceholderBlock
-            block={{
-              id: `loading-${message.id}`,
-              messageId: message.id,
-              type: MessageBlockType.UNKNOWN,
-              status: MessageBlockStatus.PROCESSING,
-              createdAt: new Date().toISOString()
-            }}
+      {isProcessing && message.role === 'assistant' && (
+        <AnimatedBlockWrapper key="inline-live-status" enableAnimation={false}>
+          <InlineLiveStatus
+            message={message}
+            blocks={renderedBlocks}
+            subagents={message.providerMetadata?.opencodeSubagents?.tasks}
           />
         </AnimatedBlockWrapper>
       )}

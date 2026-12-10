@@ -1,4 +1,5 @@
 import { combineReducers, configureStore } from '@reduxjs/toolkit'
+import { AgentApiClient } from '@renderer/api/agent'
 import db from '@renderer/databases'
 import { autoRenameTopic } from '@renderer/hooks/useTopic'
 import { dbService } from '@renderer/services/db'
@@ -11,13 +12,20 @@ import rendererStore, { type AppDispatch } from '@renderer/store'
 import { messageBlocksSlice } from '@renderer/store/messageBlock'
 import { messagesSlice } from '@renderer/store/newMessage'
 import toolPermissionsReducer, { toolPermissionsActions } from '@renderer/store/toolPermissions'
-import type { Assistant, Model } from '@renderer/types'
+import type { Assistant, FileMetadata, Model } from '@renderer/types'
 import type { Chunk } from '@renderer/types/chunk'
 import { ChunkType } from '@renderer/types/chunk'
 import { AssistantMessageStatus, MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage'
+import {
+  createFileBlock,
+  createImageBlock,
+  createMainTextBlock,
+  createMessage
+} from '@renderer/utils/messageUtils/create'
 import { AgentTaskLimitError } from '@shared/agents/taskConcurrency'
-import { DEFAULT_FUSION_AGENT_ID } from '@shared/config/agents'
+import { DEFAULT_FUSION_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
 import { NoOutputGeneratedError } from 'ai'
+import axios from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RootState } from '../../index'
@@ -26,6 +34,7 @@ import {
   appendAssistantResponseThunk,
   regenerateAssistantResponseThunk,
   resendMessageThunk,
+  resendUserMessageWithEditThunk,
   sendMessage,
   setupChannelStream
 } from '../messageThunk'
@@ -137,6 +146,7 @@ vi.mock('@renderer/store/assistants', () => ({
 }))
 
 vi.mock('@renderer/services/TokenService', () => ({
+  estimateTextTokens: vi.fn((text: string) => Math.ceil(text.length / 4)),
   estimateMessagesUsage: vi.fn(() =>
     Promise.resolve({
       prompt_tokens: 100,
@@ -156,6 +166,7 @@ vi.mock('@renderer/utils/queue', () => ({
 vi.mock('@renderer/utils/messageUtils/find', () => ({
   default: {},
   findMainTextBlocks: vi.fn(() => []),
+  getContentWithTools: vi.fn(() => ''),
   getMainTextContent: vi.fn(() => 'Test content'),
   findAllBlocks: vi.fn(() => [])
 }))
@@ -306,6 +317,82 @@ describe('streamCallback integration', () => {
         }
       })
     )
+  })
+
+  it.each([
+    ['send', '', ''],
+    ['retry', 'Attached files:\nC:\\Zen AI\\Data\\Files\\legacy-photo.jpg', ''],
+    ['retry-current', '', ''],
+    ['edit', '新问题\n\nAttached files:\nC:\\Zen AI\\Data\\Files\\legacy-photo.jpg', '新问题']
+  ])('posts only workspace attachment paths on %s', async (action, text, expectedText) => {
+    const sessionId = `attachments-${action}`
+    const agentTopic = `agent-session:${sessionId}`
+    const agentId = DEFAULT_OPENCODE_AGENT_ID
+    const agent = { ...assistant, id: agentId }
+    const user = createMessage('user', agentTopic, agentId, { id: 'attachment-message' })
+    const image = {
+      id: 'legacy-photo',
+      ext: '.jpg',
+      type: 'image',
+      origin_name: 'photo.jpg',
+      path: 'C:\\Zen AI\\Data\\Files\\legacy-photo.jpg'
+    } as FileMetadata
+    const file = {
+      id: 'legacy-report',
+      ext: '.pdf',
+      type: 'document',
+      origin_name: 'report.pdf',
+      path: '/home/zen/Data/Files/legacy-report.pdf'
+    } as FileMetadata
+    const blocks = [
+      { ...createMainTextBlock(user.id, text), id: 'text' },
+      { ...createImageBlock(user.id, { file: image }), id: 'image' },
+      { ...createFileBlock(user.id, file), id: 'file' }
+    ]
+    user.blocks = blocks.map(({ id }) => id)
+    const api = { enabled: true, host: '127.0.0.1', port: 34567, apiKey: 'local-mock' }
+    const readState = () => ({ ...getState(), settings: { apiServer: api }, ocr: { providers: [] } }) as RootState
+    const run = ((arg, ...rest) =>
+      typeof arg === 'function' ? arg(run, readState, ...rest) : dispatch(arg)) as AppDispatch
+    const session = {
+      id: sessionId,
+      name: 'Attachment fixture',
+      accessible_paths: ['/workspace'],
+      configuration: {}
+    } as Awaited<ReturnType<AgentApiClient['getSession']>>
+    Object.assign(axios, { create: () => axios })
+    vi.spyOn(AgentApiClient.prototype, 'getSession').mockResolvedValue(session)
+    const changeHistory = vi.spyOn(AgentApiClient.prototype, 'changeNativeHistory').mockResolvedValue(session)
+    vi.spyOn(dbService, 'fetchMessages').mockResolvedValue({ messages: [user], blocks })
+    vi.spyOn(dbService, 'appendMessage').mockResolvedValue(undefined)
+    vi.spyOn(dbService, 'updateMessage').mockResolvedValue(undefined)
+    vi.mocked(db.message_blocks.where).mockReturnValue({ anyOf: () => ({ toArray: async () => [] }) } as any)
+    window.keyv ??= { get: vi.fn(), set: vi.fn(), remove: vi.fn() } as unknown as typeof window.keyv
+    window.toast ??= { error: vi.fn(), warning: vi.fn() } as unknown as typeof window.toast
+    const copyToWorkspace = vi.fn(async (_id, _workspace, _session, _message, name) => `/workspace/inputs/${name}`)
+    Object.assign(window.api.file, { copyToAgentAttachment: copyToWorkspace })
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('data: [DONE]\n\n'))
+
+    if (action === 'send') {
+      await run(sendMessage(user, blocks, agent, agentTopic, { agentId, sessionId }))
+    } else {
+      run(messagesSlice.actions.addMessage({ topicId: agentTopic, message: user }))
+      if (action === 'edit') await run(resendUserMessageWithEditThunk(agentTopic, user, agent))
+      else await run(resendMessageThunk(agentTopic, user, agent))
+    }
+
+    await vi.waitFor(() => {
+      const call = request.mock.calls.find(([url, options]) => String(url).endsWith('/messages') && options?.body)
+      expect(call).toBeDefined()
+      const { content } = JSON.parse(String(call![1]?.body))
+      expect(content.startsWith(expectedText || '[Attached images saved to the Agent workspace]')).toBe(true)
+      expect(content).toContain('/workspace/inputs/01-photo.jpg')
+      expect(content).toContain('/workspace/inputs/02-report.pdf')
+      expect(content).not.toMatch(/Data[\\/]+Files|Attached files:/)
+    })
+    expect(copyToWorkspace.mock.calls.map(([id]) => id)).toEqual(['legacy-photo.jpg', 'legacy-report.pdf'])
+    if (action !== 'send') expect(changeHistory).toHaveBeenCalledWith(agentId, sessionId, user.id, 'retry')
+    await vi.waitFor(() => expect(readState().messages.loadingByTopic[agentTopic]).toBe(false))
   })
 
   it('uses canonical channel IDs without appending duplicate rows or writing streamed blocks back to storage', async () => {

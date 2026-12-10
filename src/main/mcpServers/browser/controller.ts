@@ -3,21 +3,47 @@ import { setImmediate as nextBrowserTurn } from 'node:timers/promises'
 import { titleBarOverlayDark, titleBarOverlayLight } from '@main/config'
 import { isMac } from '@main/constant'
 import { t } from '@main/utils/locales'
+import type { BrowserLiveNavigation, BrowserLiveViewport } from '@shared/browserLive'
 import { randomUUID } from 'crypto'
 import { app, BrowserView, BrowserWindow, dialog, nativeTheme, session, shell } from 'electron'
 import TurndownService from 'turndown'
 
 import { parsePublicWebUrl } from '../publicWebNetwork'
 import { clickTargetScript, clickVerificationScript } from './clickScripts'
-import { HANDOFF_BAR_HEIGHT, SESSION_KEY_DEFAULT, SESSION_KEY_PRIVATE, TAB_BAR_HEIGHT } from './constants'
+import {
+  DEFAULT_BROWSER_VIEWPORT,
+  HANDOFF_BAR_HEIGHT,
+  MAX_BROWSER_VIEWPORT,
+  MIN_BROWSER_VIEWPORT,
+  SESSION_KEY_DEFAULT,
+  SESSION_KEY_PRIVATE,
+  TAB_BAR_HEIGHT
+} from './constants'
 import { type BrowserDownloadInfo, BrowserDownloadManager } from './downloads'
 import { allowBrowserNavigation, protectBrowserSession } from './network'
 import { BrowserOperationLimiter } from './operationLimiter'
 import { TAB_BAR_HTML } from './tabbar-html'
-import { type BrowserHandoffInfo, type BrowserUserAction, logger, type TabInfo, type WindowInfo } from './types'
+import {
+  type BrowserActiveTab,
+  type BrowserHandoffInfo,
+  type BrowserHandoffResult,
+  type BrowserLiveObservation,
+  type BrowserLiveWindow,
+  type BrowserUserAction,
+  logger,
+  type TabInfo,
+  type WindowInfo
+} from './types'
 import { type BrowserPageSignals, detectUserAction, USER_ACTION_DETECTION_SCRIPT } from './userAction'
 
 const EARLY_USER_CONTINUATION_GRACE_MS = 30_000
+const LIVE_HANDOFF_SUBSCRIPTION_GRACE_MS = 1_500
+const CLICK_POPUP_GRACE_MS = 500
+
+function liveTabOrigin(url: string) {
+  if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return ''
+  return new URL(url).origin
+}
 
 /**
  * Controller for managing browser windows via Chrome DevTools Protocol (CDP).
@@ -40,6 +66,10 @@ export class CdpBrowserController {
   private privateStorageUsed = false
   private readonly browserNetworkReady = new Map<string, Promise<void>>()
   private disposed = false
+  private liveHostAvailable = false
+  private liveSubscribed = false
+  private dockedViewport: BrowserLiveViewport = { ...DEFAULT_BROWSER_VIEWPORT }
+  private readonly liveListeners = new Set<(event: BrowserLiveObservation) => void>()
   private readonly updateTheme = () => {
     const isDark = nativeTheme.shouldUseDarkColors
     for (const windowInfo of this.windows.values()) {
@@ -103,9 +133,234 @@ export class CdpBrowserController {
     if (debuggerClient.isAttached()) debuggerClient.detach()
   }
 
+  public observeLive(listener: (event: BrowserLiveObservation) => void): () => void {
+    this.liveListeners.add(listener)
+    return () => this.liveListeners.delete(listener)
+  }
+
+  private emitLive(privateMode?: boolean, step?: BrowserLiveObservation['step'], navigatedTabId?: string) {
+    for (const listener of this.liveListeners) {
+      try {
+        listener({ privateMode, step, navigatedTabId })
+      } catch {
+        logger.debug('Browser live observer failed')
+      }
+    }
+  }
+
+  public reportLiveTool(
+    privateMode: boolean,
+    tool: string,
+    phase: 'started' | 'completed' | 'failed' | 'awaiting_user'
+  ) {
+    if (!this.liveListeners.size) return
+    const tabId = this.getWindowAndTab(privateMode)?.tab.id
+    this.emitLive(privateMode, { tool, phase, tabId })
+  }
+
+  public getLiveWindows(): BrowserLiveWindow[] {
+    return [...this.windows.values()]
+      .filter(({ window }) => !window.isDestroyed())
+      .map((info) => {
+        const tab = info.activeTabId ? info.tabs.get(info.activeTabId) : undefined
+        const contents = tab && !tab.view.webContents.isDestroyed() ? tab.view.webContents : undefined
+        const target = info.handoff?.tabId
+          ? info.tabs.get(info.handoff.tabId)
+          : [...info.tabs.values()].find((item) => item.manualControl || item.userAction)
+        return {
+          privateMode: info.privateMode,
+          tabs: [...info.tabs.values()]
+            .filter(({ view }) => !view.webContents.isDestroyed())
+            .map(({ id, view }) => ({
+              id,
+              title: view.webContents.getTitle().slice(0, 512),
+              url: liveTabOrigin(view.webContents.getURL()),
+              privateMode: info.privateMode,
+              canGoBack: view.webContents.canGoBack(),
+              canGoForward: view.webContents.canGoForward()
+            })),
+          tabId: contents ? info.activeTabId : null,
+          contents,
+          viewport: this.getLiveViewport(info),
+          poppedOut: Boolean(info.poppedOut),
+          manual: this.hasUserControl(info),
+          handoff:
+            info.handoff || target?.userAction
+              ? {
+                  tabId: target?.id ?? null,
+                  reason: target?.userAction?.reason ?? 'confirmation',
+                  since: info.handoff?.createdAt ?? target!.userAction!.detectedAt
+                }
+              : null
+        }
+      })
+  }
+
+  public setLiveHostAvailable(available: boolean, restoreNativeHandoff = true): void {
+    if (this.liveHostAvailable === available) return
+    this.liveHostAvailable = available
+    if (available) return
+
+    for (const info of this.windows.values()) {
+      this.clearLiveHandoffFallback(info)
+      if (restoreNativeHandoff && !info.poppedOut && this.hasUserControl(info)) {
+        this.setWindowPoppedOut(info.privateMode, true)
+      }
+    }
+  }
+
+  public setLiveSubscribed(subscribed: boolean, restoreNativeHandoff = true): void {
+    if (this.liveSubscribed === subscribed) return
+    this.liveSubscribed = subscribed
+    for (const info of this.windows.values()) {
+      this.clearLiveHandoffFallback(info)
+      if (!subscribed && restoreNativeHandoff && this.hasUserControl(info))
+        this.setWindowPoppedOut(info.privateMode, true)
+      else this.syncWindowPresentation(info)
+    }
+  }
+
+  public async enterManualControl(privateMode: boolean, tabId: string): Promise<boolean> {
+    const target = this.getWindowAndTab(privateMode, tabId)
+    if (!target || target.tab.view.webContents.isDestroyed()) return false
+    const { windowInfo, tab } = target
+    if (!tab.manualControl) this.pauseForUser(tab)
+    await this.switchTab(privateMode, tabId)
+    this.sendHandoffUpdate(windowInfo)
+    return true
+  }
+
+  public completeUserHandoff(privateMode: boolean): boolean {
+    const info = this.windows.get(this.getWindowKey(privateMode))
+    if (!info || !this.hasUserControl(info)) return false
+    this.resolveHandoff(info, 'continued')
+    return true
+  }
+
+  private activeTabDetails(info?: WindowInfo): BrowserActiveTab | undefined {
+    const tab = info?.activeTabId ? info.tabs.get(info.activeTabId) : undefined
+    const contents = tab?.view.webContents
+    if (!tab || !contents || contents.isDestroyed()) return undefined
+    return { activeTabId: tab.id, currentUrl: contents.getURL(), title: contents.getTitle() }
+  }
+
+  public setWindowPoppedOut(privateMode: boolean, poppedOut: boolean): boolean {
+    const info = this.windows.get(this.getWindowKey(privateMode))
+    if (!info) return false
+    this.clearLiveHandoffFallback(info)
+    if (info.window.isDestroyed()) return false
+    info.poppedOut = poppedOut
+    this.syncWindowPresentation(info, poppedOut)
+    this.emitLive(privateMode)
+    return true
+  }
+
+  public setLiveViewport(viewport: BrowserLiveViewport): void {
+    const width = Math.min(MAX_BROWSER_VIEWPORT.width, Math.max(MIN_BROWSER_VIEWPORT.width, Math.round(viewport.width)))
+    const height = Math.min(
+      MAX_BROWSER_VIEWPORT.height,
+      Math.max(MIN_BROWSER_VIEWPORT.height, Math.round(viewport.height))
+    )
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return
+    if (width === this.dockedViewport.width && height === this.dockedViewport.height) return
+
+    this.dockedViewport = { width, height }
+    const docked = [...this.windows.values()].filter((info) => !info.poppedOut && !info.window.isDestroyed())
+    for (const info of docked) {
+      info.window.setContentSize(width, height + TAB_BAR_HEIGHT)
+      this.updateViewBounds(info)
+    }
+    for (const info of docked) this.emitLive(info.privateMode)
+  }
+
+  private syncWindowPresentation(info: WindowInfo, focus = false) {
+    const { window, presentation: previous } = info
+    if (window.isDestroyed()) return
+    const supportsInvisibleHost = process.platform === 'win32' || process.platform === 'darwin'
+    const next = info.poppedOut ? 'popped-out' : this.liveSubscribed && supportsInvisibleHost ? 'docked-live' : 'hidden'
+    if (previous === next) {
+      if (focus && next === 'popped-out') {
+        window.show()
+        window.focus()
+      }
+      return
+    }
+    info.presentation = next
+
+    if (next === 'hidden') window.hide()
+    if (supportsInvisibleHost) {
+      const docked = next === 'docked-live'
+      if (docked) window.setOpacity(0)
+      window.setIgnoreMouseEvents(docked)
+      window.setSkipTaskbar(docked)
+      window.setFocusable(!docked)
+      if (!docked) window.setOpacity(1)
+    }
+    if (next === 'popped-out') {
+      window.show()
+      window.focus()
+    } else if (previous === 'popped-out') {
+      if (window.isMaximized()) window.unmaximize()
+      window.setContentSize(this.dockedViewport.width, this.dockedViewport.height + TAB_BAR_HEIGHT)
+    }
+    if (next === 'docked-live') window.showInactive()
+    this.updateViewBounds(info)
+  }
+
+  public navigateHistory(privateMode: boolean, action: BrowserLiveNavigation): boolean {
+    const target = this.getWindowAndTab(privateMode)
+    const contents = target?.tab.view.webContents
+    if (!target || !contents || contents.isDestroyed()) return false
+    const { windowInfo, tab } = target
+    if (!(tab.manualControl || windowInfo.handoff?.tabId === tab.id)) return false
+    if (action === 'back' && !contents.canGoBack()) return false
+    if (action === 'forward' && !contents.canGoForward()) return false
+    if (action === 'back') this.handleBackAction(windowInfo)
+    else if (action === 'forward') this.handleForwardAction(windowInfo)
+    else this.handleRefreshAction(windowInfo)
+    this.touchTab(windowInfo.windowKey, tab.id)
+    return true
+  }
+
+  private hasUserControl(info: WindowInfo): boolean {
+    return Boolean(info.handoff || [...info.tabs.values()].some((tab) => tab.manualControl || tab.userAction))
+  }
+
+  private clearLiveHandoffFallback(info: WindowInfo) {
+    clearTimeout(info.liveHandoffFallback)
+    info.liveHandoffFallback = undefined
+  }
+
+  private closeBrowserWindow(info: WindowInfo) {
+    this.resolveHandoff(info, 'closed')
+    if (!info.window.isDestroyed()) info.window.close()
+  }
+
+  private showForUser(info: WindowInfo) {
+    if (this.disposed || info.window.isDestroyed() || this.windows.get(info.windowKey) !== info) return
+    if (!this.liveHostAvailable || info.poppedOut) {
+      this.setWindowPoppedOut(info.privateMode, true)
+      return
+    }
+    if (this.liveSubscribed || info.liveHandoffFallback) return
+
+    info.liveHandoffFallback = setTimeout(() => {
+      info.liveHandoffFallback = undefined
+      if (
+        !this.disposed &&
+        !this.liveSubscribed &&
+        !info.window.isDestroyed() &&
+        this.windows.get(info.windowKey) === info &&
+        this.hasUserControl(info)
+      ) {
+        this.setWindowPoppedOut(info.privateMode, true)
+      }
+    }, LIVE_HANDOFF_SUBSCRIPTION_GRACE_MS).unref()
+  }
+
   public assertAutomationAllowed(privateMode = false): void {
     const windowInfo = this.windows.get(this.getWindowKey(privateMode))
-    if (windowInfo?.handoff || [...(windowInfo?.tabs.values() ?? [])].some((tab) => tab.manualControl)) {
+    if (windowInfo && this.hasUserControl(windowInfo)) {
       throw new Error('Browser is under user control. Call wait_for_user and wait for Continue before page operations.')
     }
   }
@@ -141,6 +396,7 @@ export class CdpBrowserController {
   public async dispose(): Promise<void> {
     this.disposed = true
     nativeTheme.removeListener('updated', this.updateTheme)
+    for (const info of this.windows.values()) this.clearLiveHandoffFallback(info)
     await Promise.allSettled([...this.windowCreation.values()])
     await this.reset()
     await Promise.all([...this.tabClosures.values()])
@@ -282,10 +538,8 @@ export class CdpBrowserController {
       if (windowInfo.activeTabId !== tab.id) {
         await this.switchTab(windowInfo.privateMode, tab.id).catch(() => undefined)
       }
-      if (!windowInfo.window.isDestroyed()) {
-        windowInfo.window.show()
-        windowInfo.window.focus()
-      }
+      this.emitLive(windowInfo.privateMode, { tool: 'wait_for_user', phase: 'awaiting_user', tabId: tab.id })
+      this.showForUser(windowInfo)
       this.sendHandoffUpdate(windowInfo)
       this.updateViewBounds(windowInfo)
       logger.info('Browser user action required', {
@@ -304,14 +558,7 @@ export class CdpBrowserController {
     }
   }
 
-  private dismissUserAction(windowInfo: WindowInfo, tabId?: string, recordContinuation = true): void {
-    const activeTab = windowInfo.activeTabId ? windowInfo.tabs.get(windowInfo.activeTabId) : undefined
-    const tab = tabId
-      ? windowInfo.tabs.get(tabId)
-      : activeTab?.manualControl
-        ? activeTab
-        : ([...windowInfo.tabs.values()].find((tab) => tab.manualControl) ?? activeTab)
-    if (!tab) return
+  private resumeTab(tab: TabInfo, recordContinuation: boolean): void {
     tab.manualControl = false
     if (tab.userActionFingerprint) {
       tab.dismissedUserActionFingerprint = tab.userActionFingerprint
@@ -325,8 +572,6 @@ export class CdpBrowserController {
     }
     tab.userAction = undefined
     tab.userActionFingerprint = undefined
-    this.sendHandoffUpdate(windowInfo)
-    this.updateViewBounds(windowInfo)
   }
 
   public getUserAction(privateMode = false, tabId?: string): (BrowserUserAction & { tabId: string }) | undefined {
@@ -391,6 +636,7 @@ export class CdpBrowserController {
     if (pending) return pending
 
     this.clearUserActionForNavigation(tab)
+    tab.popupListeners?.forEach((listener) => listener())
     const contents = tab.view.webContents
     const closing = (async () => {
       // Promise continuations can run inside Chromium navigation callbacks.
@@ -437,9 +683,7 @@ export class CdpBrowserController {
         for (const tabId of tabIds) {
           await this.closeTabInternal(windowInfo, tabId)
         }
-        if (!windowInfo.window.isDestroyed()) {
-          windowInfo.window.close()
-        }
+        this.closeBrowserWindow(windowInfo)
         this.windows.delete(windowKey)
       }
     }
@@ -462,9 +706,7 @@ export class CdpBrowserController {
         for (const [tabId] of windowInfo.tabs.entries()) {
           await this.closeTabInternal(windowInfo, tabId)
         }
-        if (!windowInfo.window.isDestroyed()) {
-          windowInfo.window.close()
-        }
+        this.closeBrowserWindow(windowInfo)
       }
       this.windows.delete(lruKey)
       logger.info('Evicted window to respect maxWindows', { evicted: lruKey })
@@ -472,6 +714,7 @@ export class CdpBrowserController {
   }
 
   private sendTabBarUpdate(windowInfo: WindowInfo) {
+    this.emitLive(windowInfo.privateMode)
     if (!windowInfo.tabBarView || !windowInfo.tabBarView.webContents || windowInfo.tabBarView.webContents.isDestroyed())
       return
 
@@ -502,26 +745,28 @@ export class CdpBrowserController {
   }
 
   private resolveHandoff(windowInfo: WindowInfo, status: 'continued' | 'closed') {
+    this.clearLiveHandoffFallback(windowInfo)
     const handoff = windowInfo.handoff
-    if (!handoff) return
-
-    if (handoff.timeoutHandle) {
-      clearTimeout(handoff.timeoutHandle)
-    }
-
+    if (!handoff && !this.hasUserControl(windowInfo)) return
+    const activeTab = this.activeTabDetails(windowInfo)
+    clearTimeout(handoff?.timeoutHandle)
     windowInfo.handoff = undefined
-    this.dismissUserAction(windowInfo, handoff.tabId, false)
+    for (const tab of windowInfo.tabs.values()) this.resumeTab(tab, !handoff && status === 'continued')
     this.sendHandoffUpdate(windowInfo)
     this.updateViewBounds(windowInfo)
-    handoff.resolve({ id: handoff.id, status })
+    handoff?.resolve({ id: handoff.id, status, ...activeTab })
   }
 
   private sendHandoffUpdate(windowInfo: WindowInfo) {
+    this.emitLive(windowInfo.privateMode)
     if (!windowInfo.tabBarView || windowInfo.tabBarView.webContents.isDestroyed()) return
 
     const activeTab = windowInfo.activeTabId ? windowInfo.tabs.get(windowInfo.activeTabId) : undefined
     const controlTab = activeTab?.userAction ? activeTab : [...windowInfo.tabs.values()].find((tab) => tab.userAction)
-    const message = windowInfo.handoff?.message ?? controlTab?.userAction?.message
+    const message =
+      windowInfo.handoff?.message ??
+      controlTab?.userAction?.message ??
+      ([...windowInfo.tabs.values()].some((tab) => tab.manualControl) ? t('browser.handoff_default') : undefined)
     const script = message
       ? `window.showHandoff(${JSON.stringify(message)}, ${!!activeTab?.externalBrowserOpened})`
       : 'window.hideHandoff()'
@@ -642,11 +887,7 @@ export class CdpBrowserController {
         }
       })
     } else if (action.type === 'handoff-continue') {
-      if (windowInfo.handoff) {
-        this.resolveHandoff(windowInfo, 'continued')
-      } else {
-        this.dismissUserAction(windowInfo)
-      }
+      this.completeUserHandoff(windowInfo.privateMode)
     } else if (action.type === 'window-minimize') {
       if (!windowInfo.window.isDestroyed()) {
         windowInfo.window.minimize()
@@ -660,9 +901,7 @@ export class CdpBrowserController {
         }
       }
     } else if (action.type === 'window-close') {
-      if (!windowInfo.window.isDestroyed()) {
-        windowInfo.window.close()
-      }
+      this.closeBrowserWindow(windowInfo)
     }
   }
 
@@ -704,9 +943,8 @@ export class CdpBrowserController {
     })
 
     windowInfo.window.addBrowserView(tabBarView)
-    const [width] = windowInfo.window.getContentSize()
+    const { width } = this.getLiveViewport(windowInfo)
     tabBarView.setBounds({ x: 0, y: 0, width, height: TAB_BAR_HEIGHT })
-    tabBarView.setAutoResize({ width: true, height: false })
     void tabBarView.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(TAB_BAR_HTML)}`)
 
     tabBarView.webContents.on('did-finish-load', () => {
@@ -742,21 +980,16 @@ export class CdpBrowserController {
     return tabBarView
   }
 
-  private async createBrowserWindow(
-    windowKey: string,
-    privateMode: boolean,
-    showWindow = false
-  ): Promise<BrowserWindow> {
-    await this.ensureAppReady()
-    await this.prepareBrowserNetwork(privateMode)
-
+  private createBrowserWindow(windowKey: string, privateMode: boolean, showWindow: boolean): BrowserWindow {
     const partition = this.getPartition(privateMode)
     if (privateMode) this.privateStorageUsed = true
 
+    const viewport = showWindow ? DEFAULT_BROWSER_VIEWPORT : this.dockedViewport
     const win = new BrowserWindow({
       show: showWindow,
-      width: 1200,
-      height: 800,
+      width: viewport.width,
+      height: viewport.height + TAB_BAR_HEIGHT,
+      useContentSize: true,
       ...(isMac
         ? {
             titleBarStyle: 'hidden',
@@ -786,6 +1019,7 @@ export class CdpBrowserController {
         const closingTabs = Promise.all(tabIds.map((tabId) => this.closeTabInternal(windowInfo, tabId)))
         if (privateMode) void this.clearPrivateBrowserStorage(closingTabs)
         this.windows.delete(windowKey)
+        this.emitLive(privateMode)
       }
     })
 
@@ -804,7 +1038,8 @@ export class CdpBrowserController {
 
     const existingWindow = this.windows.get(windowKey)
     if (existingWindow) {
-      if (showWindow && !existingWindow.window.isDestroyed()) existingWindow.window.show()
+      if (showWindow && (!this.liveHostAvailable || existingWindow.poppedOut))
+        this.setWindowPoppedOut(privateMode, true)
       this.touchWindow(windowKey)
       return existingWindow
     }
@@ -812,14 +1047,17 @@ export class CdpBrowserController {
     const pendingCreation = this.windowCreation.get(windowKey)
     if (pendingCreation) {
       const createdWindow = await pendingCreation
-      if (showWindow && !createdWindow.window.isDestroyed()) createdWindow.window.show()
+      if (showWindow && (!this.liveHostAvailable || createdWindow.poppedOut)) this.setWindowPoppedOut(privateMode, true)
       this.touchWindow(windowKey)
       return createdWindow
     }
 
     const creation = (async () => {
       await this.evictIfNeeded(windowKey)
-      const window = await this.createBrowserWindow(windowKey, privateMode, showWindow)
+      await this.prepareBrowserNetwork(privateMode)
+      await this.ensureAppReady()
+      const poppedOut = showWindow && !this.liveHostAvailable
+      const window = this.createBrowserWindow(windowKey, privateMode, poppedOut)
       const windowInfo: WindowInfo = {
         windowKey,
         privateMode,
@@ -827,16 +1065,22 @@ export class CdpBrowserController {
         tabs: new Map(),
         activeTabId: null,
         lastActive: Date.now(),
-        tabBarView: undefined
+        tabBarView: undefined,
+        poppedOut,
+        presentation: poppedOut ? 'popped-out' : 'hidden'
       }
       this.windows.set(windowKey, windowInfo)
       const tabBarView = this.createTabBarView(windowInfo)
       windowInfo.tabBarView = tabBarView
+      this.syncWindowPresentation(windowInfo)
 
       // Register resize listener once per window (not per tab).
       windowInfo.window.on('resize', () => {
         const info = this.windows.get(windowKey)
-        if (info) this.updateViewBounds(info)
+        if (info === windowInfo && info.poppedOut) {
+          this.updateViewBounds(info)
+          this.emitLive(privateMode)
+        }
       })
 
       logger.info('Created new window', { windowKey, privateMode })
@@ -856,10 +1100,9 @@ export class CdpBrowserController {
   private updateViewBounds(windowInfo: WindowInfo) {
     if (windowInfo.window.isDestroyed()) return
 
-    const [width, height] = windowInfo.window.getContentSize()
+    const { width, height } = this.getLiveViewport(windowInfo)
 
-    const handoffHeight =
-      windowInfo.handoff || [...windowInfo.tabs.values()].some((tab) => tab.userAction) ? HANDOFF_BAR_HEIGHT : 0
+    const handoffHeight = this.getHandoffBarHeight(windowInfo)
     const tabBarHeight = TAB_BAR_HEIGHT + handoffHeight
 
     // Update tab bar bounds
@@ -875,10 +1118,23 @@ export class CdpBrowserController {
           x: 0,
           y: tabBarHeight,
           width,
-          height: Math.max(0, height - tabBarHeight)
+          height
         })
       }
     }
+  }
+
+  private getLiveViewport(info: WindowInfo): BrowserLiveViewport {
+    if (!info.poppedOut) return { ...this.dockedViewport }
+    const [width, height] = info.window.getContentSize()
+    return { width, height: Math.max(1, height - TAB_BAR_HEIGHT - this.getHandoffBarHeight(info)) }
+  }
+
+  private getHandoffBarHeight(info: WindowInfo): number {
+    if (!info.poppedOut) return 0
+    return info.handoff || [...info.tabs.values()].some((tab) => tab.userAction || tab.manualControl)
+      ? HANDOFF_BAR_HEIGHT
+      : 0
   }
 
   /**
@@ -927,6 +1183,7 @@ export class CdpBrowserController {
     view.webContents.on('did-fail-load', (_e, code, desc) => logger.warn('Navigation failed', { code, desc }))
 
     view.webContents.on('destroyed', () => {
+      const underUserControl = this.hasUserControl(windowInfo)
       this.clearUserActionForNavigation(tabInfo)
       windowInfo.tabs.delete(tabId)
       if (windowInfo.activeTabId === tabId) {
@@ -934,6 +1191,7 @@ export class CdpBrowserController {
         if (windowInfo.activeTabId) {
           const newActiveTab = windowInfo.tabs.get(windowInfo.activeTabId)
           if (newActiveTab && !windowInfo.window.isDestroyed()) {
+            if (underUserControl && !newActiveTab.manualControl) this.pauseForUser(newActiveTab)
             windowInfo.window.addBrowserView(newActiveTab.view)
             this.updateViewBounds(windowInfo)
           }
@@ -953,6 +1211,7 @@ export class CdpBrowserController {
       this.clearUserActionForNavigation(tabInfo, true)
       this.scheduleUserActionDetection(windowInfo, tabInfo)
       this.sendTabBarUpdate(windowInfo)
+      this.emitLive(privateMode, undefined, tabId)
     })
 
     view.webContents.on('did-navigate-in-page', (_event, url) => {
@@ -965,18 +1224,21 @@ export class CdpBrowserController {
     // Handle new window requests (e.g., target="_blank" links) - open in new tab instead
     view.webContents.setWindowOpenHandler(({ url }) => {
       if (!allowBrowserNavigation(url)) return { action: 'deny' }
-      // Create a new tab and navigate to the URL
-      this.createTab(privateMode, true)
-        .then(({ tabId: newTabId }) => {
-          return this.switchTab(privateMode, newTabId).then(() => {
-            const newTab = windowInfo.tabs.get(newTabId)
-            if (!newTab || newTab.view.webContents.isDestroyed()) return undefined
-            return newTab.view.webContents.loadURL(url)
+      tabInfo.pendingPopup = this.createTab(privateMode, true)
+        .then(async ({ tabId: newTabId }) => {
+          const newTab = windowInfo.tabs.get(newTabId)
+          if (!newTab || newTab.view.webContents.isDestroyed()) return
+          await this.switchTab(privateMode, newTabId)
+          void newTab.view.webContents.loadURL(url).catch((error) => {
+            logger.warn('Failed to navigate popup tab', { error, url })
           })
+          return newTabId
         })
         .catch((error) => {
           logger.warn('Failed to open link in new tab', { error, url })
+          return undefined
         })
+      tabInfo.popupListeners?.forEach((listener) => listener())
       return { action: 'deny' }
     })
 
@@ -993,6 +1255,7 @@ export class CdpBrowserController {
     // Set as active tab and add to window
     if (!windowInfo.activeTabId || windowInfo.tabs.size === 1) {
       windowInfo.activeTabId = tabId
+      if (this.hasUserControl(windowInfo)) this.pauseForUser(tabInfo)
       windowInfo.window.addBrowserView(view)
       this.updateViewBounds(windowInfo)
     }
@@ -1026,10 +1289,12 @@ export class CdpBrowserController {
     } else {
       windowInfo = await this.getOrCreateWindow(privateMode, showWindow)
     }
+    this.assertAutomationAllowed(privateMode)
 
     // If newTab is requested, create a fresh tab
     if (newTab) {
       const { tabId: freshTabId } = await this.createTab(privateMode, showWindow)
+      this.assertAutomationAllowed(privateMode)
       const tab = windowInfo.tabs.get(freshTabId)
       if (!tab) {
         throw new Error(`Tab ${freshTabId} was created but not found - it may have been closed`)
@@ -1060,6 +1325,7 @@ export class CdpBrowserController {
 
     // Create new tab
     const { tabId: newTabId } = await this.createTab(privateMode, showWindow)
+    this.assertAutomationAllowed(privateMode)
     const tab = windowInfo.tabs.get(newTabId)
     if (!tab) {
       throw new Error(`Tab ${newTabId} was created but not found - it may have been closed`)
@@ -1219,6 +1485,22 @@ export class CdpBrowserController {
     return this.operationLimiter.run(() => this.executeInternal(code, timeout, privateMode, tabId), 'browser script')
   }
 
+  private async popupAfterClick(tab: TabInfo, previous: TabInfo['pendingPopup'], expectsPopup: boolean) {
+    if (expectsPopup && tab.pendingPopup === previous && !tab.view.webContents.isDestroyed()) {
+      const listeners = (tab.popupListeners ??= new Set())
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer)
+          listeners.delete(finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, CLICK_POPUP_GRACE_MS).unref()
+        listeners.add(finish)
+      })
+    }
+    return tab.pendingPopup !== previous ? tab.pendingPopup : undefined
+  }
+
   /** One trusted click, followed by a bounded observation. Never retry an action on verification failure. */
   public async click(
     snapshotId: string,
@@ -1235,9 +1517,10 @@ export class CdpBrowserController {
         5000,
         privateMode,
         target.tabId
-      )) as { x: number; y: number; text: string; alreadySatisfied?: boolean }
+      )) as { x: number; y: number; text: string; alreadySatisfied?: boolean; opensNewTab?: boolean }
       if (point?.alreadySatisfied) return { clicked: false, verified: true, text: point.text }
       if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) throw new Error('Could not locate click target')
+      this.assertAutomationAllowed(privateMode)
       const clickKey = `${privateMode}:${target.tabId}:${snapshotId}:${ref}`
       if (this.clickedTargets.has(clickKey)) {
         return {
@@ -1252,31 +1535,41 @@ export class CdpBrowserController {
       this.clickedTargets.add(clickKey)
       if (this.clickedTargets.size > 512) this.clickedTargets.delete(this.clickedTargets.values().next().value!)
       const dbg = target.tab.view.webContents.debugger
+      const previousPopup = target.tab.pendingPopup
+      const info = this.windows.get(this.getWindowKey(privateMode))
       try {
-        await dbg.sendCommand('Input.dispatchMouseEvent', {
-          type: 'mousePressed',
-          x: point.x,
-          y: point.y,
-          button: 'left',
-          clickCount: 1
-        })
-        await dbg.sendCommand('Input.dispatchMouseEvent', {
-          type: 'mouseReleased',
-          x: point.x,
-          y: point.y,
-          button: 'left',
-          clickCount: 1
-        })
-        const verification = expectedText
-          ? await this.executeInternal(
-              clickVerificationScript(snapshotId, ref, expectedText, timeoutMs),
-              timeoutMs + 1000,
-              privateMode,
-              target.tabId
-            )
-          : { verified: false, reason: 'no-expected-text-supplied' }
+        const mouse = { x: point.x, y: point.y, button: 'left', clickCount: 1 }
+        await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...mouse })
+        await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...mouse })
+        if (info) {
+          const { width, height } = this.getLiveViewport(info)
+          this.emitLive(privateMode, {
+            tool: 'click',
+            phase: 'click',
+            tabId: target.tabId,
+            point: { nx: Math.min(1, Math.max(0, point.x / width)), ny: Math.min(1, Math.max(0, point.y / height)) }
+          })
+        }
+        const openedTabId = await this.popupAfterClick(target.tab, previousPopup, point.opensNewTab === true)
+        const activeTabId = info?.activeTabId ?? target.tabId
+        const verification = openedTabId
+          ? { verified: false, reason: 'opened-new-tab' }
+          : expectedText
+            ? await this.executeInternal(
+                clickVerificationScript(snapshotId, ref, expectedText, timeoutMs),
+                timeoutMs + 1000,
+                privateMode,
+                target.tabId
+              )
+            : { verified: false, reason: 'no-expected-text-supplied' }
         this.scheduleUserActionDetection(this.windows.get(this.getWindowKey(privateMode)), target.tab)
-        return { clicked: true, beforeText: point.text, ...verification }
+        return {
+          clicked: true,
+          beforeText: point.text,
+          ...verification,
+          activeTabId,
+          ...(openedTabId === activeTabId && { openedTabId })
+        }
       } catch {
         return {
           clicked: null,
@@ -1295,6 +1588,8 @@ export class CdpBrowserController {
     const dbg = tab.view.webContents.debugger
 
     await this.ensureDebuggerAttached(dbg, windowKey)
+    this.assertAutomationAllowed(privateMode)
+    this.emitLive(privateMode)
 
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined
     const evalPromise = dbg.sendCommand('Runtime.evaluate', {
@@ -1345,7 +1640,7 @@ export class CdpBrowserController {
       }
     }
 
-    const windowInfo = await this.getOrCreateWindow(privateMode, true)
+    const windowInfo = await this.getOrCreateWindow(privateMode)
     const handoffId = randomUUID()
 
     const targetTab = this.getWindowAndTab(privateMode, tabId)?.tab
@@ -1359,20 +1654,22 @@ export class CdpBrowserController {
       (!reason || reason === earlyContinuation.reason)
     ) {
       targetTab.lastUserActionContinuation = undefined
-      return { id: handoffId, status: 'continued' as const, ...this.externalBrowserResult(targetTab) }
-    }
-
-    if (!windowInfo.window.isDestroyed()) {
-      windowInfo.window.show()
-      windowInfo.window.focus()
+      return {
+        id: handoffId,
+        status: 'continued' as const,
+        ...this.activeTabDetails(windowInfo),
+        ...this.externalBrowserResult(targetTab)
+      }
     }
 
     if (windowInfo.handoff) {
       this.resolveHandoff(windowInfo, 'closed')
     }
-    if (targetTab) this.pauseForUser(targetTab)
-
-    const result = await new Promise<{ id: string; status: 'continued' | 'closed' }>((resolve, reject) => {
+    if (targetTab) {
+      this.pauseForUser(targetTab)
+      if (windowInfo.activeTabId !== targetTab.id) await this.switchTab(privateMode, targetTab.id)
+    }
+    const result = await new Promise<BrowserHandoffResult>((resolve, reject) => {
       const handoff: BrowserHandoffInfo = {
         id: handoffId,
         message,
@@ -1386,7 +1683,10 @@ export class CdpBrowserController {
         handoff.timeoutHandle = setTimeout(() => {
           if (windowInfo.handoff?.id === handoffId) {
             windowInfo.handoff = undefined
-            if (targetTab && !targetTab.userAction) targetTab.manualControl = false
+            if (![...windowInfo.tabs.values()].some((tab) => tab.userAction)) {
+              for (const tab of windowInfo.tabs.values()) this.resumeTab(tab, false)
+            }
+            if (!this.hasUserControl(windowInfo)) this.clearLiveHandoffFallback(windowInfo)
             this.sendHandoffUpdate(windowInfo)
             this.updateViewBounds(windowInfo)
             reject(new Error('Timed out waiting for user to continue browser handoff'))
@@ -1395,6 +1695,8 @@ export class CdpBrowserController {
       }
 
       windowInfo.handoff = handoff
+      this.reportLiveTool(privateMode, 'wait_for_user', 'awaiting_user')
+      this.showForUser(windowInfo)
       this.sendHandoffUpdate(windowInfo)
       this.updateViewBounds(windowInfo)
     })
@@ -1416,16 +1718,17 @@ export class CdpBrowserController {
     if (privateMode !== undefined && tabId) {
       const windowKey = this.getWindowKey(privateMode)
       const windowInfo = this.windows.get(windowKey)
-      if (windowInfo) {
+      if (windowInfo?.tabs.has(tabId)) {
+        const underUserControl = this.hasUserControl(windowInfo)
         await this.closeTabInternal(windowInfo, tabId)
+        if (this.windows.get(windowKey) !== windowInfo) return
         windowInfo.tabs.delete(tabId)
 
         // If no tabs left, close the window
         if (windowInfo.tabs.size === 0) {
-          if (!windowInfo.window.isDestroyed()) {
-            windowInfo.window.close()
-          }
+          this.closeBrowserWindow(windowInfo)
           this.windows.delete(windowKey)
+          this.emitLive(privateMode)
           logger.info('Browser CDP window closed (last tab closed)', { windowKey, tabId })
           if (privateMode) {
             await this.clearPrivateBrowserStorage()
@@ -1438,6 +1741,7 @@ export class CdpBrowserController {
           if (windowInfo.activeTabId) {
             const newActiveTab = windowInfo.tabs.get(windowInfo.activeTabId)
             if (newActiveTab && !windowInfo.window.isDestroyed()) {
+              if (underUserControl && !newActiveTab.manualControl) this.pauseForUser(newActiveTab)
               windowInfo.window.addBrowserView(newActiveTab.view)
               this.updateViewBounds(windowInfo)
             }
@@ -1461,11 +1765,10 @@ export class CdpBrowserController {
         for (const tid of tabIds) {
           await this.closeTabInternal(windowInfo, tid)
         }
-        if (!windowInfo.window.isDestroyed()) {
-          windowInfo.window.close()
-        }
+        this.closeBrowserWindow(windowInfo)
       }
       this.windows.delete(windowKey)
+      this.emitLive(privateMode)
       if (privateMode) {
         await this.clearPrivateBrowserStorage()
       }
@@ -1480,11 +1783,10 @@ export class CdpBrowserController {
       for (const tid of tabIds) {
         await this.closeTabInternal(windowInfo, tid)
       }
-      if (!windowInfo.window.isDestroyed()) {
-        windowInfo.window.close()
-      }
+      this.closeBrowserWindow(windowInfo)
     }
     this.windows.clear()
+    this.emitLive()
     this.downloadManager.detachAll()
     await this.clearPrivateBrowserStorage()
     logger.info('Browser CDP context reset (all windows)')
@@ -1562,6 +1864,8 @@ export class CdpBrowserController {
       const windowKey = this.getWindowKey(privateMode)
 
       await this.ensureDebuggerAttached(dbg, windowKey)
+      this.assertAutomationAllowed(privateMode)
+      this.emitLive(privateMode)
 
       let expression: string
       const root = selector
@@ -1680,6 +1984,8 @@ export class CdpBrowserController {
     const dbg = tab.view.webContents.debugger
 
     await this.ensureDebuggerAttached(dbg, windowKey)
+    this.assertAutomationAllowed(privateMode)
+    this.emitLive(privateMode)
 
     const format = options.format ?? 'png'
     const params: Record<string, unknown> = {
@@ -1731,6 +2037,7 @@ export class CdpBrowserController {
 
     const tab = windowInfo.tabs.get(tabId)
     if (!tab) throw new Error(`Tab ${tabId} not found`)
+    if (this.hasUserControl(windowInfo) && !tab.manualControl) this.pauseForUser(tab)
 
     // Remove previous active tab view (but NOT the tabBarView)
     if (windowInfo.activeTabId && windowInfo.activeTabId !== tabId) {

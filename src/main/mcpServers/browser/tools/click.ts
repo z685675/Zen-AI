@@ -15,7 +15,7 @@ const ClickSchema = z.object({
 export const clickToolDefinition = {
   name: 'click',
   description:
-    'Click one observed element using its snapshot ID and numbered ref. Never repeat a click on the same observed ref; inspect a fresh snapshot before a new action. Uses native mouse input and optionally waits for expectedText on that same element, combining click and state verification. An already satisfied state does not click again. Stale, covered or disabled targets fail before clicking. verified:false is not business success; inspect the current page, never blindly repeat a click. Login/CAPTCHA and final publish/submit/delete/pay/security confirmations still require visible handoff and explicit user confirmation.',
+    'Click one observed element using its snapshot ID and numbered ref. Never repeat a click on the same observed ref; inspect a fresh snapshot before a new action. Uses native mouse input and optionally waits for expectedText on that same element. If the click opens a new active tab, follow openedTabId for subsequent calls and handoff. An already satisfied state does not click again. Stale, covered or disabled targets fail before clicking. verified:false is not business success; inspect the current page, never blindly repeat a click. Login/CAPTCHA and final publish/submit/delete/pay/security confirmations still require visible handoff and explicit user confirmation.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -53,7 +53,7 @@ export async function handleClick(controller: CdpBrowserController, args: unknow
     // Detection is observation after a side effect; its failure must not invite
     // a second click by disguising a completed action as a tool failure.
     const userAction = await controller
-      .waitForUserActionDetection(a.privateMode ?? false, a.tabId)
+      .waitForUserActionDetection(a.privateMode ?? false, 'activeTabId' in result ? result.activeTabId : a.tabId)
       .catch(() => undefined)
     return successResponse(JSON.stringify({ ...result, ...(userAction ? { userAction } : {}) }))
   } catch (error) {

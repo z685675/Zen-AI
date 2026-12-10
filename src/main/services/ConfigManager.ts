@@ -39,6 +39,7 @@ export enum ConfigKeys {
   TestPlan = 'testPlan',
   TestChannel = 'testChannel',
   EnableDataCollection = 'enableDataCollection',
+  DesktopControlEnabled = 'desktopControlEnabled',
   SelectionAssistantEnabled = 'selectionAssistantEnabled',
   SelectionAssistantTriggerMode = 'selectionAssistantTriggerMode',
   SelectionAssistantFollowToolbar = 'selectionAssistantFollowToolbar',
@@ -198,6 +199,14 @@ export class ConfigManager {
 
   getEnableDataCollection(): boolean {
     return this.get<boolean>(ConfigKeys.EnableDataCollection, true)
+  }
+
+  getDesktopControlEnabled(): boolean {
+    return this.get<boolean>(ConfigKeys.DesktopControlEnabled, false) === true
+  }
+
+  setDesktopControlEnabled(value: boolean) {
+    this.set(ConfigKeys.DesktopControlEnabled, value)
   }
 
   setEnableDataCollection(value: boolean) {

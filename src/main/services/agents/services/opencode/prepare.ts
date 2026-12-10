@@ -3,6 +3,7 @@ import path from 'node:path'
 
 import { config as apiConfigService } from '@main/apiServer/config'
 import { validateModelId } from '@main/apiServer/utils'
+import { configManager } from '@main/services/ConfigManager'
 import { modelCapacityService } from '@main/services/ModelCapacityService'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
 import { getOpenCodeAgentMode } from '@shared/agents/opencodeMode'
@@ -33,16 +34,22 @@ export async function prepareOpenCodeRuntime(
   if (!model.provider || !model.modelId || !session.accessible_paths[0])
     throw new Error('New assistant model/workspace unavailable')
   await modelCapacityService.getSnapshot()
+  const automation = getAutomationProfile(session)
+  const build = !automation && getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan'
+  const desktopControlEnabled = build && configManager.getDesktopControlEnabled()
   const skillPaths: string[] = []
-  if (!getAutomationProfile(session)) {
+  if (!automation) {
     const skills = await SkillRepository.getInstance().list()
     skillPaths.push(
-      ...skills.filter((skill) => skill.isEnabled).map((skill) => path.join(getDataPath('Skills'), skill.folderName))
+      ...skills
+        .filter((skill) => skill.isEnabled && skill.folderName !== 'desktop-control')
+        .map((skill) => path.join(getDataPath('Skills'), skill.folderName))
     )
     const builtinRoot = path.join(session.accessible_paths[0], '.agents', 'skills')
     const builtinFolders = await fs.readdir(builtinRoot, { withFileTypes: true }).catch(() => [])
     for (const folder of builtinFolders) {
-      if (folder.isDirectory() && !folder.isSymbolicLink()) skillPaths.unshift(path.join(builtinRoot, folder.name))
+      if (folder.isDirectory() && !folder.isSymbolicLink() && folder.name !== 'desktop-control')
+        skillPaths.unshift(path.join(builtinRoot, folder.name))
     }
     // A legacy/custom workspace may not contain the new builtin skill mirror.
     // Read the packaged definitions in place; do not overwrite the user's files.
@@ -55,7 +62,13 @@ export async function prepareOpenCodeRuntime(
         builtinFolders.filter((folder) => folder.isDirectory() && !folder.isSymbolicLink()).map((folder) => folder.name)
       )
       for (const name of Array.isArray(template.skills) ? template.skills : []) {
-        if (typeof name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(name) || mirrored.has(name)) continue
+        if (
+          typeof name !== 'string' ||
+          name === 'desktop-control' ||
+          !/^[a-zA-Z0-9_-]+$/.test(name) ||
+          mirrored.has(name)
+        )
+          continue
         const folder = path.join(resources, 'skills', name)
         if (!(await fs.stat(path.join(folder, 'SKILL.md')).catch(() => undefined))?.isFile())
           throw new Error('Bundled assistant skill is missing; reinstall or repair the app')
@@ -63,20 +76,23 @@ export async function prepareOpenCodeRuntime(
       }
     }
   }
+  if (desktopControlEnabled) {
+    const folder = path.join(toAsarUnpackedPath(getResourcePath()), 'skills', 'desktop-control')
+    if (!(await fs.stat(path.join(folder, 'SKILL.md')).catch(() => undefined))?.isFile())
+      throw new Error('Bundled desktop-control skill is missing; reinstall or repair the app')
+    skillPaths.unshift(folder)
+  }
   const api = await apiConfigService.get()
   const selected = session.configuration?.opencode_mcp_ids
   const integrationIds =
-    selected?.length &&
-    !getAutomationProfile(session) &&
-    getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan'
-      ? await (await import('./mcpIntegrations')).resolveAssistantMcpIds(selected)
-      : []
+    selected?.length && build ? await (await import('./mcpIntegrations')).resolveAssistantMcpIds(selected) : []
   const config = buildOpenCodeConfig({
     session,
     provider: model.provider,
     modelId: model.modelId,
     skillPaths,
     api,
+    desktopControlEnabled,
     integrationIds,
     effort: options?.effort ?? session.configuration?.reasoning_effort,
     imageAutoResize: options?.imageAutoResize,

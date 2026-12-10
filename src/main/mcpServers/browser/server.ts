@@ -28,6 +28,10 @@ export class BrowserServer {
     return this.mcpServer.server
   }
 
+  public get liveController(): CdpBrowserController {
+    return this.controller
+  }
+
   constructor() {
     if (shuttingDown) throw new Error('Browser tools are shutting down')
     this.controller = new CdpBrowserController()
@@ -53,10 +57,12 @@ export class BrowserServer {
     this.mcpServer.server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (this.closing) throw new Error('Browser tool session is closing')
       const { name, arguments: args } = request.params
+      if (!Object.hasOwn(toolHandlers, name)) throw new Error('Tool not found')
       const handler = toolHandlers[name]
-      if (!handler) {
-        throw new Error('Tool not found')
-      }
+      const mode = args?.privateMode === true
+      const report = (phase: 'started' | 'completed' | 'failed' | 'awaiting_user') =>
+        this.controller.reportLiveTool?.(mode, name, phase)
+      report('started')
       // Keep tool-level tab switches, resets and cookie clearing from
       // interrupting a human handoff. UI controls and shutdown remain usable.
       if (!['wait_for_user', 'list_tabs', 'list_downloads', 'wait_for_download'].includes(name)) {
@@ -64,11 +70,15 @@ export class BrowserServer {
         const handoff =
           this.controller.getAutomationHandoff(privateMode ?? false) ??
           (name === 'reset' && privateMode === undefined ? this.controller.getAutomationHandoff(true) : undefined)
-        if (handoff) return successResponse(JSON.stringify(handoff))
+        if (handoff) {
+          report('awaiting_user')
+          return successResponse(JSON.stringify(handoff))
+        }
         try {
           this.controller.assertAutomationAllowed(privateMode ?? false)
           if (name === 'reset' && privateMode === undefined) this.controller.assertAutomationAllowed(true)
         } catch (error) {
+          report('failed')
           return errorResponse(error instanceof Error ? error : String(error))
         }
       }
@@ -76,8 +86,12 @@ export class BrowserServer {
         const result = await handler(this.controller, args)
         if (result.isError && JSON.stringify(result.content).includes('Browser is under user control')) {
           const handoff = this.controller.getAutomationHandoff(args?.privateMode === true)
-          if (handoff) return successResponse(JSON.stringify(handoff))
+          if (handoff) {
+            report('awaiting_user')
+            return successResponse(JSON.stringify(handoff))
+          }
         }
+        report(result.isError ? 'failed' : 'completed')
         return result
       } catch (error) {
         const privateMode = args && typeof args.privateMode === 'boolean' ? args.privateMode : false
@@ -85,7 +99,11 @@ export class BrowserServer {
           error instanceof Error && error.message.includes('Browser is under user control')
             ? this.controller.getAutomationHandoff(privateMode)
             : undefined
-        if (handoff) return successResponse(JSON.stringify(handoff))
+        if (handoff) {
+          report('awaiting_user')
+          return successResponse(JSON.stringify(handoff))
+        }
+        report('failed')
         throw error
       }
     })

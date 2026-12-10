@@ -18,9 +18,11 @@ import process from 'node:process'
 import { registerIpc } from './ipc'
 import { modelCapacityService } from './services/ModelCapacityService'
 import { shutdownBrowserServers } from './mcpServers/browser/server'
+import { browserLiveService } from './services/BrowserLiveService'
 import { agentService } from './services/agents'
 import { DatabaseManager } from './services/agents/database/DatabaseManager'
 import { stopOpenCodeProcesses } from './services/agents/services/opencode/process'
+import { cuaDriverService } from './services/CuaDriverService'
 import { stopAllDshRuntimes } from './services/dshPreview/runtime'
 import { allowAssistantExit, hasAssistantTasks } from './services/AssistantExitGuard'
 import { createAsyncQuitGuard, runQuitCleanup } from './services/AsyncQuitGuard'
@@ -86,6 +88,12 @@ if (disableHardwareAcceleration) {
  */
 if (isWin) {
   app.commandLine.appendSwitch('wm-window-animations-disabled')
+  // An occluded Chromium view can lose its compositor surface while the browser is docked.
+  const disabledFeatures = app.commandLine.getSwitchValue('disable-features')
+  app.commandLine.appendSwitch(
+    'disable-features',
+    [disabledFeatures, 'CalculateNativeWinOcclusion'].filter(Boolean).join(',')
+  )
 }
 
 /**
@@ -399,6 +407,8 @@ if (!app.requestSingleInstanceLock()) {
               }
             },
             { name: 'opencode', stop: stopOpenCodeProcesses },
+            { name: 'browser-live', stop: () => browserLiveService.shutdown() },
+            { name: 'cua-driver', stop: () => cuaDriverService.stop() },
             { name: 'scheduler', stop: () => schedulerService.stopAll() },
             { name: 'automation', stop: () => automationService.stop() },
             { name: 'dsh-preview', stop: () => stopAllDshRuntimes() },

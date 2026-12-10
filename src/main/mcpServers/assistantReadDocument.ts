@@ -9,7 +9,7 @@ import type { StructuredFileSection } from '@types'
 export const READ_DOCUMENT_TOOL: Tool = {
   name: 'read_document',
   description:
-    'Read bounded extracted text from PDF, DOCX, XLSX, PPTX, or UTF-8/UTF-16 text/JSON. Prefer native read for normal source files. ' +
+    'Read bounded extracted text from PDF, DOCX, XLS (legacy binary Excel), XLSX, PPTX, or UTF-8/UTF-16 text/JSON. Prefer native read for normal source files. ' +
     'No raw PDF, images or base64 are returned. Follow next_cursor until null; partial results are NOT a whole-file read. ' +
     'PDF pages without text require ocr_file. Limits: 64 MiB documents, 256 MiB text, Office ZIP 4096 entries/8 MiB per parsed XML entry/24 MiB parsed XML total; binary media is skipped, ' +
     '4 million extracted characters, two concurrent reads. Split files that exceed parse limits.',
@@ -70,7 +70,7 @@ const textExtensions = new Set([
   '.rst',
   '.tex'
 ])
-const documentExtensions = new Set(['.pdf', '.docx', '.xlsx', '.pptx'])
+const documentExtensions = new Set(['.pdf', '.docx', '.xls', '.xlsx', '.pptx'])
 let activeReads = 0
 
 type Cursor = {
@@ -185,7 +185,7 @@ export async function readAssistantDocument(
   const ext = path.extname(canonicalPath).toLowerCase()
   const isDocument = documentExtensions.has(ext)
   if (!isDocument && !textExtensions.has(ext))
-    throw new Error('Unsupported format; use PDF/DOCX/XLSX/PPTX or text/JSON')
+    throw new Error('Unsupported format; use PDF/DOCX/XLS/XLSX/PPTX or text/JSON')
   if (ext !== '.pdf' && args.start_page !== undefined) throw new Error('start_page is only valid for PDF')
   if ((!isDocument || ext === '.pdf') && args.start_section !== undefined)
     throw new Error('start_section is only valid for Office')
@@ -355,9 +355,11 @@ export async function readAssistantDocument(
         ? 'These PDF pages have no extractable text (possibly scanned or blank). Use ocr_file with file_path and these pages; this tool did not run OCR.'
         : ext === '.xlsx'
           ? 'Excel XML extraction returns raw/cached cell values and formulas, without recalculation. Styles/date formatting and layout are not interpreted; formatted-date fidelity and workbook completeness are not guaranteed.'
-          : isDocument
-            ? 'Text extraction is not a visual or whole-file inspection. DOCX page numbers reflect explicit page breaks, not rendered pagination.'
-            : null
+          : ext === '.xls'
+            ? 'Legacy Excel extraction preserves sheet names, cell ranges, display values and available formulas/cached results. It does not recalculate formulas or reproduce charts, embedded objects or layout.'
+            : isDocument
+              ? 'Text extraction is not a visual or whole-file inspection. DOCX page numbers reflect explicit page breaks, not rendered pagination.'
+              : null
     }
   } finally {
     activeReads--

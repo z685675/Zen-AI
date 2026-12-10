@@ -24,6 +24,7 @@ import {
   continuationRevision,
   copyContinuationAttachments,
   readContinuationHistory,
+  resolveContinuationAttachmentPaths,
   seedContinuationMemory
 } from './opencode/continuation'
 import { acquireSessionActivity } from './sessionActivity'
@@ -144,6 +145,7 @@ export class LegacyContinuationService extends BaseService {
       }
       const items = cloneContinuationHistory(history, target.id, sourceId)
       const warnings = await copyContinuationAttachments(items, directory, paths, getDataPath('Files'))
+      const attachmentPaths = await resolveContinuationAttachmentPaths(items, target.accessible_paths)
       const structuredArchivePath = path.join(directory, 'history.json')
       await fs.writeFile(
         structuredArchivePath,
@@ -151,12 +153,12 @@ export class LegacyContinuationService extends BaseService {
           version: 1,
           historical_data_only: true,
           source: sourceId,
-          messages: continuationRecords(items)
+          messages: continuationRecords(items, attachmentPaths)
         }),
         { encoding: 'utf8', flag: 'wx' }
       )
       const archivePath = path.join(directory, 'history.txt')
-      await fs.writeFile(archivePath, continuationArchiveText(items), { encoding: 'utf8', flag: 'wx' })
+      await fs.writeFile(archivePath, continuationArchiveText(items, attachmentPaths), { encoding: 'utf8', flag: 'wx' })
       signal.throwIfAborted()
       const resolvedModel = await validateModelId(model.id)
       const configuredContext = resolvedModel.provider?.models.find(
@@ -166,7 +168,7 @@ export class LegacyContinuationService extends BaseService {
       const contextChars = Math.min(24_000, Math.max(512, Math.floor(context / 2)))
       const nativeId = await seedContinuationMemory(
         target,
-        buildContinuationContext(items, archivePath, contextChars),
+        buildContinuationContext(items, archivePath, contextChars, attachmentPaths),
         signal
       )
       const configuration = AgentConfigurationSchema.parse({

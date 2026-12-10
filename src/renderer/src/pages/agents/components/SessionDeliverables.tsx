@@ -102,7 +102,9 @@ export default function SessionDeliverables({ topicId }: { topicId: string }) {
                     size="small"
                     disabled={status !== 'available'}
                     onClick={() => void availability.open(item.path)}>
-                    {t('assistantDeliverables.open')}
+                    {item.kind === 'directory'
+                      ? t('assistantDeliverables.open_folder')
+                      : t('assistantDeliverables.open')}
                   </Button>
                   {item.kind !== 'directory' && (
                     <Button

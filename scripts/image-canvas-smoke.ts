@@ -14,6 +14,11 @@ async function main() {
   const packagedApp = packagedIndex >= 0 ? process.argv[packagedIndex + 1] : undefined
   if (packagedIndex >= 0 && (!packagedApp || !packagedApp.endsWith('.asar')))
     throw new Error('--packaged-app requires the path to app.asar')
+  const artifactsIndex = process.argv.indexOf('--artifacts-dir')
+  const artifactsPath = artifactsIndex >= 0 ? process.argv[artifactsIndex + 1] : '../workspace-docs/artifacts'
+  if (!artifactsPath || artifactsPath.startsWith('--')) throw new Error('--artifacts-dir requires a directory')
+  const artifacts = resolve(artifactsPath)
+  mkdirSync(artifacts, { recursive: true })
   mkdirSync(resolve('local'), { recursive: true })
   const directory = mkdtempSync(resolve('local/image-canvas-smoke-'))
   const root = process.cwd()
@@ -85,7 +90,7 @@ app.whenReady().then(async () => {
     await service.close()
    }
    if(calls!==0)throw Error('benchmark_generated_image')
-   require('node:fs').writeFileSync(${JSON.stringify(resolve('../workspace-docs/artifacts/image-page-performance.json'))},JSON.stringify({kind:'local-hidden-electron-ui-not-inference',platform:process.platform,arch:process.arch,hardwareAcceleration:false,generatedAt:new Date().toISOString(),samples},null,2))
+   require('node:fs').writeFileSync(${JSON.stringify(resolve(artifacts, 'image-page-performance.json'))},JSON.stringify({kind:'local-hidden-electron-ui-not-inference',platform:process.platform,arch:process.arch,hardwareAcceleration:false,generatedAt:new Date().toISOString(),samples},null,2))
    process.stdout.write('PASS: 5 workbench opens, readiness and renderer working set recorded; no generation requests\\n')
   }
   const opened=await service.open({providers,userFontFamily:'Consolas',bounds:{x:0,y:80,width:1000,height:680}})
@@ -178,7 +183,7 @@ app.whenReady().then(async () => {
     if(!screen.isEmpty())break
    }
    if(screen.isEmpty())throw Error('empty_desktop_capture')
-   const screenshot=${JSON.stringify(resolve('../workspace-docs/artifacts/image-workbench-desktop.png'))}
+   const screenshot=${JSON.stringify(resolve(artifacts, 'image-workbench-desktop.png'))}
    require('node:fs').writeFileSync(screenshot,screen.toPNG())
    // Native dialog semantics: labeled, keyboard-contained and Escape returns focus.
    const contents=service.view.webContents
@@ -201,10 +206,46 @@ app.whenReady().then(async () => {
    for(const [themePreset,theme] of [['codex','light'],['codex','dark'],['zen-paper','light'],['zen-paper','dark']]) {
     service.setAppearance({theme,themePreset})
     await new Promise(resolve=>setTimeout(resolve,200))
-    const contrast=await contents.executeJavaScript('(()=>{const rgb=value=>value.match(/[0-9.]+/g).slice(0,3).map(Number);const lum=value=>rgb(value).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);const ratio=(a,b)=>(Math.max(a,b)+.05)/(Math.min(a,b)+.05);const button=getComputedStyle(document.querySelector("button.generate"));const muted=getComputedStyle(document.querySelector(".muted"));return {button:ratio(lum(button.color),lum(button.backgroundColor)),muted:ratio(lum(muted.color),lum(getComputedStyle(document.querySelector(".topbar")).backgroundColor))}})()')
-    if(contrast.button<4.5||contrast.muted<4.5)throw Error('theme_contrast_failed:'+themePreset+':'+theme+':'+JSON.stringify(contrast))
-    await new Promise(resolve=>setTimeout(resolve,120))
-    require('node:fs').writeFileSync(${JSON.stringify(resolve('../workspace-docs/artifacts/image-workbench-'))}+themePreset+'-'+theme+'.png',(await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG())
+    const targets = await contents.executeJavaScript(
+     '(() => { const measure = (selector) => { const element = document.querySelector(selector); const rect = element.getBoundingClientRect(); return { rect: rect.toJSON(), color: getComputedStyle(element).color }; }; return { width: innerWidth, height: innerHeight, button: measure("button.generate"), status: measure(".gallery-source .muted") }; })()'
+    )
+    // Sample the compositor's background beneath the text. CSS backgroundColor
+    // alone is transparent for both the status label and the gradient button.
+    const hiddenText = await contents.insertCSS('button.generate, .gallery-source .muted { color: transparent !important; text-shadow: none !important; }')
+    let background
+    try {
+     await new Promise(resolve => setTimeout(resolve, 100))
+     const capture = await contents.capturePage(undefined, { stayHidden: true, stayAwake: true })
+     background = await sharp(capture.toPNG()).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    } finally {
+     await contents.removeInsertedCSS(hiddenText)
+    }
+    const luminance = (rgb) => rgb.map(channel => {
+     const value = channel / 255
+     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+    }).reduce((total, value, index) => total + value * [0.2126, 0.7152, 0.0722][index], 0)
+    const measureContrast = ({ rect, color }) => {
+     const [red, green, blue, alpha = 1] = color.match(/[0-9.]+/g).map(Number)
+     const ratios = []
+     for (const horizontal of [0.25, 0.5, 0.75]) {
+      for (const vertical of [0.25, 0.5, 0.75]) {
+       const x = Math.floor((rect.left + rect.width * horizontal) * background.info.width / targets.width)
+       const y = Math.floor((rect.top + rect.height * vertical) * background.info.height / targets.height)
+       if (x < 0 || x >= background.info.width || y < 0 || y >= background.info.height) throw Error('contrast_sample_outside_view')
+       const offset = (y * background.info.width + x) * background.info.channels
+       const pixel = [...background.data.subarray(offset, offset + 3)]
+       const foreground = [red, green, blue].map((channel, index) => alpha * channel + (1 - alpha) * pixel[index])
+       const front = luminance(foreground)
+       const back = luminance(pixel)
+       ratios.push((Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05))
+      }
+     }
+     return Math.min(...ratios)
+    }
+    const contrast = { button: measureContrast(targets.button), status: measureContrast(targets.status) }
+    if (contrast.button < 4.5 || contrast.status < 4.5) throw Error('theme_contrast_failed:' + themePreset + ':' + theme + ':' + JSON.stringify(contrast))
+    await new Promise(resolve => setTimeout(resolve, 120))
+    require('node:fs').writeFileSync(${JSON.stringify(resolve(artifacts, 'image-workbench-'))}+themePreset+'-'+theme+'.png',(await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG())
    }
    process.stdout.write('PASS: light/dark text contrast >= 4.5, named dialog, Tab containment and Escape focus restoration\\n')
    process.stdout.write('PASS: prompt generation, single/multi-image edits, exact count, reference persistence, desktop layout; screenshot '+screenshot+'\\n')
@@ -216,7 +257,7 @@ app.whenReady().then(async () => {
    await new Promise(resolve=>setTimeout(resolve,100))
    const narrow=await service.view.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})
    if(narrow.isEmpty())throw Error('empty_narrow_capture')
-   require('node:fs').writeFileSync(${JSON.stringify(resolve('../workspace-docs/artifacts/image-workbench-narrow.png'))},narrow.toPNG())
+   require('node:fs').writeFileSync(${JSON.stringify(resolve(artifacts, 'image-workbench-narrow.png'))},narrow.toPNG())
   }
   if(${JSON.stringify(workbench)} && !${JSON.stringify(packagedApp)}) {
    const contents=service.view.webContents
@@ -248,7 +289,7 @@ app.whenReady().then(async () => {
    await new Promise(resolve=>setTimeout(resolve,150))
    service.resize({x:0,y:0,width:1000,height:760})
    await new Promise(resolve=>setTimeout(resolve,800))
-   require('node:fs').writeFileSync(${JSON.stringify(resolve('../workspace-docs/artifacts/image-workbench-comparison.png'))},(await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG())
+   require('node:fs').writeFileSync(${JSON.stringify(resolve(artifacts, 'image-workbench-comparison.png'))},(await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG())
    if(calls!==6)throw Error('advanced_generation_count:'+calls)
    process.stdout.write('PASS: real pointer mask painting, aligned overlay, masked task persistence, two-model batch and result cards; six local generation requests total\\n')
    const historyBefore=(await service.store().history()).length
@@ -258,7 +299,7 @@ app.whenReady().then(async () => {
    await new Promise(resolve=>setTimeout(resolve,2200))
    if(!(await contents.executeJavaScript(blank)))throw Error('new_image_restored_old_result')
    if((await service.store().history()).length!==historyBefore||calls!==6)throw Error('new_image_changed_tasks')
-   require('node:fs').writeFileSync(${JSON.stringify(resolve('../workspace-docs/artifacts/image-workbench-new-image.png'))},(await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG())
+   require('node:fs').writeFileSync(${JSON.stringify(resolve(artifacts, 'image-workbench-new-image.png'))},(await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG())
    process.stdout.write('PASS: new image clears canvas, references and comparisons, preserves provider and history, stays blank after polling, and creates no generation request\\n')
   }
   const blocked=await service.view.webContents.executeJavaScript('fetch("http://127.0.0.1:'+server.address().port+'/forbidden").then(()=>false,()=>true)')

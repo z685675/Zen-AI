@@ -18,7 +18,7 @@ import type {
 const RECORD_LIMIT = 200
 const TURN_LIMIT = 64
 const PREVIEW_LIMIT = 48 * 1024
-const documentExtensions = new Set(['.pdf', '.docx', '.xlsx', '.pptx'])
+const documentExtensions = new Set(['.pdf', '.docx', '.xls', '.xlsx', '.pptx'])
 const recordId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 
 type RecordData = Omit<AssistantFileChange, 'canRestore'> & {

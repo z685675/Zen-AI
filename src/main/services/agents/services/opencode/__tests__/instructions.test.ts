@@ -1,6 +1,11 @@
+import type { GetAgentSessionResponse } from '@types'
 import { describe, expect, it } from 'vitest'
 
-import { getOpenCodeModeInstructions, OPENCODE_SYSTEM_INSTRUCTIONS } from '../instructions'
+import {
+  getOpenCodeModeInstructions,
+  getOpenCodeSharedInstructions,
+  OPENCODE_SYSTEM_INSTRUCTIONS
+} from '../instructions'
 
 describe('new assistant task contract', () => {
   it('keeps Plan read-only and makes the user select Build before execution', () => {
@@ -29,6 +34,21 @@ describe('new assistant task contract', () => {
   it('does not make greetings run tools, skill discovery or environment checks', () => {
     expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('Answer greetings and simple questions directly, without tools')
     expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('skill discovery or environment checks')
+  })
+  it('routes command-line, web and native work to the respective tools', () => {
+    const session = { id: 'session', accessible_paths: ['workspace'] } as GetAgentSessionResponse
+    const browserOnly = getOpenCodeSharedInstructions(session)
+    expect(browserOnly).toContain('Prefer shell and file tools for command-line, file and SSH operations')
+    expect(browserOnly).toContain('Use the built-in mcp__browser_* for ordinary web tasks')
+    expect(browserOnly).toContain('sign-in to web admin or NAS panels')
+    expect(browserOnly).not.toContain('mcp__desktop_*')
+
+    const withDesktop = getOpenCodeSharedInstructions(session, true)
+    expect(withDesktop).toContain('Use mcp__desktop_* for native apps')
+    expect(withDesktop).toContain('already-open external browser window')
+    expect(withDesktop).toContain('only when the user explicitly asks to control that window')
+    expect(withDesktop).toContain('Never use mcp__desktop_* on Zen AI windows')
+    expect(withDesktop).toContain('the built-in browser, even when it is popped out')
   })
   it('requires real deliverables and explains the limits of validation', () => {
     expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('actually do that work')

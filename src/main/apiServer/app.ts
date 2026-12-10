@@ -17,6 +17,7 @@ import { browserMcpRoutes } from './routes/browser-mcp'
 import { channelsRouter } from './routes/channels'
 import { chatRoutes } from './routes/chat'
 import { clawMcpRoutes } from './routes/claw-mcp'
+import { desktopMcpRoutes } from './routes/desktop-mcp'
 import { knowledgeRoutes } from './routes/knowledge'
 import { mcpRoutes } from './routes/mcp'
 import { messagesProviderRoutes, messagesRoutes } from './routes/messages'
@@ -45,7 +46,7 @@ app.use((req, res, next) => {
     const duration = Date.now() - start
     logger.info('API request completed', {
       method: req.method,
-      path: req.path,
+      path: req.path.replace(/^\/v1\/desktop\/[^/]+\/mcp$/, '/v1/desktop/:contextId/mcp'),
       statusCode: res.statusCode,
       durationMs: duration
     })
@@ -268,6 +269,7 @@ apiRouter.use('/tasks', tasksRouter)
 apiRouter.use('/claw', clawMcpRoutes)
 apiRouter.use('/assistant', assistantMcpRoutes)
 apiRouter.use('/browser', browserMcpRoutes)
+apiRouter.use('/desktop', desktopMcpRoutes)
 apiRouter.use('/knowledge-bases', knowledgeRoutes)
 app.use('/v1', apiRouter)
 

@@ -77,12 +77,13 @@ export default function ImageCanvasPage({ active = true, menuOpen = false }: { a
     }
     const visibility = () => {
       if (cancelled || !opened) return
+      // Tooltips are informational. Keep the native workbench visible when they overlap it.
       const visible =
         display.current.active &&
         !display.current.menuOpen &&
         ![
           ...document.querySelectorAll(
-            '[role="dialog"],.ant-select-dropdown:not(.ant-select-dropdown-hidden),.ant-dropdown:not(.ant-dropdown-hidden),.ant-popover:not(.ant-popover-hidden),.ant-tooltip:not(.ant-tooltip-hidden)'
+            '[role="dialog"],.ant-select-dropdown:not(.ant-select-dropdown-hidden),.ant-dropdown:not(.ant-dropdown-hidden),.ant-popover:not(.ant-popover-hidden)'
           )
         ].some((node) => {
           const rect = node.getBoundingClientRect()

@@ -1,6 +1,6 @@
 ---
 name: xlsx
-description: Create, read, clean, normalize, analyze, validate, and edit Excel/XLSX spreadsheets, CSV-style tables, formulas, charts, budgets, reports, data summaries, and spreadsheet deliverables. Use when the user asks for Excel, XLSX, spreadsheet, workbook, table analysis, data cleaning, formulas, pivots, charts, or 表格/Excel/数据清洗/数据分析.
+description: Create, read, clean, normalize, analyze, validate, and edit Excel spreadsheets, CSV-style tables, formulas, charts, budgets, reports, data summaries, and spreadsheet deliverables. Use when the user asks for Excel, XLS, XLSX, spreadsheet, workbook, table analysis, data cleaning, formulas, pivots, charts, or 表格/Excel/数据清洗/数据分析.
 ---
 
 # XLSX
@@ -24,6 +24,7 @@ Work with spreadsheets as real structured data, not prose.
 
 ## Runtime Contract
 
+- Read legacy binary `.xls` attachments directly with `mcp__assistant__read_document` and follow its cursor. For batch joins or aggregation in managed Python, read `.xls` with `pandas.read_excel(path, engine="xlrd")`. Use `openpyxl` for `.xlsx` inputs.
 - Use `mcp__assistant__python_execute` for substantial cleaning, joins, aggregation, statistics, or chart-data preparation.
 - Run bundled scripts with `mcp__assistant__python_execute` using the script's actual installed Skill path and `arguments`; do not probe or modify system Python. Relative file arguments resolve from the authorized task workspace, not the Skill script directory. Preserve supplied absolute paths.
 - Do not run `pip`, `uv`, or Conda from this Skill. Use only the managed package set.

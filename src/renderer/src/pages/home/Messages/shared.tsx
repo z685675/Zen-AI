@@ -5,7 +5,7 @@ export const ScrollContainer = styled.div<{ $hasPrompt?: boolean }>`
   display: flex;
   flex-direction: column-reverse;
   gap: 14px;
-  padding: ${({ $hasPrompt }) => ($hasPrompt ? '14px' : '68px')} 0 var(--zen-composer-inset, 152px);
+  padding: ${({ $hasPrompt }) => ($hasPrompt ? '14px' : 'var(--zen-topbar-inset, 68px)')} 0 var(--zen-composer-inset, 152px);
   .multi-select-mode & {
     padding-bottom: calc(var(--zen-composer-inset, 152px) + 52px);
   }

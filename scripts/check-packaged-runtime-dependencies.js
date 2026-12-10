@@ -3,7 +3,9 @@ const { createRequire } = require('node:module')
 const path = require('node:path')
 
 const archives = process.argv.slice(2)
-const requiredPackages = ['archiver', '@anthropic-ai/claude-agent-sdk']
+const packages = ['archiver', '@anthropic-ai/claude-agent-sdk', '@e965/xlsx']
+// The XLS reader resolves the module path in main and requires it in a worker.
+const workerPackages = new Set(['@e965/xlsx'])
 
 if (archives.length === 0) {
   console.error('Usage: check-packaged-runtime-dependencies.js <app.asar> [...]')
@@ -24,7 +26,7 @@ for (const archive of archives) {
   const requireFromArchive = createRequire(path.join(archivePath, 'out', 'main', 'index.js'))
   const mainBundle = fs.readFileSync(path.join(archivePath, 'out', 'main', 'index.js'), 'utf8')
 
-  for (const packageName of requiredPackages) {
+  for (const packageName of packages) {
     const packageParts = packageName.split('/')
     const candidates = [
       path.join(archivePath, 'node_modules', ...packageParts, 'package.json'),
@@ -34,8 +36,8 @@ for (const archive of archives) {
     const packageIsIncluded = candidates.some((candidate) => fs.existsSync(candidate))
     const unresolvedRequire = new RegExp(`require\\((['"])${packageName}\\1\\)`).test(mainBundle)
 
-    if (!packageIsIncluded && unresolvedRequire) {
-      console.error(`[runtime-deps] ${packageName} remains an unresolved runtime require in ${archivePath}`)
+    if (!packageIsIncluded && (unresolvedRequire || workerPackages.has(packageName))) {
+      console.error(`[runtime-deps] ${packageName} is required at runtime but missing from ${archivePath}`)
       failed = true
       continue
     }
@@ -53,4 +55,4 @@ for (const archive of archives) {
 
 if (failed) process.exit(1)
 
-console.log(`[runtime-deps] Verified ${requiredPackages.join(', ')} in ${archives.length} packaged archive(s).`)
+console.log(`[runtime-deps] Verified ${packages.join(', ')} in ${archives.length} packaged archive(s).`)

@@ -12,6 +12,7 @@ import { useAgents } from '@renderer/hooks/agents/useAgents'
 import { useCreateDefaultSession } from '@renderer/hooks/agents/useCreateDefaultSession'
 import { useSession } from '@renderer/hooks/agents/useSession'
 import { useUpdateSession } from '@renderer/hooks/agents/useUpdateSession'
+import { isBrowserLiveAvailable, useBrowserLive } from '@renderer/hooks/useBrowserLive'
 import { useTopicMessages } from '@renderer/hooks/useMessageOperations'
 import { useRuntime } from '@renderer/hooks/useRuntime'
 import { useEnableDeveloperMode, useSettings } from '@renderer/hooks/useSettings'
@@ -33,9 +34,11 @@ import {
   shouldDiscardEmptyConversation
 } from '@renderer/utils/conversationDraft'
 import { isAssistantExecutionAllowed } from '@shared/agents/assistantAvailability'
+import type { BrowserLiveFrame } from '@shared/browserLive'
 import { isNewAssistantAgentId } from '@shared/config/agents'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { Alert, Spin } from 'antd'
+import { Globe } from 'lucide-react'
 import type { CSSProperties, PropsWithChildren } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -57,6 +60,7 @@ import AgentSessionMessages from './components/AgentSessionMessages'
 import AgentSessionPermissions from './components/AgentSessionPermissions'
 import AgentTaskStatusBar from './components/AgentTaskStatusBar'
 import AssistantTransitionBanner from './components/AssistantTransitionBanner'
+import BrowserLivePane from './components/BrowserLivePane'
 import LegacyAssistantInputbar from './components/LegacyAssistantInputbar'
 import SessionDeliverables from './components/SessionDeliverables'
 import SessionFileChanges from './components/SessionFileChanges'
@@ -127,7 +131,68 @@ const AgentChat = () => {
   const sessionsBeingDiscardedRef = useRef(new Set<string>())
   const modelRepairAttemptsRef = useRef(new Set<string>())
   const floatingDockRef = useRef<HTMLDivElement>(null)
+  const topBarRef = useRef<HTMLDivElement>(null)
   const [composerInset, setComposerInset] = useState(160)
+  const [topBarInset, setTopBarInset] = useState(68)
+  const [openBrowserSessionId, setOpenBrowserSessionId] = useState<string | null>(null)
+  const dismissedBrowserSessionsRef = useRef(new Set<string>())
+  const seenHandoffKeyRef = useRef<string | null>(null)
+  const browserFrameHandlerRef = useRef<((frame: BrowserLiveFrame) => void) | null>(null)
+
+  const liveBrowserSessionId = workspace === 'opencode' && activeSessionId ? activeSessionId : null
+  const browserPaneOpen = Boolean(liveBrowserSessionId && openBrowserSessionId === liveBrowserSessionId)
+  const handleLiveBrowserFrame = useCallback((frame: BrowserLiveFrame) => {
+    browserFrameHandlerRef.current?.(frame)
+  }, [])
+  const registerBrowserFrameHandler = useCallback((handler: ((frame: BrowserLiveFrame) => void) | null) => {
+    browserFrameHandlerRef.current = handler
+  }, [])
+  const browserLive = useBrowserLive(liveBrowserSessionId, {
+    subscribed: browserPaneOpen,
+    onFrame: handleLiveBrowserFrame
+  })
+  const showBrowserPill = Boolean(liveBrowserSessionId && isBrowserLiveAvailable(browserLive.state))
+
+  useEffect(() => {
+    seenHandoffKeyRef.current = null
+  }, [liveBrowserSessionId])
+
+  useEffect(() => {
+    const live = browserLive.state
+    if (!liveBrowserSessionId || !live || live.sessionId !== liveBrowserSessionId) return
+    if (live.mode === 'handoff' && live.handoff) {
+      const handoffKey = `${liveBrowserSessionId}:${live.handoff.since}`
+      if (seenHandoffKeyRef.current !== handoffKey) {
+        seenHandoffKeyRef.current = handoffKey
+        dismissedBrowserSessionsRef.current.delete(liveBrowserSessionId)
+        setOpenBrowserSessionId(liveBrowserSessionId)
+      }
+      return
+    }
+    if (
+      (live.mode === 'automating' || live.mode === 'manual') &&
+      !dismissedBrowserSessionsRef.current.has(liveBrowserSessionId)
+    ) {
+      setOpenBrowserSessionId(liveBrowserSessionId)
+    } else if (live.mode === 'idle' && live.tabs.length === 0) {
+      setOpenBrowserSessionId((current) => (current === liveBrowserSessionId ? null : current))
+    }
+  }, [browserLive.state, liveBrowserSessionId])
+
+  const handleToggleBrowserPane = useCallback(() => {
+    if (!liveBrowserSessionId) return
+    setOpenBrowserSessionId((current) => {
+      const nextOpen = current !== liveBrowserSessionId
+      if (nextOpen) dismissedBrowserSessionsRef.current.delete(liveBrowserSessionId)
+      else dismissedBrowserSessionsRef.current.add(liveBrowserSessionId)
+      return nextOpen ? liveBrowserSessionId : null
+    })
+  }, [liveBrowserSessionId])
+
+  const handleCloseBrowserPane = useCallback(() => {
+    if (liveBrowserSessionId) dismissedBrowserSessionsRef.current.add(liveBrowserSessionId)
+    setOpenBrowserSessionId((current) => (current === liveBrowserSessionId ? null : current))
+  }, [liveBrowserSessionId])
 
   useEffect(() => {
     const dock = floatingDockRef.current
@@ -142,6 +207,20 @@ const AgentChat = () => {
     observer.observe(dock)
     return () => observer.disconnect()
   }, [isWelcomeState])
+
+  useEffect(() => {
+    const topBar = topBarRef.current
+    if (!topBar || isWelcomeState) return
+    const update = () => {
+      const next = Math.max(68, Math.round(topBar.getBoundingClientRect().height + 8))
+      setTopBarInset((prev) => (Math.abs(prev - next) > 2 ? next : prev))
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(topBar)
+    return () => observer.disconnect()
+  }, [isWelcomeState, browserPaneOpen, showBrowserPill])
 
   const discardAbandonedSession = useCallback(
     async ({ agentId, session }: TrackedAgentSession) => {
@@ -469,6 +548,21 @@ const AgentChat = () => {
 
           {isWelcomeState ? (
             <div className="zen-view-enter translate-z-0 relative flex min-h-0 w-full flex-1 flex-col overflow-hidden">
+              {showBrowserPill && (
+                <div className="pointer-events-auto absolute top-3 right-6 z-20">
+                  <button
+                    type="button"
+                    className="zen-browser-live-topbar-pill"
+                    data-handoff={browserLive.state?.mode === 'handoff'}
+                    aria-pressed={browserPaneOpen}
+                    onClick={handleToggleBrowserPane}>
+                    <Globe size={13} />
+                    <span>
+                      {browserLive.state?.mode === 'handoff' ? t('browserLive.mode.handoff') : t('browserLive.title')}
+                    </span>
+                  </button>
+                </div>
+              )}
               <WelcomeState>
                 <WelcomeInner>
                   <WelcomeTitle>
@@ -493,9 +587,14 @@ const AgentChat = () => {
           ) : (
             <div
               className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-              style={{ '--zen-composer-inset': `${composerInset}px` } as CSSProperties}>
+              style={
+                {
+                  '--zen-composer-inset': `${composerInset}px`,
+                  '--zen-topbar-inset': `${topBarInset}px`
+                } as CSSProperties
+              }>
               {activeAgent && activeSession && (
-                <WorkspaceTopBar>
+                <WorkspaceTopBar ref={topBarRef}>
                   <WorkspaceSelectors>
                     {isAssistantExecutionAllowed(activeAgent.id) ? (
                       <SessionModelSelectButton
@@ -520,6 +619,21 @@ const AgentChat = () => {
                             topicId={sessionTopicId}
                             running={isActiveSessionLoading}
                           />
+                        )}
+                        {showBrowserPill && (
+                          <button
+                            type="button"
+                            className="zen-browser-live-topbar-pill"
+                            data-handoff={browserLive.state?.mode === 'handoff'}
+                            aria-pressed={browserPaneOpen}
+                            onClick={handleToggleBrowserPane}>
+                            <Globe size={13} />
+                            <span>
+                              {browserLive.state?.mode === 'handoff'
+                                ? t('browserLive.mode.handoff')
+                                : t('browserLive.title')}
+                            </span>
+                          </button>
                         )}
                       </>
                     )}
@@ -555,6 +669,25 @@ const AgentChat = () => {
             </div>
           )}
         </div>
+        {browserPaneOpen && liveBrowserSessionId && browserLive.state && (
+          <BrowserLivePane
+            sessionId={liveBrowserSessionId}
+            state={browserLive.state}
+            busyAction={browserLive.busyAction}
+            registerFrameHandler={registerBrowserFrameHandler}
+            onSetViewport={browserLive.setViewport}
+            onPageScroll={browserLive.pageScroll}
+            onSendInput={browserLive.sendInput}
+            onSwitchTab={browserLive.switchTab}
+            onCloseTab={browserLive.closeTab}
+            onNavigate={browserLive.navigate}
+            onTakeControl={browserLive.takeControl}
+            onContinueHandoff={browserLive.continueHandoff}
+            onPopOutWindow={browserLive.popOutWindow}
+            onDockWindow={browserLive.dockWindow}
+            onClose={handleCloseBrowserPane}
+          />
+        )}
       </QuickPanelProvider>
     </Container>
   )
@@ -569,7 +702,8 @@ const WorkspaceTopBar = styled.div`
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 10px 24px 18px;
   background: var(--zen-veil-top);
   pointer-events: none;

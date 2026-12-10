@@ -114,6 +114,84 @@ describe('session-level native permissions', () => {
       )
     )
   })
+  it('shows friendly natural-language desktop approval copy and hides raw JSON behind a collapsed toggle', async () => {
+    const store = configureStore({ reducer: { toolPermissions } })
+    store.dispatch(
+      toolPermissionsActions.requestReceived({
+        ...request,
+        requestId: 'permission-desktop',
+        toolName: 'mcp__desktop__bring_to_front',
+        toolId: 'mcp__desktop__bring_to_front',
+        toolCallId: 'session-one:call_desktop',
+        input: {
+          approval_scope: 'This approves foreground desktop input for this assistant turn.',
+          input: { pid: 33828, window_id: 10358110 },
+          patterns: ['*']
+        },
+        inputPreview: '{"input":{"pid":33828,"window_id":10358110},"patterns":["*"]}'
+      })
+    )
+    render(
+      <Provider store={store}>
+        <AgentSessionPermissions sessionId="session-one" />
+      </Provider>
+    )
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('new_assistant.permission.desktopTakeoverTitle')
+    expect(alert).toHaveTextContent('new_assistant.permission.desktopTakeoverDescription')
+    expect(screen.queryByText(/33828/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/window_id/)).not.toBeInTheDocument()
+
+    const toggle = screen.getByRole('button', { name: 'new_assistant.permission.technicalDetails' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText(/33828/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'new_assistant.permission.allowDesktop' }))
+    await waitFor(() =>
+      expect(window.api.agentTools.respondToPermission).toHaveBeenCalledWith(
+        expect.objectContaining({ requestId: 'permission-desktop', behavior: 'allow' })
+      )
+    )
+  })
+  it('formats external directory and delete shell approvals cleanly without raw wildcards', () => {
+    const store = configureStore({ reducer: { toolPermissions } })
+    store.dispatch(
+      toolPermissionsActions.requestReceived({
+        ...request,
+        requestId: 'permission-dir',
+        toolName: 'external_directory',
+        toolId: 'external_directory',
+        toolCallId: 'session-one:call_dir',
+        input: { patterns: ['C:/Users/zen_z/Desktop/**'] },
+        inputPreview: '{"patterns":["C:/Users/zen_z/Desktop/**"]}'
+      })
+    )
+    store.dispatch(
+      toolPermissionsActions.requestReceived({
+        ...request,
+        requestId: 'permission-del',
+        createdAt: 2,
+        toolName: 'bash',
+        toolId: 'bash',
+        toolCallId: 'session-one:call_del',
+        input: { command: 'rm -f draft.docx', patterns: ['rm -f draft.docx'] },
+        inputPreview: '{"command":"rm -f draft.docx"}'
+      })
+    )
+    render(
+      <Provider store={store}>
+        <AgentSessionPermissions sessionId="session-one" />
+      </Provider>
+    )
+    const alerts = screen.getAllByRole('alert')
+    expect(alerts[0]).toHaveTextContent('new_assistant.permission.externalDirectoryTitle')
+    expect(alerts[0]).toHaveTextContent('C:/Users/zen_z/Desktop')
+    expect(alerts[0]).not.toHaveTextContent('/**')
+    expect(alerts[1]).toHaveTextContent('new_assistant.permission.shellDeleteTitle')
+    expect(alerts[1]).toHaveTextContent('rm -f draft.docx')
+  })
   it('lets users answer a permission without a tool block and removes it after resolution', async () => {
     const store = configureStore({ reducer: { toolPermissions } })
     store.dispatch(toolPermissionsActions.requestReceived(request))

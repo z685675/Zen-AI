@@ -12,6 +12,8 @@ import { getOpenCodeAgentMode } from '../../../../../../packages/shared/agents/o
 import { getModelCapabilities } from '../../../../../../packages/shared/modelCapabilities'
 import { formatApiHost } from '../../../../../../packages/shared/utils/api'
 import { withoutTrailingApiVersion } from '../../../../../../packages/shared/utils/api/utils'
+import { DESKTOP_CONTEXT_HEADER, desktopContextKey } from '../../../../mcpServers/desktop/contextKey'
+import { DESKTOP_APPROVAL_TOOLS } from '../../../../mcpServers/desktop/toolFilter'
 import { automationInstructions, getAutomationProfile, LIGHTWEIGHT_TOOLS } from '../automation/profile'
 import { getAgentProtocolBridgeTarget, modelDeclaresAnthropicProtocol } from '../runtime/protocol'
 import { resolveOpenCodeContext } from './context'
@@ -63,12 +65,14 @@ export function buildOpenCodeConfig(input: {
   inputDirectory?: string
   integrationIds?: string[]
   imageAutoResize?: boolean
+  desktopControlEnabled?: boolean
 }) {
   const { session, provider, modelId } = input
   const automation = getAutomationProfile(session)
   const lightweight = Boolean(automation)
   const readOnly = !lightweight && getOpenCodeAgentMode(session.configuration?.permission_mode) === 'plan'
   const build = !lightweight && !readOnly
+  const desktopEnabled = build && input.desktopControlEnabled === true
   const host = ['0.0.0.0', '::'].includes(input.api.host) ? '127.0.0.1' : input.api.host
   const apiBase = `http://${host.includes(':') ? `[${host}]` : host}:${input.api.port}`
   const model = provider.models.find((candidate) => candidate.id === modelId)
@@ -122,9 +126,15 @@ export function buildOpenCodeConfig(input: {
     ...input.skillPaths,
     ...(input.inputDirectory ? [input.inputDirectory] : [])
   ]
-  const directories = allowedRoots.map((root) =>
-    rule('external_directory', 'allow', `${path.resolve(root).replaceAll('\\', '/')}/**`)
-  )
+  const directories = allowedRoots.flatMap((root) => {
+    if (!root.trim()) return []
+    const directory = path.resolve(root).replaceAll('\\', '/')
+    // Permission patterns cannot escape wildcard characters in literal directory names.
+    if (/[*?]/.test(directory)) return []
+    return [directory, `${directory.replace(/\/$/, '')}/**`].map((resource) =>
+      rule('external_directory', 'allow', resource)
+    )
+  })
   const protectedReads = ['*.env', '*.env.*'].map((resource) => rule('read', 'ask', resource))
   const shellRules = ['rm', 'rmdir', 'del', 'erase', 'rd', 'Remove-Item'].flatMap((command) =>
     [command, `${command} *`, `* ${command} *`, `*/${command} *`, `*\\${command} *`].map((pattern) =>
@@ -160,21 +170,32 @@ export function buildOpenCodeConfig(input: {
           ...directories
         ]),
     ...blockedNativeTools.map((tool) => rule(tool, 'deny')),
+    ...(desktopEnabled
+      ? [rule('mcp__desktop_*', 'allow'), ...DESKTOP_APPROVAL_TOOLS.map((tool) => rule(`mcp__desktop__${tool}`, 'ask'))]
+      : []),
     ...Array.from(BLOCKED_OPENCODE_SKILLS, (skill) => rule('skill', 'deny', skill))
   ]
-  const system = automation ? automationInstructions(automation) : getOpenCodeSharedInstructions(session)
+  const system = automation
+    ? automationInstructions(automation)
+    : getOpenCodeSharedInstructions(session, desktopEnabled)
   const integrationIds = build ? (input.integrationIds ?? []) : []
-  const mcp = (name: string, route: 'assistant' | 'browser', integrationId?: string) =>
+  const mcp = (name: string, route: 'assistant' | 'browser' | 'desktop', integrationId?: string) =>
     [
       name,
       {
         type: 'remote' as const,
         url: `${apiBase}/v1/${route}/${encodeURIComponent(session.id)}${integrationId ? `/integrations/${encodeURIComponent(integrationId)}` : ''}/mcp`,
-        headers: { Authorization: `Bearer ${input.api.apiKey}` } as Record<string, string>,
+        headers: {
+          Authorization: `Bearer ${input.api.apiKey}`,
+          ...(route === 'desktop' && { [DESKTOP_CONTEXT_HEADER]: desktopContextKey(session.id) })
+        } as Record<string, string>,
         oauth: false as const,
         protocol: 'legacy' as const,
-        codemode: build,
-        timeout: { execution: route === 'browser' ? 15 * 60_000 : integrationId ? 12_000 : 120_000 }
+        codemode: build && route !== 'desktop',
+        timeout: {
+          execution:
+            route === 'browser' ? 15 * 60_000 : route === 'desktop' ? 180_000 : integrationId ? 12_000 : 120_000
+        }
       }
     ] as const
   return {
@@ -280,6 +301,7 @@ export function buildOpenCodeConfig(input: {
                 ? [
                     mcp('mcp__assistant_', 'assistant'),
                     mcp('mcp__browser_', 'browser'),
+                    ...(desktopEnabled ? [mcp('mcp__desktop_', 'desktop')] : []),
                     ...integrationIds.map((id) => mcp(assistantMcpAlias(id), 'assistant', id))
                   ]
                 : []

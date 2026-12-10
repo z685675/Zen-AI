@@ -46,7 +46,8 @@ export async function installBuiltinSkills(): Promise<void> {
 
   const entries = await fs.readdir(resourceSkillsPath, { withFileTypes: true })
   const dirs = entries.filter((e) => {
-    if (!e.isDirectory()) return false
+    // OpenCode injects this bundled skill only for desktop-enabled Build turns.
+    if (!e.isDirectory() || e.name === 'desktop-control') return false
     const destPath = path.join(globalSkillsPath, e.name)
     return destPath.startsWith(globalSkillsPath + path.sep)
   })

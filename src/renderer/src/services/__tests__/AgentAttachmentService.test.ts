@@ -5,10 +5,38 @@ import {
   buildAgentStructuredAttachmentFallback,
   cleanupAgentAttachmentDirectory,
   cleanupAgentSessionAttachmentDirectory,
-  getAgentAttachmentDirectory
+  getAgentAttachmentDirectory,
+  withAgentAttachmentInstruction
 } from '../AgentAttachmentService'
 
 describe('AgentAttachmentService', () => {
+  it.each(['', 'Attached files:\nC:\\Zen AI\\Data\\Files\\old.jpg'])(
+    'builds a pure attachment prompt from %j',
+    (text) => {
+      const prompt = withAgentAttachmentInstruction(text, ['/workspace/photo.jpg'], ['/workspace/report.pdf'], '')
+      expect(prompt).toMatch(/^\[Attached images saved to the Agent workspace\]/)
+      expect(prompt).toContain('- /workspace/photo.jpg')
+      expect(prompt).toContain('- /workspace/report.pdf')
+      expect(prompt).not.toContain('Data')
+      expect(prompt).not.toContain('Attached files:')
+    }
+  )
+
+  it('keeps edited text and uses names, extraction and OCR when copying fails', () => {
+    const prompt = withAgentAttachmentInstruction(
+      '新版问题\r\n\r\nAttached files:\r\nC:\\Zen AI\\Data\\Files\\photo.jpg\r\n/ZenAI/Data/Files/report.pdf',
+      [],
+      [],
+      'extracted report',
+      ['photo.jpg', 'report.pdf'],
+      'OCR for photo'
+    )
+    expect(prompt).toMatch(/^新版问题\n\n\[Structured attachment content\]/)
+    for (const evidence of ['photo.jpg', 'report.pdf', 'extracted report', 'OCR for photo'])
+      expect(prompt).toContain(evidence)
+    expect(prompt).not.toMatch(/Data[\\/]Files|\[Attached files saved to the Agent workspace\]/)
+  })
+
   it('does not pre-parse attachments when every file was copied to the SDK workspace', async () => {
     const read = vi.fn()
     expect(await buildAgentStructuredAttachmentFallback([], read)).toBe('')

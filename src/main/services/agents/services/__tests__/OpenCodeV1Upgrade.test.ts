@@ -41,7 +41,8 @@ vi.mock('node:fs/promises', async (load) => {
 })
 vi.mock('@main/utils', async (load) => ({
   ...(await load<Record<string, unknown>>()),
-  getDataPath: (name?: string) => (name ? path.join(fixture.data, name) : fixture.data)
+  getDataPath: (name?: string) =>
+    name === 'Files' ? path.join(fixture.data, 'Data', name) : name ? path.join(fixture.data, name) : fixture.data
 }))
 vi.mock('@main/apiServer/services/models', () => ({ modelsService: {} }))
 vi.mock('@main/services/RemoteModelPolicyService', () => ({ remoteModelPolicyService: {} }))
@@ -265,6 +266,56 @@ const initialize = (session: GetAgentSessionResponse) => {
 }
 
 describe('1.19.6 display-only upgrade and isolated 2.4.2 binding', () => {
+  it.each(['matched', 'different bytes', 'missing original'])(
+    'preserves the original display payload and validates the workspace copy (%s)',
+    async (scenario) => {
+      const workspace = path.join(temp, 'workspace')
+      const copyDirectory = path.join(workspace, '.zen-ai', 'ui-attachments', id, 'old-user')
+      const copiedImage = path.join(copyDirectory, '01-photo.jpg')
+      const original = path.join(temp, 'Data', 'Files', 'original-uuid.jpg')
+      const missing = path.join(temp, 'Data', 'Files', 'missing-uuid.pdf')
+      await fs.mkdir(copyDirectory, { recursive: true })
+      await fs.writeFile(copiedImage, 'authorized image')
+      if (scenario !== 'missing original') {
+        await fs.mkdir(path.dirname(original), { recursive: true })
+        await fs.writeFile(original, scenario === 'matched' ? 'authorized image' : 'superseded image')
+      }
+      const old = message('old-user', 'user', `${marker}\n\nAttached files:\n${original}\n${missing}`)
+      old.blocks.push(
+        {
+          id: 'photo',
+          messageId: 'old-user',
+          type: 'image',
+          file: { id: 'original-uuid', ext: '.jpg', path: original, origin_name: 'photo.jpg' }
+        },
+        {
+          id: 'report',
+          messageId: 'old-user',
+          type: 'file',
+          file: { id: 'missing-uuid', ext: '.pdf', path: missing, origin_name: 'report.pdf' }
+        }
+      )
+      old.message.blocks.push('photo', 'report')
+      const saved = JSON.stringify(old)
+      await fixture.db.update(sessionMessagesTable).set({ content: saved }).where(eq(sessionMessagesTable.role, 'user'))
+
+      await initialize({ ...session, accessible_paths: [workspace] })
+      const context = fixture.runtime.client.synthetic.mock.calls[0][1].text
+      if (scenario === 'matched') expect(context).toContain(JSON.stringify(copiedImage))
+      else {
+        expect(context).not.toContain('01-photo.jpg')
+        expect(context).toContain('{"attachment":"photo.jpg","availability":"Cannot read directly.')
+      }
+      expect(context).toContain('report.pdf')
+      expect(context).toContain('Cannot read directly')
+      expect(context).not.toMatch(/Data[\\/]+Files|original-uuid|missing-uuid/)
+      const [row] = await fixture.db.select().from(sessionMessagesTable).where(eq(sessionMessagesTable.role, 'user'))
+      expect(row.content).toBe(saved)
+      const [display] = await agentMessageRepository.getSessionHistory(id)
+      expect(display.blocks[1]).toMatchObject({ file: { path: original, origin_name: 'photo.jpg' } })
+    }
+  )
+
   it.each(['desktop', 'schedule', 'wechat', 'feishu'] as const)(
     'continues the same bound %s conversation before publishing the v2 binding',
     async (source) => {

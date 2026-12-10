@@ -5,6 +5,17 @@ import { useTranslation } from 'react-i18next'
 
 const logger = loggerService.withContext('AgentSessionInboxPanel')
 
+const stateLabels = {
+  queued: 'agent.inbox.state.queued',
+  sending: 'agent.inbox.state.sending',
+  failed: 'agent.inbox.state.failed',
+  accepted: 'agent.inbox.state.accepted',
+  applied: 'agent.inbox.state.applied',
+  deferred: 'agent.inbox.state.deferred',
+  uncertain: 'agent.inbox.state.uncertain',
+  rejected: 'agent.inbox.state.rejected'
+} as const satisfies Record<Exclude<AgentInboxEntry['state'], 'sent'>, string>
+
 export function AgentSessionInboxPanel({
   entries,
   inbox,
@@ -53,7 +64,7 @@ export function AgentSessionInboxPanel({
       {visible.map((entry) => (
         <div key={entry.id} style={{ paddingTop: 6 }}>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <Tag>{t(`agent.inbox.state.${entry.state}`)}</Tag>
+            <Tag>{t(stateLabels[entry.state])}</Tag>
             <span
               style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
               title={entry.text}>

@@ -181,6 +181,23 @@ export function backupAssistantFile(file: string, roots: string[], signal?: Abor
   return exclusive(file, async () => ({ backup_path: (await backup(file, roots, signal)).path, original_path: file }))
 }
 
+const INTERNAL_SLIDE_DRAFT_EXTENSIONS = new Set(['.html', '.htm', '.css', '.svg', '.json'])
+const RESERVED_SLIDE_SUBDIRS = new Set(['_preview', 'ref-assets'])
+
+function isInternalSlideDraft(file: string, roots: string[]) {
+  if (!INTERNAL_SLIDE_DRAFT_EXTENSIONS.has(path.extname(file).toLowerCase())) return false
+  const resolved = path.resolve(file)
+  return roots.some((root) => {
+    const slidesDir = path.join(path.resolve(root), '.zen-slides')
+    const relative = path.relative(slidesDir, resolved)
+    if (!relative || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
+      return false
+    }
+    const [firstSegment] = relative.split(/[\\/]/)
+    return Boolean(firstSegment) && !RESERVED_SLIDE_SUBDIRS.has(firstSegment.toLowerCase())
+  })
+}
+
 /** Product-owned writes only. Does not claim to intercept arbitrary native shell/Python writes. */
 export async function authorizeNativeFileChange(
   file: string,
@@ -192,6 +209,7 @@ export async function authorizeNativeFileChange(
   const output = await assertSafeOutput(file, roots)
   const before = await existingFile(output)
   if (!before) return
+  if (isInternalSlideDraft(output, roots)) return
   if (!(await approve(output))) throw new Error('Overwrite was not approved')
   signal?.throwIfAborted()
   if (!unchanged(before, await fs.lstat(output))) throw new Error('File changed before approval')

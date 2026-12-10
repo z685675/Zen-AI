@@ -115,6 +115,15 @@ describe('centrally managed client connection routes', () => {
     await s.router.fetch(url, options, s.send)
     expect(s.send.mock.calls[1][0]).toBe('https://8.8.4.4/v1/chat/completions')
     expect(s.metadata.mock.calls[0][0]).toBe(CF + '/api/client/connections')
+    s.advance(60_001)
+    s.publish({ ...policy, version: 5, directOrigin: 'https://direct.925636.xyz:36843' })
+    await s.router.refresh()
+    await s.router.fetch(url, options, s.send)
+    expect(s.send.mock.calls[2][0]).toBe('https://direct.925636.xyz:36843/v1/chat/completions')
+    expect(s.metadata).toHaveBeenLastCalledWith(
+      'https://direct.925636.xyz:36843/api/client/connection-health',
+      expect.anything()
+    )
   })
 
   it('uses its cache during a policy outage and rejects private origins and version rollback', async () => {

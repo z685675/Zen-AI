@@ -1,3 +1,4 @@
+import { extractSpreadsheetSections } from '@main/utils/spreadsheetSections'
 import type { StructuredFileSection } from '@types'
 
 import { createStructuredOfficeReaders } from './assistantDocumentOfficeParsers'
@@ -8,6 +9,7 @@ export function readAssistantOffice(
   format: string,
   signal?: AbortSignal
 ): Promise<{ sections: StructuredFileSection[] }> {
+  if (format === 'xls') return readLegacyExcel(data, signal)
   // xmldom is a production dependency of the existing Office parser. Resolve
   // from that package, not a dev-only root dependency absent from app.asar.
   const domPath = require.resolve('@xmldom/xmldom', { paths: [require.resolve('officeparser')] })
@@ -89,6 +91,44 @@ export function readAssistantOffice(
   `,
     { data, format, domPath },
     'Office',
+    signal
+  )
+}
+
+function readLegacyExcel(data: Buffer, signal?: AbortSignal): Promise<{ sections: StructuredFileSection[] }> {
+  return runDocumentWorker(
+    String.raw`
+    const { parentPort, workerData } = require('node:worker_threads')
+    const XLSX = require(workerData.xlsxPath)
+    const extract = (${extractSpreadsheetSections.toString()})
+    try {
+      const data = Buffer.from(workerData.data.buffer, workerData.data.byteOffset, workerData.data.byteLength)
+      const compound = data.subarray(0, 8).toString('hex') === 'd0cf11e0a1b11ae1'
+      let biff = data
+      if (compound) {
+        const container = XLSX.CFB.read(data, { type: 'buffer' })
+        if (XLSX.CFB.find(container, '/EncryptionInfo') || XLSX.CFB.find(container, '/encryption')) {
+          throw new Error('Password-protected XLS is not supported; save an unlocked copy first')
+        }
+        const workbook = XLSX.CFB.find(container, '/Workbook') || XLSX.CFB.find(container, '/Book')
+        if (!workbook?.content) throw new Error('Corrupt XLS: missing Workbook stream')
+        biff = Buffer.isBuffer(workbook.content) ? workbook.content : Buffer.from(workbook.content)
+      }
+      // Accept binary BIFF only. SheetJS also sniffs HTML, text and ZIP, which use other read paths.
+      if (biff.length < 8 || ![0x0009, 0x0209, 0x0409, 0x0809].includes(biff.readUInt16LE(0)) ||
+          biff.readUInt16LE(2) < 4 || biff.readUInt16LE(2) + 4 > biff.length) {
+        throw new Error('Invalid XLS: expected an Excel BIFF workbook')
+      }
+      const workbook = XLSX.read(biff, { type: 'buffer', cellFormula: true, cellText: true })
+      if (!workbook.SheetNames.length) throw new Error('Corrupt XLS: no worksheets found')
+      if (workbook.SheetNames.length > 2048) throw new Error('Too many XLS worksheets; split the workbook first')
+      const sections = extract(workbook, [], XLSX.utils, Error)
+      if (sections.length > 2048) throw new Error('Too many XLS sections; split the workbook first')
+      parentPort.postMessage({ sections })
+    } catch (error) { parentPort.postMessage({ error: String(error.message || error).slice(0, 1000) }) }
+  `,
+    { data, xlsxPath: require.resolve('@e965/xlsx') },
+    'XLS workbook',
     signal
   )
 }

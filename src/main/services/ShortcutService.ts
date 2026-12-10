@@ -36,6 +36,17 @@ let isRegisterOnBoot = true
 
 // store the focus and blur handlers for each window to unregister them later
 const windowOnHandlers = new Map<BrowserWindow, { onFocusHandler: () => void; onBlurHandler: () => void }>()
+const registeredAccelerators = new Set<string>()
+
+function registerAccelerator(accelerator: string, handler: () => void) {
+  if (globalShortcut.register(accelerator, handler)) registeredAccelerators.add(accelerator)
+}
+
+function unregisterOwnedAccelerators() {
+  // Desktop control owns its emergency shortcut independently of window focus.
+  for (const accelerator of registeredAccelerators) globalShortcut.unregister(accelerator)
+  registeredAccelerators.clear()
+}
 
 function getShortcutHandler(shortcut: Shortcut) {
   switch (shortcut.key) {
@@ -231,23 +242,23 @@ export function registerShortcuts(window: BrowserWindow) {
 
           //the following ZOOMs will register shortcuts separately, so will return
           case 'zoom_in':
-            globalShortcut.register('CommandOrControl+=', () => handler(window))
-            globalShortcut.register('CommandOrControl+numadd', () => handler(window))
+            registerAccelerator('CommandOrControl+=', () => handler(window))
+            registerAccelerator('CommandOrControl+numadd', () => handler(window))
             return
 
           case 'zoom_out':
-            globalShortcut.register('CommandOrControl+-', () => handler(window))
-            globalShortcut.register('CommandOrControl+numsub', () => handler(window))
+            registerAccelerator('CommandOrControl+-', () => handler(window))
+            registerAccelerator('CommandOrControl+numsub', () => handler(window))
             return
 
           case 'zoom_reset':
-            globalShortcut.register('CommandOrControl+0', () => handler(window))
+            registerAccelerator('CommandOrControl+0', () => handler(window))
             return
         }
 
         const accelerator = convertShortcutFormat(shortcut.shortcut)
 
-        globalShortcut.register(accelerator, () => handler(window))
+        registerAccelerator(accelerator, () => handler(window))
       } catch (error) {
         logger.warn(`Failed to register shortcut ${shortcut.key}`)
       }
@@ -258,30 +269,30 @@ export function registerShortcuts(window: BrowserWindow) {
     if (window.isDestroyed()) return
 
     try {
-      globalShortcut.unregisterAll()
+      unregisterOwnedAccelerators()
 
       if (showAppAccelerator) {
         const handler = getShortcutHandler({ key: 'show_app' } as Shortcut)
         const accelerator = convertShortcutFormat(showAppAccelerator)
-        handler && globalShortcut.register(accelerator, () => handler(window))
+        handler && registerAccelerator(accelerator, () => handler(window))
       }
 
       if (showMiniWindowAccelerator) {
         const handler = getShortcutHandler({ key: 'mini_window' } as Shortcut)
         const accelerator = convertShortcutFormat(showMiniWindowAccelerator)
-        handler && globalShortcut.register(accelerator, () => handler(window))
+        handler && registerAccelerator(accelerator, () => handler(window))
       }
 
       if (selectionAssistantToggleAccelerator) {
         const handler = getShortcutHandler({ key: 'selection_assistant_toggle' } as Shortcut)
         const accelerator = convertShortcutFormat(selectionAssistantToggleAccelerator)
-        handler && globalShortcut.register(accelerator, () => handler(window))
+        handler && registerAccelerator(accelerator, () => handler(window))
       }
 
       if (selectionAssistantSelectTextAccelerator) {
         const handler = getShortcutHandler({ key: 'selection_assistant_select_text' } as Shortcut)
         const accelerator = convertShortcutFormat(selectionAssistantSelectTextAccelerator)
-        handler && globalShortcut.register(accelerator, () => handler(window))
+        handler && registerAccelerator(accelerator, () => handler(window))
       }
     } catch (error) {
       logger.warn('Failed to unregister shortcuts')
@@ -315,7 +326,7 @@ export function unregisterAllShortcuts() {
       window.off('blur', handlers.onBlurHandler)
     })
     windowOnHandlers.clear()
-    globalShortcut.unregisterAll()
+    unregisterOwnedAccelerators()
   } catch (error) {
     logger.warn('Failed to unregister all shortcuts')
   }

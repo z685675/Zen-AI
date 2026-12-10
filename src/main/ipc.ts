@@ -65,10 +65,13 @@ import {
 } from './services/AssistantEnvironmentService'
 import { allowAssistantExit } from './services/AssistantExitGuard'
 import BackupManager from './services/BackupManager'
+import { registerBrowserLiveIpc } from './services/browserLiveIpc'
+import { browserLiveService } from './services/BrowserLiveService'
 import CherryINOAuthService from './services/CherryINOAuthService'
 import { codeToolsService } from './services/CodeToolsService'
 import { ConfigKeys, configManager } from './services/ConfigManager'
 import CopilotService from './services/CopilotService'
+import { cuaDriverService } from './services/CuaDriverService'
 import { collectMainDiagnostic } from './services/DiagnosticEvidenceService'
 import { registerDshPreviewIpc } from './services/dshPreview/ipc'
 import DxtService from './services/DxtService'
@@ -176,7 +179,33 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
     !!window && event.sender === window.webContents && event.senderFrame === event.sender.mainFrame
 
   registerModelTransportIpc()
+  registerBrowserLiveIpc((event) => isMainFrame(event, getMainWindow()))
   registerDshPreviewIpc(getMainWindow)
+  const assertDesktopControlSender = (event: Electron.IpcMainInvokeEvent) => {
+    if (!isMainFrame(event, getMainWindow())) throw new Error('Invalid desktop control sender')
+  }
+  ipcMain.handle(IpcChannel.DesktopControl_GetStatus, (event) => {
+    assertDesktopControlSender(event)
+    return cuaDriverService.getStatus()
+  })
+  ipcMain.handle(IpcChannel.DesktopControl_SetEnabled, (event, enabled: unknown) => {
+    assertDesktopControlSender(event)
+    if (typeof enabled !== 'boolean') throw new Error('Invalid desktop control setting')
+    return cuaDriverService.setEnabled(enabled)
+  })
+  ipcMain.handle(IpcChannel.DesktopControl_CheckPermissions, (event) => {
+    assertDesktopControlSender(event)
+    return cuaDriverService.refreshPermissions()
+  })
+  ipcMain.handle(IpcChannel.DesktopControl_OpenPermissionSettings, (event, kind: unknown) => {
+    assertDesktopControlSender(event)
+    if (kind !== 'accessibility' && kind !== 'screenRecording') throw new Error('Invalid desktop permission kind')
+    return cuaDriverService.openPermissionSettings(kind)
+  })
+  ipcMain.handle(IpcChannel.DesktopControl_EmergencyStop, (event) => {
+    assertDesktopControlSender(event)
+    return cuaDriverService.emergencyStop()
+  })
   let canvas: { service: ImageCanvasService; control: Promise<unknown> } | undefined
   ipcMain.handle(imageCanvasChannels.control, (event, action, input) => {
     const owner = getMainWindow()
@@ -1383,6 +1412,7 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   )
 
   return (window) => {
+    browserLiveService.bindRenderer(window.webContents)
     const current = { service: new ImageCanvasService(window), control: Promise.resolve<unknown>(undefined) }
     canvas = current
     appUpdateService.bindWindow(window)

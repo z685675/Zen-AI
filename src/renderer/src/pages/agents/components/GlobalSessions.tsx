@@ -401,7 +401,7 @@ const GlobalSessions = ({ agentsById, onSelectItem, legacyFolder, isViewingLegac
           )
         }}
       </DraggableVirtualList>
-      {isLoadingMore && (
+      {!isLoading && isLoadingMore && (
         <div className="flex justify-center py-2">
           <Spin size="small" />
         </div>

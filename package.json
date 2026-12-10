@@ -1,6 +1,6 @@
 {
   "name": "zen-ai",
-  "version": "1.1.88",
+  "version": "1.1.89",
   "private": true,
   "description": "An independent AI desktop workspace for Windows and macOS.",
   "desktopName": "ZenAI.desktop",
@@ -117,6 +117,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.273",
+    "@e965/xlsx": "^0.20.3",
     "@expo/sudo-prompt": "^9.3.2",
     "@larksuiteoapi/node-sdk": "^1.59.0",
     "@libsql/client": "0.14.0",
@@ -200,7 +201,6 @@
     "@dnd-kit/modifiers": "^9.0.0",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
-    "@e965/xlsx": "^0.20.3",
     "@electron-toolkit/eslint-config-ts": "^3.0.0",
     "@electron-toolkit/preload": "^3.0.0",
     "@electron-toolkit/tsconfig": "^1.0.1",

@@ -12,10 +12,19 @@ export interface ClientConnectionPolicy {
   updatedAt: string
 }
 
+const TRUSTED_DIRECT_SUBDOMAIN_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.925636\.xyz$/
+
+function isValidDirectPort(port: string): boolean {
+  if (!port) return true
+  const num = Number(port)
+  return Number.isInteger(num) && num >= 1 && num <= 65535 && num !== 443 && String(num) === port
+}
+
 export function isPublicIPv4Origin(value: string): boolean {
   try {
     const url = new URL(value)
-    if (url.origin !== value || url.protocol !== 'https:' || url.port) return false
+    if (url.origin !== value || url.protocol !== 'https:' || !isValidDirectPort(url.port)) return false
     const parts = url.hostname.split('.').map(Number)
     if (parts.length !== 4 || !parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return false
     const [a, b, c] = parts
@@ -37,6 +46,19 @@ export function isPublicIPv4Origin(value: string): boolean {
   }
 }
 
+export function isTrustedDirectOrigin(value: string): boolean {
+  if (isPublicIPv4Origin(value)) return true
+  try {
+    const url = new URL(value)
+    if (url.origin !== value || url.protocol !== 'https:' || !isValidDirectPort(url.port)) return false
+    const host = url.hostname
+    if (host === 'zenai.925636.xyz' || host === 'download.925636.xyz') return false
+    return host.length <= 253 && TRUSTED_DIRECT_SUBDOMAIN_RE.test(host)
+  } catch {
+    return false
+  }
+}
+
 export function isClientConnectionPolicy(value: unknown): value is ClientConnectionPolicy {
   if (!value || typeof value !== 'object') return false
   const p = value as ClientConnectionPolicy
@@ -46,7 +68,7 @@ export function isClientConnectionPolicy(value: unknown): value is ClientConnect
     p.version > 0 &&
     (p.mode === 'auto' || p.mode === 'cloudflare') &&
     p.fallbackOrigin === CLIENT_CONNECTION_ORIGIN &&
-    (isPublicIPv4Origin(p.directOrigin) || (p.mode === 'cloudflare' && p.directOrigin === '')) &&
+    (isTrustedDirectOrigin(p.directOrigin) || (p.mode === 'cloudflare' && p.directOrigin === '')) &&
     typeof p.deploymentId === 'string' &&
     /^[a-f0-9]{32}$/i.test(p.deploymentId) &&
     typeof p.updatedAt === 'string' &&
@@ -82,7 +104,7 @@ export function isRoutableApiRequest(value: string, method = 'GET'): boolean {
       return ['GET', 'HEAD'].includes(verb)
     return (
       ['GET', 'HEAD', 'POST'].includes(verb) &&
-      /^\/(?:v1\/(?:chat\/completions|completions|responses(?:\/compact)?|messages(?:\/count_tokens)?|models(?:\/[^/]+)?|images\/(?:generations|edits))|v1beta\/models(?:\/[^/]+)?)\/?$/.test(
+      /^\/(?:v1\/(?:chat\/completions|completions|responses(?:\/compact)?|messages(?:\/count_tokens)?|models(?:\/[^/]+)?|images\/(?:generations|edits)|videos(?:\/[^/]+(?:\/content)?)?)|v1beta\/models(?:\/[^/]+)?)\/?$/.test(
         u.pathname
       )
     )

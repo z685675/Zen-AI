@@ -27,23 +27,13 @@ export function collectNativeActivity(blocks: readonly MessageBlock[]): NativeAc
   )
 }
 
-/** Confirmation is outside the collapsed log and keeps the original input/risk controls. */
-function PendingApproval({ block }: { block: ToolMessageBlock }) {
-  const approval = useToolApproval(block)
-  if (block.metadata?.rawMcpToolResponse?.tool.name === 'question') return null
-  if (!approval.isWaiting && !approval.isSubmitting) return null
-  return (
-    <div data-native-approval={block.id}>
-      <ToolBlock block={block} />
-    </div>
-  )
-}
-
 function ToolActivity({ block, formatDuration }: { block: ToolMessageBlock; formatDuration: (ms: number) => string }) {
   const approval = useToolApproval(block)
   const response = block.metadata?.rawMcpToolResponse
   const status = getEffectiveStatus(response?.status, approval.isWaiting, getToolHasError(response))
   const duration = Date.parse(block.updatedAt ?? '') - Date.parse(block.createdAt)
+  // Approvals are answered in the canonical AgentSessionPermissions tray above the composer;
+  // currentTool above already shows the waiting tool header in the expanded timeline.
   if (approval.isWaiting || approval.isSubmitting) return null
   return (
     <details data-native-tool={block.id}>
@@ -149,13 +139,6 @@ function NativeActivity({
           </Timeline>
         )}
       </AnimatePresence>
-      {tools
-        .filter((block) => !['done', 'error', 'cancelled'].includes(block.metadata?.rawMcpToolResponse?.status ?? ''))
-        .map((block) => (
-          <ErrorBoundary key={block.id} fallbackComponent={BlockErrorFallback}>
-            <PendingApproval block={block} />
-          </ErrorBoundary>
-        ))}
     </Container>
   )
 }
@@ -169,10 +152,6 @@ const Container = styled.div`
   border: 1px solid var(--zen-border);
   border-radius: var(--zen-radius-md);
   font-size: 12px;
-
-  > [data-native-approval] {
-    padding: 0 10px 8px;
-  }
 `
 
 const Toggle = styled.button`

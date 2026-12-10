@@ -305,6 +305,55 @@
   box-shadow: var(--zen-shadow-pill-hover);
 }
 
+.zen-titlebar-desktop-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--zen-danger) 42%, transparent);
+  border-radius: var(--zen-radius-pill);
+  background: color-mix(in srgb, var(--zen-danger) 14%, var(--zen-glass-pill));
+  color: var(--zen-danger);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    transform 130ms ease;
+}
+
+.zen-titlebar-desktop-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--zen-danger) 22%, var(--zen-glass-pill));
+  border-color: color-mix(in srgb, var(--zen-danger) 65%, transparent);
+}
+
+.zen-titlebar-desktop-stop:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.zen-titlebar-desktop-stop:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.zen-status-dot-pulse {
+  animation: zen-desktop-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes zen-desktop-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--zen-danger) 45%, transparent);
+  }
+  50% {
+    opacity: 0.7;
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--zen-danger) 0%, transparent);
+  }
+}
+
 .zen-app-workspace {
   display: flex;
   flex: 1;

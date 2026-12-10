@@ -4,6 +4,9 @@ import type { CdpBrowserController } from '../controller'
 import { logger } from '../types'
 import { errorResponse, successResponse, withBrowserToolTimeout } from './utils'
 
+const SHOW_WINDOW_DESCRIPTION =
+  'Request a user-visible page for an explicit open/show request or manual interaction such as login, CAPTCHA, 2FA, authorization, file selection, or final confirmation. Live sidebar sessions display pages automatically in the right pane and use this flag to mark visible work. Other sessions open a native window when this flag is true. Keep false for background search and extraction.'
+
 export const OpenSchema = z.object({
   url: z.url().describe('URL to navigate to'),
   format: z
@@ -25,19 +28,13 @@ export const OpenSchema = z.object({
   timeout: z.number().optional().describe('Navigation timeout in ms (default: 10000)'),
   privateMode: z.boolean().optional().describe('Use incognito mode, no data persisted (default: false)'),
   newTab: z.boolean().optional().describe('Open in new tab for a bounded parallel request (default: false)'),
-  showWindow: z
-    .boolean()
-    .optional()
-    .default(false)
-    .describe(
-      'Show the Zen AI internal browser window (default: false). MUST be true when the user explicitly asks to open/show a page, or when login, CAPTCHA, 2FA, authorization, account access, final publish/submit/delete confirmation, upload/download choice, file picker, site check-in, dashboard/admin workflow, or manual interaction is required. Keep false for ordinary background search, extraction, and summarization.'
-    )
+  showWindow: z.boolean().optional().default(false).describe(SHOW_WINDOW_DESCRIPTION)
 })
 
 export const openToolDefinition = {
   name: 'open',
   description:
-    'Navigate to a URL and optionally fetch page content using the Zen AI internal browser. By default the browser runs in the background (no window shown). If format is specified, returns { tabId, content } with page content in that format. Otherwise, returns { currentUrl, title, tabId } for subsequent operations. Use selector to extract only part of a page (e.g. "#search" for Google results). Set showWindow=true when the user explicitly asks to open/show a page, or when login, CAPTCHA, 2FA, authorization, account access, final publish/submit/delete confirmation, upload/download choice, file picker, site check-in, dashboard/admin workflow, or manual browsing is required. For simulated or high-impact workflows, use the visible browser to prepare drafts/previews and stop before final irreversible actions until the user confirms. Keep showWindow=false for ordinary background search, extraction, and summarization. Browser work uses an independent bounded queue and isolates overlapping navigations. Do not resubmit pending calls. A userAction means access needs user intervention, not retrieved article content. Skip a URL after a timeout.',
+    'Navigate to a URL and optionally fetch content in the Zen AI internal browser. Returns { tabId, content } when format is set, or { currentUrl, title, tabId } otherwise. Use selector to extract a specific part of the page. Supported sessions automatically show pages in the right-side live pane. Set showWindow=true to request a visible page or manual handoff. This uses the live pane when available and opens a native window in other sessions. For simulated or high-impact workflows, prepare drafts or previews and stop for confirmation before irreversible actions. Browser work uses an independent bounded queue and isolates overlapping navigations. Do not resubmit pending calls. A userAction signals that the user needs to intervene. Skip a URL after a timeout.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -73,8 +70,7 @@ export const openToolDefinition = {
       },
       showWindow: {
         type: 'boolean',
-        description:
-          'Show the Zen AI internal browser window. MUST be true for visible page requests, login/CAPTCHA/2FA/account access, manual handoff, file picker/upload/download decisions, dashboard/admin workflows, and final high-impact confirmations; false for background search/extraction.'
+        description: SHOW_WINDOW_DESCRIPTION
       }
     },
     required: ['url']

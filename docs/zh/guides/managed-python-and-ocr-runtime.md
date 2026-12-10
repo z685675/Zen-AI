@@ -47,7 +47,7 @@ Zen AI 将 Python 和 OCR 作为所有用户都可用的基础能力，不按产
 
 首批生产力包：
 
-- 数据：`numpy`、`pandas`、`openpyxl`、`xlsxwriter`、`matplotlib`
+- 数据：`numpy`、`pandas`、`openpyxl`、`xlrd`（读取旧版二进制 `.xls`）、`xlsxwriter`、`matplotlib`
 - 文档：`python-docx`、`python-pptx`、`pypdf`、`pymupdf`
 - 图片：`pillow`
 

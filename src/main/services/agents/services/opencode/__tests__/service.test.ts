@@ -808,7 +808,7 @@ function nativeRow({ info, parts }: any) {
   }
 }
 
-const request = vi.fn(async (route: string, method?: string, payload?: any, _signal?: AbortSignal) => {
+const request = vi.fn(async (route: string, method?: string, payload?: any) => {
   if (route.includes('/instructions/entries/')) {
     systemInstructions = payload.value
     return

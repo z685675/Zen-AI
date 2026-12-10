@@ -40,7 +40,7 @@ import type { OpenDialogOptions, OpenDialogReturnValue, SaveDialogOptions, SaveD
 import { dialog, net, shell } from 'electron'
 import * as fs from 'fs'
 import { writeFileSync } from 'fs'
-import { readFile } from 'fs/promises'
+import { open, readFile } from 'fs/promises'
 import { isBinaryFile } from 'isbinaryfile'
 import officeParser from 'officeparser'
 import * as path from 'path'
@@ -59,6 +59,7 @@ type DiagnosticPackageFile = {
 
 const SAVE_DIALOG_CANCELED = 'SAVE_DIALOG_CANCELED'
 const STRUCTURED_FILE_PARSER_VERSION = 3
+const MAX_STRUCTURED_DOCUMENT_BYTES = 64 * MB
 const AGENT_ATTACHMENT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,160}$/
 
 const resolveAgentAttachmentDirectory = (workspace: string, sessionId: string, messageId?: string): string => {
@@ -931,7 +932,8 @@ class FileStorage {
     data: Buffer,
     options: { startPage: number; maxPages: number; signal?: AbortSignal }
   ): Promise<StructuredFileContent & { totalPages?: number }> => {
-    if (data.length > 64 * MB) throw new Error('Document exceeds the 64 MiB file limit; split it first')
+    if (data.length > MAX_STRUCTURED_DOCUMENT_BYTES)
+      throw new Error('Document exceeds the 64 MiB file limit; split it first')
     if (options.signal?.aborted) throw new Error('Document read cancelled')
     const format = path.extname(filePath).slice(1).toLowerCase()
     if (format === 'pdf') {
@@ -943,10 +945,31 @@ class FileStorage {
         totalPages: result.total
       }
     }
-    if (!['docx', 'xlsx', 'pptx'].includes(format)) throw new Error('Unsupported structured document format')
+    if (!['docx', 'xls', 'xlsx', 'pptx'].includes(format)) throw new Error('Unsupported structured document format')
 
     const result = await readAssistantOffice(data, format, options.signal)
     return { parserVersion: STRUCTURED_FILE_PARSER_VERSION, format, sections: result.sections }
+  }
+
+  private async readStoredXls(filePath: string): Promise<StructuredFileSection[]> {
+    const handle = await open(filePath, 'r')
+    try {
+      const stat = await handle.stat()
+      if (!stat.isFile()) throw new Error('Document input must be a regular file')
+      const { size } = stat
+      if (size > MAX_STRUCTURED_DOCUMENT_BYTES)
+        throw new Error('Document exceeds the 64 MiB file limit; split it first')
+      const data = Buffer.alloc(size)
+      let read = 0
+      while (read < size) {
+        const { bytesRead } = await handle.read(data, read, size - read, read)
+        if (!bytesRead) throw new Error('File changed during document read; retry')
+        read += bytesRead
+      }
+      return (await readAssistantOffice(data, 'xls')).sections
+    } finally {
+      await handle.close()
+    }
   }
 
   private async readStructuredPdf(filePath: string): Promise<StructuredFileSection[]> {
@@ -1110,8 +1133,10 @@ class FileStorage {
           break
         case 'xlsx':
         case 'xlsm':
-        case 'xls':
           sections = await this.readStructuredXlsx(filePath)
+          break
+        case 'xls':
+          sections = await this.readStoredXls(filePath)
           break
         case 'pdf':
           sections = await this.readStructuredPdf(filePath)
@@ -1127,7 +1152,7 @@ class FileStorage {
       throw new Error(`无法读取文件“${path.basename(filePath)}”${reason}`, { cause: error })
     }
 
-    if (sections.length === 0) {
+    if (sections.length === 0 && format !== 'xls') {
       const fallbackText = await this.readFileCore(filePath, true)
       sections = fallbackText.trim() ? [{ text: fallbackText, metadata: {} }] : []
     }

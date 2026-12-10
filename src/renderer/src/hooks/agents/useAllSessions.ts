@@ -20,7 +20,10 @@ export const useAllSessions = (options: UseAllSessionsOptions = {}, pageSize = D
   const archived = options.archived ?? 'exclude'
 
   const getKey = (pageIndex: number, previousPageData: ListAgentSessionsResponse | null) => {
-    if (options.enabled === false || (previousPageData && previousPageData.data.length < pageSize)) return null
+    if (options.enabled === false) return null
+    if (previousPageData && (previousPageData.data.length === 0 || pageIndex * pageSize >= previousPageData.total)) {
+      return null
+    }
     return [client.allSessionsPath, archived, pageIndex, pageSize]
   }
 
@@ -48,8 +51,13 @@ export const useAllSessions = (options: UseAllSessionsOptions = {}, pageSize = D
     if (!data || data.length === 0) return 0
     return data[data.length - 1].total
   }, [data])
-  const hasMore = sessions.length < total
-  const isLoadingMore = isLoading || (size > 0 && data && typeof data[size - 1] === 'undefined')
+  const lastPage = data && data.length > 0 ? data[data.length - 1] : undefined
+  const hasMore = Boolean(
+    lastPage && lastPage.data.length > 0 && sessions.length < total && data && data.length * pageSize < total
+  )
+  const isLoadingMore = Boolean(
+    isLoading || (isValidating && size > 0 && data && typeof data[size - 1] === 'undefined')
+  )
 
   const loadMore = useCallback(() => {
     if (!isLoadingMore && hasMore) {

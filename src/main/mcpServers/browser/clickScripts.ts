@@ -18,7 +18,8 @@ export function clickTargetScript(snapshotId: string, ref: number, expectedText?
     if (!hit || !node.contains(hit)) throw new Error('Element is covered; inspect the page before clicking.');
     if (${JSON.stringify(expectedText ?? '')} && text.includes(${JSON.stringify(expectedText ?? '')}))
       return { alreadySatisfied: true, text };
-    return { x, y, text };
+    const link = node.closest('a[target], area[target]');
+    return { x, y, text, opensNewTab: link?.target?.toLowerCase() === '_blank' };
   })()`
 }
 

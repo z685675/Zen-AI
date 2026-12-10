@@ -16,6 +16,7 @@ import {
   continuationRecords,
   copyContinuationAttachments,
   readContinuationHistory,
+  resolveContinuationAttachmentPaths,
   seedContinuationMemory
 } from '../continuation'
 import { planNativeHistory } from '../history'
@@ -108,6 +109,48 @@ describe('legacy continuation safety', () => {
     const context = buildContinuationContext(fixture(), '/archive/history.json')
     expect(context).toContain('Do NOT replay tools')
     expect(context).toContain('/archive/history.json')
+  })
+  it('only forwards authorized copies and leaves display attachment metadata untouched', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zen-continuation-paths-'))
+    directories.push(root)
+    const workspace = path.join(root, 'workspace')
+    const storage = path.join(root, 'Data', 'Files', 'uuid.jpg')
+    const outside = path.join(root, 'workspace-sibling', 'private.pdf')
+    const copy = path.join(workspace, 'copied.jpg')
+    const linkedDirectory = path.join(workspace, 'linked')
+    for (const file of [storage, outside, copy]) {
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.writeFile(file, 'fixture')
+    }
+    await fs.symlink(path.dirname(outside), linkedDirectory, 'junction')
+    const items = fixture()
+    items[0].blocks[0].content = `Please read these.\n\nAttached files:\n${storage}`
+    items[0].blocks.push(
+      { id: 'original', type: 'image', file: { path: storage, origin_name: 'original.jpg' } },
+      { id: 'copy', type: 'image', file: { path: copy, origin_name: 'copied.jpg' } },
+      { id: 'missing', type: 'file', file: { path: path.join(workspace, 'missing.pdf'), origin_name: 'missing.pdf' } },
+      { id: 'outside', type: 'file', file: { path: outside, origin_name: 'private.pdf' } },
+      { id: 'linked', type: 'file', file: { path: path.join(linkedDirectory, 'private.pdf'), origin_name: 'link.pdf' } }
+    )
+    items[1].blocks[0].content = { toolOutputPath: storage }
+    const before = structuredClone(items)
+    const attachmentPaths = await resolveContinuationAttachmentPaths(items, [workspace])
+    expect([...attachmentPaths]).toEqual([['copy', copy]])
+    const records = continuationRecords(items, attachmentPaths)
+    expect(records[0].content).toContainEqual({ attachment: 'copied.jpg', path: copy })
+    for (const name of ['original.jpg', 'missing.pdf', 'private.pdf', 'link.pdf']) {
+      expect(records[0].content).toContainEqual({
+        attachment: name,
+        availability: expect.stringContaining('Cannot read')
+      })
+    }
+    const excerpt = buildContinuationContext(items, undefined, 24_000, attachmentPaths)
+    const archive = continuationArchiveText(items, attachmentPaths)
+    for (const content of [excerpt, archive]) {
+      expect(content).toContain('Please read these.')
+      expect(content).not.toMatch(/Data[\\/]+Files|uuid\.jpg|workspace-sibling/)
+    }
+    expect(items).toEqual(before)
   })
   it('copies only uploads within allowed roots; missing files do not block the transfer', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zen-continuation-'))
