@@ -1942,6 +1942,7 @@ export async function fetchMessagesSummary({
     providerOptions,
     ...standardParams,
     headers: TOPIC_NAMING_REQUEST_HEADERS,
+    maxOutputTokens: 96,
     abortSignal: AbortSignal.timeout(SUMMARY_REQUEST_TIMEOUT_MS),
     maxRetries: 0
   }

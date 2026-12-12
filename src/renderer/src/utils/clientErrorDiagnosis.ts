@@ -519,7 +519,8 @@ export function diagnoseClientError(error?: SerializedError, options: DiagnoseOp
   if (
     msg.includes('context_length_exceeded') ||
     msg.includes('too many tokens') ||
-    msg.includes('maximum context length')
+    msg.includes('maximum context length') ||
+    msg.includes('exceeds the available context size')
   ) {
     return {
       ...base,

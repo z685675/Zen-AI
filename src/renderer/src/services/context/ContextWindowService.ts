@@ -145,6 +145,7 @@ export function isContextCapacityError(error: unknown): boolean {
     'context window',
     'context length',
     'maximum context',
+    'exceeds the available context size',
     'max context',
     'too many tokens',
     'input token limit',

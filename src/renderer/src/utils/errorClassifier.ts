@@ -111,7 +111,8 @@ export function classifyError(error?: SerializedError, providerId?: string): Err
   if (
     msg.includes('context_length_exceeded') ||
     msg.includes('too many tokens') ||
-    msg.includes('maximum context length')
+    msg.includes('maximum context length') ||
+    msg.includes('exceeds the available context size')
   ) {
     return { category: 'context_length', i18nKey: 'error.diagnosis.context_length', navTarget: null }
   }

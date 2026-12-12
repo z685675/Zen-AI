@@ -601,6 +601,42 @@ describe('streamCallback integration', () => {
     expect(JSON.stringify(save.mock.calls)).not.toContain('private-secret')
   })
 
+  it('does not expose completion until the terminal snapshot is durable', async () => {
+    let releaseSave!: () => void
+    const pendingSave = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    const save = vi.fn((_id, _topic, _updates, _blocks, terminal?: boolean) =>
+      terminal ? pendingSave : Promise.resolve()
+    )
+    const callbacks = createCallbacks({
+      blockManager: new BlockManager({
+        dispatch,
+        getState,
+        saveUpdatedBlockToDB: vi.fn(),
+        saveUpdatesToDB: save,
+        assistantMsgId,
+        topicId,
+        throttledBlockUpdate: vi.fn(),
+        cancelThrottledBlockUpdate: vi.fn()
+      }),
+      dispatch,
+      getState,
+      topicId,
+      assistantMsgId,
+      saveUpdatesToDB: save,
+      assistant
+    })
+    const completing = callbacks.onComplete(AssistantMessageStatus.SUCCESS, {
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+    })
+    await vi.waitFor(() => expect(save.mock.calls.some((call) => call[4] === true)).toBe(true))
+    expect(getState().messages.entities[assistantMsgId].status).not.toBe(AssistantMessageStatus.SUCCESS)
+    releaseSave()
+    await completing
+    expect(getState().messages.entities[assistantMsgId].status).toBe(AssistantMessageStatus.SUCCESS)
+  })
+
   it('handles a complete text streaming flow', async () => {
     const callbacks = createMockCallbacks(assistantMsgId, topicId, assistant, dispatch, getState)
     const chunks: Chunk[] = [

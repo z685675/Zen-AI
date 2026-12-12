@@ -153,6 +153,33 @@ export class OpenCodeProcess {
     await turn?.close()
   }
 
+  async ensureHtmlPptxDelivery(args: { html_path: string; output_path: string }, roots: string[], signal: AbortSignal) {
+    const existing = await this.fileChangeTurn?.findVerifiedPptx(args.output_path)
+    if (existing) {
+      this.pptxDeliveryListener?.(existing)
+      return
+    }
+    const attachmentRoot = path.join(this.directory, '.zen-ai', 'ui-attachments', this.key)
+    const source = path.relative(attachmentRoot, args.html_path)
+    if (!source || source.startsWith('..' + path.sep) || path.isAbsolute(source))
+      throw new Error('Automatic conversion requires an HTML attachment from this session')
+    signal.throwIfAborted()
+    const { callHtmlPptxTool, EXPORT_HTML_TO_PPTX_TOOL } = await import('@main/mcpServers/assistantHtmlPptxTool')
+    await callHtmlPptxTool(
+      EXPORT_HTML_TO_PPTX_TOOL.name,
+      args,
+      roots,
+      {
+        workspace: this.directory,
+        approveOverwrite: async () => false,
+        readNativeSkills: async () => [],
+        onFileWrite: async (file, backup) => this.fileChangeTurn?.productWrite(file, backup),
+        onPptxExport: (file) => this.pptxDeliveryListener?.(file)
+      },
+      signal
+    )
+  }
+
   async start(
     config: unknown,
     allowedRoots: string[],

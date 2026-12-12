@@ -44,9 +44,9 @@ export class ApiServerService {
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(options?: { closeActiveConnections?: boolean }): Promise<void> {
     try {
-      await apiServer.stop()
+      await apiServer.stop(options)
       logger.info('API Server stopped successfully')
     } catch (error: any) {
       logger.error('Failed to stop API Server:', error)

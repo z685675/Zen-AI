@@ -412,6 +412,10 @@
         "failed": "Failed to list agents."
       }
     },
+    "pptxDelivery": {
+      "completed": "Created and verified `{{file}}`.",
+      "failed": "The requested editable PowerPoint could not be delivered."
+    },
     "reorder": {
       "error": {
         "failed": "Failed to reorder agents"

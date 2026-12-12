@@ -17,7 +17,7 @@ import { DESKTOP_APPROVAL_TOOLS } from '../../../../mcpServers/desktop/toolFilte
 import { automationInstructions, getAutomationProfile, LIGHTWEIGHT_TOOLS } from '../automation/profile'
 import { getAgentProtocolBridgeTarget, modelDeclaresAnthropicProtocol } from '../runtime/protocol'
 import { resolveOpenCodeContext } from './context'
-import { getOpenCodeSharedInstructions } from './instructions'
+import { getOpenCodeSharedInstructions, SCREEN_QUERY_AGENT } from './instructions'
 
 export const OPENCODE_VERSION = '2.4.2'
 export const OPENCODE_DATA_DIRECTORY = 'OpenCodeV2'
@@ -283,6 +283,14 @@ export function buildOpenCodeConfig(input: {
         mode: 'primary',
         permissions: [rule('execute', 'deny')]
       },
+      ...(desktopEnabled && {
+        [SCREEN_QUERY_AGENT]: {
+          description: 'Read the screen resolution and report it',
+          hidden: true,
+          mode: 'primary',
+          permissions: [denyAll, rule('mcp__desktop__get_screen_size', 'allow')]
+        }
+      }),
       'zen-loop-summary': {
         description: 'Finish an interrupted task from existing evidence',
         hidden: true,

@@ -54,6 +54,18 @@ function setup() {
 }
 
 describe('rejected repeated-operation continuation', () => {
+  it('gives a repeated routing mistake one correction before switching to the tool-free summary', async () => {
+    const { recovery, input, request, setHistory } = setup()
+    const hint = 'Open the page with the built-in browser'
+    expect(recovery.observeRoutingMismatch('shell', { command: 'first' }, hint)).toBe(false)
+    expect(recovery.observeRoutingMismatch('shell', { command: 'second' }, hint)).toBe(true)
+    expect(await recovery.resume(input)).toMatchObject({ reason: 'tool-routing', finalizing: false })
+    expect(request.mock.calls.at(-1)![2].text).toContain(hint)
+    setHistory([failed('second-round')])
+    expect(recovery.observeRoutingMismatch('shell', {}, hint)).toBe(false)
+    expect(recovery.observeRoutingMismatch('shell', {}, hint)).toBe(true)
+    expect(await recovery.resume(input)).toMatchObject({ finalizing: true })
+  })
   it('recognizes only invalid required arguments on known read-only tools without granting permissions', () => {
     for (const [tool, key] of [
       ['mcp__assistant__web_search', 'query'],

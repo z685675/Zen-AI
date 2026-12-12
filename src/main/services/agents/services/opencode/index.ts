@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import path from 'node:path'
 
 import { loggerService } from '@logger'
 import { touchAssistantMcpContext } from '@main/apiServer/routes/assistant-mcp'
@@ -8,6 +9,7 @@ import { beginDesktopMcpTurn, touchDesktopMcpContext } from '@main/apiServer/rou
 import { validateModelId } from '@main/apiServer/utils'
 import { DESKTOP_APPROVAL_TOOLS } from '@main/mcpServers/desktop/toolFilter'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
+import { t } from '@main/utils/locales'
 import type { OpenCodeUsageObservation } from '@shared/agents/opencodeDiagnostics'
 import { getOpenCodeAgentMode } from '@shared/agents/opencodeMode'
 import { isOpenCodeInternalProgress } from '@shared/agents/opencodeProgress'
@@ -25,7 +27,12 @@ import { openCodeCompactionFailure } from './compactionGuard'
 import { OPENCODE_VERSION } from './config'
 import { resolveOpenCodeContext } from './context'
 import { prepareOpenCodeInput } from './inputMaterial'
-import { getOpenCodeSharedInstructions } from './instructions'
+import {
+  getOpenCodeSharedInstructions,
+  getOpenCodeTurnRouting,
+  matchesPptxDelivery,
+  SCREEN_QUERY_AGENT
+} from './instructions'
 import { isNativePermissionRejection, OpenCodeLoopRecovery } from './loopRecovery'
 import { OpenCodePerformance } from './performance'
 import { permissionTool, watchOpenCodePermissions } from './permissions'
@@ -91,6 +98,7 @@ export default class OpenCodeService implements AgentServiceInterface {
     let subagents: OpenCodeSubagents | undefined
     let nativeId: string | undefined
     let completed = false
+    let hasReplyText = false
     let permissions = 0
     let activeQuestions = 0
     let admissionError: unknown
@@ -135,6 +143,7 @@ export default class OpenCodeService implements AgentServiceInterface {
     )
     const browserWaits = new Set<string>()
     const emit = (chunk: Chunk) => {
+      if (chunk.type === 'text-delta' && chunk.text.trim()) hasReplyText = true
       if (chunk.type === 'tool-call' || chunk.type === 'tool-result' || chunk.type === 'tool-error') {
         const metadata = chunk.providerMetadata?.opencode as
           | {
@@ -278,7 +287,9 @@ export default class OpenCodeService implements AgentServiceInterface {
       timing.preparationMs = performance.now() - startedAt
       deadline.progress()
       runtime.setDiagnosticOperation(options?.diagnosticId, signal)
+      const verifiedPptx = new Set<string>()
       runtime.setPptxDeliveryListener?.((file) => {
+        verifiedPptx.add(file.path)
         // Code Mode keeps nested calls' inputs, without the MCP result needed by the existing file card.
         const toolCallId = 'pptx-delivery:' + randomUUID()
         const toolName = 'mcp__assistant__present_files'
@@ -349,9 +360,12 @@ export default class OpenCodeService implements AgentServiceInterface {
         runtime.beginFileChanges?.(messageId, session.accessible_paths, signal)
       desktopTurn = beginDesktopMcpTurn(session.id, signal)
       emit({ type: 'raw', rawValue: { type: 'opencode_turn', user_message_id: messageId, session_id: nativeId } })
+      const build =
+        !getAutomationProfile(session) && getOpenCodeAgentMode(session.configuration?.permission_mode) === 'build'
+      let routing = getOpenCodeTurnRouting(build ? prompt : '', Boolean(desktopTurn))
       const system = getAutomationProfile(session)
         ? automationInstructions(getAutomationProfile(session)!)
-        : getOpenCodeSharedInstructions(session, Boolean(desktopTurn))
+        : [getOpenCodeSharedInstructions(session, Boolean(desktopTurn)), routing.hint].filter(Boolean).join('\n\n')
       const prepareText = async (text: string) => {
         // Lightweight automation intentionally has no native read tool.
         if (getAutomationProfile(session)) return text
@@ -372,7 +386,9 @@ export default class OpenCodeService implements AgentServiceInterface {
       }
       const agent = getAutomationProfile(session)
         ? 'zen-lightweight'
-        : getOpenCodeAgentMode(session.configuration?.permission_mode)
+        : routing.screenSize
+          ? SCREEN_QUERY_AGENT
+          : getOpenCodeAgentMode(session.configuration?.permission_mode)
       await runtime.configureTurn(nativeId, agent, signal)
       await runtime.client.setInstructions(nativeId, 'zen-session', system, signal)
       status('submitting')
@@ -404,7 +420,11 @@ export default class OpenCodeService implements AgentServiceInterface {
             nativeMessageId: receipt.nativeMessageId
           })
         },
-        prepareText
+        async (text) => {
+          if (routing.screenSize) await runtime!.configureTurn(nativeId!, 'build', signal)
+          routing = getOpenCodeTurnRouting('', false)
+          return prepareText(text)
+        }
       )
       let awaitingNativeRun = false
       let idlePending = false
@@ -759,15 +779,37 @@ export default class OpenCodeService implements AgentServiceInterface {
         const chunks = state.consume(event)
         for (const chunk of chunks) {
           if (chunk.type === 'tool-result') loopRecovery.observeSuccess(chunk.toolName)
-          if (chunk.type === 'tool-error' && loopRecovery.observeFailure(chunk.toolName, chunk.input)) {
+          if (chunk.type !== 'tool-result' && chunk.type !== 'tool-error') continue
+          const input = chunk.input as { code?: unknown } | undefined
+          const code = typeof input?.code === 'string' ? input.code : ''
+          const result = chunk.type === 'tool-error' ? chunk.error : chunk.output
+          const brokenExportPath =
+            code.includes('export_html_to_pptx') &&
+            typeof result === 'string' &&
+            /SyntaxError: Bad (?:character )?escape sequence/.test(result)
+          const wrongRoute =
+            (routing.browser && chunk.toolName === 'bash') ||
+            (routing.screenSize && chunk.toolName === 'execute' && /mcp__desktop_/.test(code)) ||
+            (routing.htmlExport &&
+              chunk.toolName === 'execute' &&
+              (brokenExportPath || /require\s*\(|pptxgen/i.test(code)))
+          const recover =
+            (wrongRoute && loopRecovery.observeRoutingMismatch(chunk.toolName, chunk.input, routing.hint)) ||
+            (chunk.type === 'tool-error' && loopRecovery.observeFailure(chunk.toolName, chunk.input))
+          if (recover) {
             turnInput?.ready(false)
             await subagents.cancelBackground()
-            for (const controller of approvalControllers.values()) controller.abort('Interrupted invalid tool loop')
+            for (const controller of approvalControllers.values()) controller.abort('Interrupted repeated tool loop')
             await runtime!.client.interrupt(nativeId, signal)
-            recordMainDiagnostic(options?.diagnosticId, 'runtime', 'invalid-tool-loop-skipped', {
-              runtime: 'opencode',
-              toolName: chunk.toolName
-            })
+            recordMainDiagnostic(
+              options?.diagnosticId,
+              'runtime',
+              wrongRoute ? 'tool-routing-loop-skipped' : 'invalid-tool-loop-skipped',
+              {
+                runtime: 'opencode',
+                toolName: chunk.toolName
+              }
+            )
           }
         }
         if (compacting && chunks.some((chunk) => ['tool-call', 'text-delta', 'reasoning-delta'].includes(chunk.type))) {
@@ -925,6 +967,26 @@ export default class OpenCodeService implements AgentServiceInterface {
         const recovered = (await subagents?.reconcile()) ?? []
         timing.chunks(recovered)
         for (const chunk of recovered) emit(chunk)
+      }
+      const htmlExport = routing.htmlExport
+      if (htmlExport && ![...verifiedPptx].some((file) => matchesPptxDelivery(file, htmlExport.output_path))) {
+        try {
+          await runtime.ensureHtmlPptxDelivery(htmlExport, session.accessible_paths, signal)
+        } catch (cause) {
+          throw Object.assign(new Error(t('agent.pptxDelivery.failed'), { cause }), {
+            code: 'agent_pptx_not_delivered',
+            zenFailureStage: 'agent-runtime'
+          })
+        }
+      }
+      const delivered =
+        htmlExport && [...verifiedPptx].find((file) => matchesPptxDelivery(file, htmlExport.output_path))
+      if (delivered && !hasReplyText) {
+        const id = randomUUID()
+        const text = t('agent.pptxDelivery.completed').replace('{{file}}', () => path.basename(delivered))
+        emit({ type: 'text-start', id })
+        emit({ type: 'text-delta', id, text })
+        emit({ type: 'text-end', id, providerMetadata: { text: { value: text } } })
       }
       await runtime?.finishFileChanges?.()
       const quotaResult = await runtime?.finishTurn?.()

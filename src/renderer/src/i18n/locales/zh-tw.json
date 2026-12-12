@@ -412,6 +412,10 @@
         "failed": "無法列出 Agent。"
       }
     },
+    "pptxDelivery": {
+      "completed": "已產生並驗證 `{{file}}`。",
+      "failed": "未能交付所要求的可編輯 PowerPoint。"
+    },
     "reorder": {
       "error": {
         "failed": "Agent 排序失敗"

@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { writeAssistantOutput } from '@main/mcpServers/assistantFileSafety'
+import PptxGenJS from 'pptxgenjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AssistantFileChangeStore, AssistantFileChangeTurn } from '../fileChanges'
@@ -33,6 +34,26 @@ afterEach(async () => {
 })
 
 describe('assistant file changes', () => {
+  it('accepts a valid presentation recorded in this turn and rejects mislabeled content', async () => {
+    const { workspace, roots, turn } = await fixture()
+    const file = path.join(workspace, 'report.pptx')
+    await fs.writeFile(file, 'Existing file from another turn')
+    expect(await turn.findVerifiedPptx('report.pptx')).toBeUndefined()
+    const onWrite = async (output: string) => turn.productWrite(output)
+    await writeAssistantOutput(file, '{"not":"a deck"}', roots, { onWrite })
+    expect(await turn.findVerifiedPptx('report.pptx')).toBeUndefined()
+    const deck = new PptxGenJS()
+    deck.addSlide().addText('Editable text', { x: 1, y: 1, w: 6, h: 1 })
+    const buffer = Buffer.from((await deck.write({ outputType: 'nodebuffer' })) as Uint8Array)
+    const { path: output } = await writeAssistantOutput(file, buffer, roots, { onWrite })
+    expect(await turn.findVerifiedPptx('report.pptx')).toEqual({
+      path: output,
+      format: 'pptx',
+      size: buffer.length,
+      verified: true
+    })
+    await turn.close()
+  })
   it('restores the original across multiple verified edits in one turn and retains the replaced version', async () => {
     const { workspace, storeRoot, store, roots, turn, trash } = await fixture()
     const file = path.join(workspace, '工作报告.txt')

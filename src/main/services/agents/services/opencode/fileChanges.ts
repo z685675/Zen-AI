@@ -15,6 +15,8 @@ import type {
   AssistantFileRestoreResult
 } from '@shared/agents/assistantFileChanges'
 
+import { matchesPptxDelivery } from './instructions'
+
 const RECORD_LIMIT = 200
 const TURN_LIMIT = 64
 const PREVIEW_LIMIT = 48 * 1024
@@ -341,6 +343,29 @@ export class AssistantFileChangeTurn {
     const entries = this.pending.get(toolCall) ?? []
     this.pending.delete(toolCall)
     await Promise.all(entries.map((entry) => this.record(entry).catch(() => undefined)))
+  }
+
+  async findVerifiedPptx(
+    output: string
+  ): Promise<{ path: string; format: 'pptx'; size: number; verified: true } | undefined> {
+    for (const entry of this.recorded.values()) {
+      if (
+        !entry.after ||
+        !matchesPptxDelivery(entry.path, output) ||
+        (await canonicalFile(entry.path, this.roots).catch(() => undefined)) !== entry.canonicalPath
+      )
+        continue
+      const stats = await fs.lstat(entry.path).catch(() => undefined)
+      if (!stats?.isFile() || stats.size > 128 * 1024 * 1024) continue
+      const { verifyGeneratedOutput } = await import('@main/mcpServers/assistantOutputValidation')
+      const verified = await fs
+        .readFile(entry.path, { signal: this.signal })
+        .then((buffer) => verifyGeneratedOutput({ format: 'pptx', buffer, renderValidation: 'skip' }))
+        .catch(() => undefined)
+      this.signal.throwIfAborted()
+      if (verified?.passed) return { path: entry.path, format: 'pptx', size: stats.size, verified: true }
+    }
+    return undefined
   }
 
   async close() {

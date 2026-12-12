@@ -4,10 +4,43 @@ import { describe, expect, it } from 'vitest'
 import {
   getOpenCodeModeInstructions,
   getOpenCodeSharedInstructions,
+  getOpenCodeTurnRouting,
+  matchesPptxDelivery,
   OPENCODE_SYSTEM_INSTRUCTIONS
 } from '../instructions'
 
 describe('new assistant task contract', () => {
+  it('limits tool recovery and automatic conversion to the explicit user request', () => {
+    expect(getOpenCodeTurnRouting('打开 example.com 看一下', false).browser).toBe(true)
+    expect(getOpenCodeTurnRouting('用命令行打开 https://example.com', false).browser).toBe(false)
+    expect(getOpenCodeTurnRouting('打开 report.xlsx 看一下', false).browser).toBe(false)
+    expect(getOpenCodeTurnRouting('我的屏幕分辨率是多少？', false).screenSize).toBe(false)
+    expect(getOpenCodeTurnRouting('我的屏幕分辨率是多少？', true).screenSize).toBe(true)
+    expect(getOpenCodeTurnRouting('帮我用桌面操控看一眼，我的屏幕分辨率是多少？', true).screenSize).toBe(true)
+    expect(getOpenCodeTurnRouting('我的屏幕分辨率是多少？顺便打开浏览器。', true).screenSize).toBe(false)
+    const source = process.platform === 'win32' ? 'C:\\workspace\\deck.html' : '/workspace/deck.html'
+    const attachment = '\n\n[Attached files saved to the Agent workspace]\n- ' + source
+    const exportRequest = '把这两页做成能编辑的 PPT，文件就叫 store-report.pptx。'
+    expect(getOpenCodeTurnRouting(exportRequest + attachment, false).htmlExport).toEqual({
+      html_path: source,
+      output_path: 'store-report.pptx'
+    })
+    expect(getOpenCodeTurnRouting(exportRequest + attachment, false).hint).toContain(
+      JSON.stringify({ html_path: source.replaceAll('\\', '/'), output_path: 'store-report.pptx' })
+    )
+    expect(
+      getOpenCodeTurnRouting(exportRequest + attachment + '\n- /workspace/data.xlsx', false).htmlExport
+    ).toBeUndefined()
+    expect(
+      getOpenCodeTurnRouting('解释一下这两页讲了什么' + attachment + '\n' + exportRequest, false).htmlExport
+    ).toBeUndefined()
+  })
+  it('accepts a matching PPTX delivery or its numbered version', () => {
+    expect(matchesPptxDelivery('store-report.pptx', 'store-report.pptx')).toBe(true)
+    expect(matchesPptxDelivery('store-report (1).pptx', 'store-report.pptx')).toBe(true)
+    expect(matchesPptxDelivery('store-report (other).pptx', 'store-report.pptx')).toBe(false)
+    expect(matchesPptxDelivery('store-report.json', 'store-report.pptx')).toBe(false)
+  })
   it('keeps Plan read-only and makes the user select Build before execution', () => {
     const prompt = getOpenCodeModeInstructions('plan')
     expect(prompt.length).toBeLessThan(700)

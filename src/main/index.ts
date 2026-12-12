@@ -417,7 +417,7 @@ if (!app.requestSingleInstanceLock()) {
             { name: 'openclaw', stop: () => openClawService.stopGateway() },
             { name: 'browser-tools', stop: () => shutdownBrowserServers() },
             { name: 'mcp', stop: () => mcpService.cleanup() },
-            { name: 'api-server', stop: () => apiServerService.stop() },
+            { name: 'api-server', stop: () => apiServerService.stop({ closeActiveConnections: true }) },
             // Release native libSQL while Node/Electron is still alive, not in a
             // native finalizer after service and process teardown has begun.
             { name: 'assistant-database', stop: () => DatabaseManager.shutdown() }

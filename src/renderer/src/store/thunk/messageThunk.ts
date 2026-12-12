@@ -485,6 +485,7 @@ type AgentAttachmentPersistenceResult = {
   filePaths: string[]
   failedFileNames: string[]
   failedFiles: FileMetadata[]
+  copiedLegacyWorkbooks?: FileMetadata[]
 }
 
 const persistAgentSessionAttachments = async (
@@ -525,6 +526,7 @@ const persistAgentSessionAttachments = async (
     const filePaths: string[] = []
     const failedFileNames: string[] = []
     const failedFiles: FileMetadata[] = []
+    const copiedLegacyWorkbooks: FileMetadata[] = []
     const copied = new Set<string>()
 
     for (const [index, block] of attachmentBlocks.entries()) {
@@ -546,6 +548,12 @@ const persistAgentSessionAttachments = async (
           imagePaths.push(destination)
         } else {
           filePaths.push(destination)
+          if (
+            isNewAssistantAgentId(agentSession.agentId) &&
+            file.type === 'document' &&
+            file.ext.toLowerCase() === '.xls'
+          )
+            copiedLegacyWorkbooks.push(file)
         }
       } catch (error) {
         failedFileNames.push(file.origin_name)
@@ -554,7 +562,7 @@ const persistAgentSessionAttachments = async (
       }
     }
 
-    return { imagePaths, filePaths, failedFileNames, failedFiles }
+    return { imagePaths, filePaths, failedFileNames, failedFiles, copiedLegacyWorkbooks }
   } catch (error) {
     logger.warn('Failed to copy UI attachments into the Agent workspace', error as Error)
     return {
@@ -1382,7 +1390,8 @@ const saveUpdatesToDB = async (
   messageId: string,
   topicId: string,
   messageUpdates: Partial<Message>, // 需要更新的消息字段
-  blocksToUpdate: MessageBlock[] // 需要更新/创建的块
+  blocksToUpdate: MessageBlock[], // 需要更新/创建的块
+  terminal = false
 ) => {
   try {
     const messageDataToSave: Partial<Message> & Pick<Message, 'id' | 'topicId'> = {
@@ -1390,10 +1399,21 @@ const saveUpdatesToDB = async (
       topicId,
       ...messageUpdates
     }
-    await updateExistingMessageAndBlocksInDB(messageDataToSave, blocksToUpdate)
+    if (terminal) {
+      await Promise.all(
+        blocksToUpdate.map(({ id }) => {
+          cancelThrottledBlockUpdate(id)
+          return throttledBlockWrites.get(id)
+        })
+      )
+      await dbService.updateMessageAndBlocks(topicId, messageDataToSave, blocksToUpdate)
+    } else {
+      await updateExistingMessageAndBlocksInDB(messageDataToSave, blocksToUpdate)
+    }
   } catch (error) {
     logger.error(`[DB Save Updates] Failed for message ${messageId}:`, error as Error)
     recordDiagnostic(messageId, 'storage', 'failed', { error })
+    if (terminal) throw error
   }
 }
 
@@ -1513,7 +1533,8 @@ const fetchAndProcessAgentResponseImpl = async (
           logger.warn(`Failed to extract ${file.origin_name} for Agent input`, error as Error)
           throw error
         }
-      }
+      },
+      uiAttachments.copiedLegacyWorkbooks
     )
     const failedImageOcrContext = await buildAgentFailedImageOcrContext(
       topicId,

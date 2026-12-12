@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 
 import { applyAutomationProfile } from '../../automation/profile'
 import { buildOpenCodeConfig, buildOpenCodeEnvironment } from '../config'
+import { SCREEN_QUERY_AGENT } from '../instructions'
 
 const session = {
   id: 'session-new',
@@ -53,6 +54,11 @@ describe('OpenCode isolated model config', () => {
     expect(evaluate(off.permissions, 'mcp__desktop__click')).toBe('deny')
     expect(off.agents.general.system).not.toContain('mcp__desktop_*')
     const enabled = buildOpenCodeConfig({ ...input, desktopControlEnabled: true })
+    const screenPermissions = enabled.agents[SCREEN_QUERY_AGENT]?.permissions ?? []
+    expect(off.agents).not.toHaveProperty(SCREEN_QUERY_AGENT)
+    expect(evaluate(screenPermissions, 'mcp__desktop__get_screen_size')).toBe('allow')
+    for (const tool of ['execute', 'shell', 'mcp__desktop__click', 'mcp__desktop__list_windows'])
+      expect(evaluate(screenPermissions, tool)).toBe('deny')
     expect(enabled.mcp?.servers.mcp__desktop_).toMatchObject({
       url: 'http://127.0.0.1:3000/v1/desktop/session-new/mcp',
       codemode: false,

@@ -82,11 +82,11 @@ export class ApiServer {
     server.setTimeout(0)
   }
 
-  async stop(): Promise<void> {
-    return this.exclusive(() => this.stopInternal())
+  async stop({ closeActiveConnections = false } = {}): Promise<void> {
+    return this.exclusive(() => this.stopInternal(closeActiveConnections))
   }
 
-  private async stopInternal(): Promise<void> {
+  private async stopInternal(closeActiveConnections = false): Promise<void> {
     const server = this.server
     if (!server) return
 
@@ -96,6 +96,7 @@ export class ApiServer {
         if (this.server === server) this.server = null
         resolve()
       })
+      if (closeActiveConnections) server.closeAllConnections()
     })
   }
 

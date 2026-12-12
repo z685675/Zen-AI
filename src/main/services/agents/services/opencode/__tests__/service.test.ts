@@ -81,6 +81,7 @@ let loopMode:
   | 'empty-result'
   | 'started-continuation'
   | 'invalid-arguments'
+  | 'wrong-browser-route'
   | undefined
 let continuationStatus: 'busy' | 'retry' | 'idle' = 'busy'
 const loopError = {
@@ -534,14 +535,31 @@ async function* fixtureEvents(signal: AbortSignal) {
         type: 'permission.asked',
         properties: { id: 'per-sibling', sessionID: 'native', permission: 'edit', metadata: {} }
       }
-    yield {
-      type: 'permission.asked',
-      properties: {
-        id: 'per-loop',
-        sessionID: 'native',
-        permission: 'doom_loop',
-        metadata: { tool: loopMode === 'invalid-arguments' ? 'mcp__assistant__web_search' : 'search', input: {} },
-        patterns: ['search']
+    if (loopMode === 'wrong-browser-route') {
+      for (const command of ['start https://example.com', 'explorer https://example.com']) {
+        yield {
+          type: 'message.part.updated',
+          properties: {
+            part: {
+              ...backgroundPart,
+              id: command,
+              callID: command,
+              tool: 'shell',
+              state: { status: 'completed', input: { command }, output: '' }
+            }
+          }
+        }
+      }
+    } else {
+      yield {
+        type: 'permission.asked',
+        properties: {
+          id: 'per-loop',
+          sessionID: 'native',
+          permission: 'doom_loop',
+          metadata: { tool: loopMode === 'invalid-arguments' ? 'mcp__assistant__web_search' : 'search', input: {} },
+          patterns: ['search']
+        }
       }
     }
     await new Promise((resolve) => setImmediate(resolve))
@@ -1355,6 +1373,20 @@ describe('OpenCode adapter turn lifecycle', () => {
     expect(body.parts[0].text).toContain('ONE corrected tool call')
     expect(body.parts[0].text).toContain('Verified paper DOI:123')
     expect(mocks.diagnostic.mock.calls.some((call) => call[2] === 'invalid-tool-loop-skipped')).toBe(true)
+  })
+  it('redirects repeated native shell calls for an explicitly requested built-in browser task', async () => {
+    loopMode = 'wrong-browser-route'
+    const events = await run(new AbortController(), '帮我用内置浏览器打开 example.com 看看')
+    expect(events.at(-1)?.type).toBe('complete')
+    expect(request).toHaveBeenCalledWith('/api/session/native/interrupt', 'POST', undefined, expect.any(AbortSignal))
+    expect(request.mock.calls.filter(([route]) => route.match(/\/(?:prompt|synthetic)$/))).toHaveLength(2)
+    expect(body.parts[0].text).toContain('tools.mcp__browser_.open')
+    expect(mocks.diagnostic).toHaveBeenCalledWith(
+      undefined,
+      'runtime',
+      'tool-routing-loop-skipped',
+      expect.objectContaining({ toolName: 'bash' })
+    )
   })
   it.each(['no-window', 'provider-error'] as const)(
     'does not treat %s as a user instruction to continue',

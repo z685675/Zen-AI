@@ -130,7 +130,7 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
     return cleanedBlockIds
   }
 
-  return {
+  const callbacks = {
     onLLMResponseCreated: async () => {
       const baseBlock = createBaseMessageBlock(assistantMsgId, MessageBlockType.UNKNOWN, {
         status: MessageBlockStatus.PROCESSING
@@ -380,27 +380,6 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
           blockManager.smartBlockUpdate(possibleBlockId, changes, blockManager.lastBlockType!, true)
         }
 
-        const duration = Date.now() - startTime
-        const content = getMainTextContent(finalAssistantMsg)
-
-        const timeOut = duration > 30 * 1000
-        // 发送长时间运行消息的成功通知
-        if (!isNewAssistantAgentId(assistant.id) && ((!isOnHomePage() && timeOut) || (!isFocused() && timeOut))) {
-          await notificationService.send({
-            id: uuid(),
-            type: 'success',
-            title: i18n.t('notification.assistant'),
-            message: content.length > 50 ? content.slice(0, 47) + '...' : content,
-            silent: false,
-            timestamp: Date.now(),
-            source: 'assistant',
-            channel: 'system'
-          })
-        }
-
-        // 更新topic的name
-        void autoRenameTopic(assistant, topicId)
-
         // 处理usage估算
         // For OpenRouter, always use the accurate usage data from API, don't estimate
         const isOpenRouter = assistant.model?.provider === 'openrouter'
@@ -440,6 +419,9 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
 
       const messageUpdates = {
         status,
+        ...(completedState.messages.entities[assistantMsgId]?.blocks && {
+          blocks: completedState.messages.entities[assistantMsgId].blocks
+        }),
         metrics: response?.metrics,
         usage: response?.usage,
         updatedAt: responseTiming.finishedAt,
@@ -448,6 +430,13 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
           responseTiming
         }
       }
+      try {
+        await saveUpdatesToDB(assistantMsgId, topicId, messageUpdates, finalBlocksToSave, true)
+      } catch (error) {
+        terminalStatus = null
+        await callbacks.onError(error as AISDKError)
+        return
+      }
       dispatch(
         newMessagesActions.updateMessage({
           topicId,
@@ -455,7 +444,27 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
           updates: messageUpdates
         })
       )
-      await saveUpdatesToDB(assistantMsgId, topicId, messageUpdates, finalBlocksToSave)
+      if (status === AssistantMessageStatus.SUCCESS) {
+        void autoRenameTopic(assistant, topicId)
+        if (
+          finalAssistantMsg &&
+          !isNewAssistantAgentId(assistant.id) &&
+          Date.now() - startTime > 30_000 &&
+          (!isOnHomePage() || !isFocused())
+        ) {
+          const content = getMainTextContent(finalAssistantMsg)
+          void notificationService.send({
+            id: uuid(),
+            type: 'success',
+            title: i18n.t('notification.assistant'),
+            message: content.length > 50 ? content.slice(0, 47) + '...' : content,
+            silent: false,
+            timestamp: Date.now(),
+            source: 'assistant',
+            channel: 'system'
+          })
+        }
+      }
       if (
         isNewAssistantAgentId(assistant.id) &&
         (status === AssistantMessageStatus.SUCCESS || status === AssistantMessageStatus.ERROR)
@@ -477,4 +486,5 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
       logger.debug('onComplete finished')
     }
   }
+  return callbacks
 }

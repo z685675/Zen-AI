@@ -412,6 +412,10 @@
         "failed": "获取智能体列表失败"
       }
     },
+    "pptxDelivery": {
+      "completed": "已生成并验证 `{{file}}`。",
+      "failed": "未能交付所请求的可编辑 PowerPoint。"
+    },
     "reorder": {
       "error": {
         "failed": "智能体排序失败"

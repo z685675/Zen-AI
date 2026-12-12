@@ -1,4 +1,5 @@
-import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { createServer, get, type IncomingMessage, type ServerResponse } from 'node:http'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,7 +12,16 @@ vi.mock('../config', () => ({
     reload: vi.fn(async () => ({}))
   }
 }))
-vi.mock('../app', () => ({ app: (_req: unknown, res: any) => res.end('owned-fixture') }))
+vi.mock('../app', () => ({
+  app: (req: IncomingMessage, res: ServerResponse) => {
+    if (req.url === '/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.flushHeaders()
+      return
+    }
+    res.end('owned-fixture')
+  }
+}))
 vi.mock('../../services/WindowService', () => ({ windowService: { getMainWindow: () => null } }))
 
 beforeEach(() => {
@@ -70,6 +80,29 @@ describe('local API server lifecycle serialization', () => {
     } finally {
       await server.stop()
       await new Promise<void>((resolve) => blocker.close(() => resolve()))
+    }
+  })
+
+  it('closes an active event stream when the application shuts down', async () => {
+    const reservation = createServer()
+    await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve))
+    const port = (reservation.address() as { port: number }).port
+    await new Promise<void>((resolve) => reservation.close(() => resolve()))
+    vi.mocked(config.load).mockResolvedValueOnce({ port, host: '127.0.0.1' } as any)
+    const server = new ApiServer()
+    await server.start()
+    const request = get(`http://127.0.0.1:${port}/events`)
+    try {
+      const [response] = (await once(request, 'response')) as [IncomingMessage]
+      const disconnected = new Promise<void>((resolve) => response.once('close', resolve))
+      response.on('error', () => {})
+      const stopped = server.stop({ closeActiveConnections: true })
+      await expect.poll(() => response.destroyed, { timeout: 1000 }).toBe(true)
+      await Promise.all([disconnected, stopped])
+      expect(server.isRunning()).toBe(false)
+    } finally {
+      request.destroy()
+      await server.stop()
     }
   })
 })

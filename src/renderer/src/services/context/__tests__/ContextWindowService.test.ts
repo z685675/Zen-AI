@@ -305,6 +305,11 @@ describe('ContextWindowService', () => {
 
   it('recognizes common upstream context-limit errors without matching normal failures', () => {
     expect(isContextCapacityError(new Error('context_length_exceeded: maximum context length reached'))).toBe(true)
+    expect(
+      isContextCapacityError(
+        new Error('request (31316 tokens) exceeds the available context size (16384 tokens), try increasing it')
+      )
+    ).toBe(true)
     expect(isContextCapacityError({ message: '请求超过上下文长度限制' })).toBe(true)
     expect(isContextCapacityError(new Error('401 invalid API key'))).toBe(false)
     expect(isContextCapacityError(new Error('413 Request too large'))).toBe(false)
