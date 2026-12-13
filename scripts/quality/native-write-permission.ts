@@ -202,7 +202,7 @@ async function createFixturePermissionGuard(
     assert.equal(tool.tool?.type, 'provider', 'Permission no longer matches a native tool')
     if (!allowWrite) {
       assert.equal(pending[0].toolName, request.toolName, 'Permission tool name changed before denial')
-      await card.getByRole('button', { name: /^(取\s*消|Cancel)$/i }).click({ timeout: 5000 })
+      await card.getByRole('button', { name: /^(拒\s*绝|Deny|取\s*消|Cancel)$/i }).click({ timeout: 5000 })
       // A submitting-deny state is not acknowledgement. A failed response must
       // not be reported as a denial or trigger an additional model request.
       await page.waitForFunction(

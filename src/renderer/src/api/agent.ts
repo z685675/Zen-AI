@@ -92,7 +92,8 @@ export class AgentApiClient {
   }
 
   private get agentsBase() {
-    const prefix = this.workspace === 'opencode' ? 'new-assistant/' : this.workspace === 'dsh' ? 'dsh-preview/' : ''
+    if (this.workspace === 'dsh') throw new Error('Retired assistant workspace')
+    const prefix = this.workspace === 'opencode' ? 'new-assistant/' : ''
     return `/${this.apiVersion}/${prefix}agents`
   }
 

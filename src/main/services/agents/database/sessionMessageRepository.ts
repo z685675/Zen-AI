@@ -57,8 +57,8 @@ class AgentMessageRepository extends BaseService {
       .from(sessionsTable)
       .where(eq(sessionsTable.id, sessionId))
       .limit(1)
-    if (activeAssistantOnly) assertAssistantExecutionAllowed(session?.agentId)
     if (session?.agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
+    if (activeAssistantOnly) assertAssistantExecutionAllowed(session?.agentId)
     return session?.agentId
   }
 

@@ -1,5 +1,5 @@
-import { loggerService } from '@logger'
 import { MESSAGE_STREAM_TIMEOUT_MS } from '@main/apiServer/config/timeouts'
+import { apiLogger } from '@main/apiServer/logging'
 import {
   createStreamAbortController,
   STREAM_TIMEOUT_REASON,
@@ -18,7 +18,7 @@ import { isNewAssistantAgentId } from '@shared/config/agents'
 import { sanitizeDiagnostic } from '@shared/diagnostics'
 import type { Request, Response } from 'express'
 
-const logger = loggerService.withContext('ApiServerMessagesHandlers')
+const logger = apiLogger('ApiServerMessagesHandlers')
 
 const errorEvent = (error: unknown, type = 'stream_error', code = 'stream_processing_failed') => {
   const details = serializeAgentStreamError(error, 'Stream processing error')
@@ -99,7 +99,6 @@ export const createMessage = async (req: Request, res: Response): Promise<void> 
     const messageData = req.body
 
     logger.info('Creating streaming message', { agentId, sessionId })
-    logger.debug('Streaming message payload', { messageData })
 
     // Set SSE headers
     res.setHeader('Content-Type', 'text/event-stream')

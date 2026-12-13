@@ -29,7 +29,7 @@ function TitlebarActions() {
   const { preset, setPreset, settedTheme, setTheme } = useTheme()
   const searchShortcut = useShortcutDisplay('search_message')
   const [appearanceOpen, setAppearanceOpen] = useState(false)
-  const isAgentRoute = pathname === '/new-assistant' || pathname === '/internal-assistant'
+  const isAgentRoute = pathname === '/new-assistant'
   const searchLabel = isAgentRoute ? t('agent.session.search.placeholder') : t('chat.assistant.search.placeholder')
   const searchTooltip = searchShortcut ? `${searchLabel} (${searchShortcut})` : searchLabel
   const presetName =
@@ -37,10 +37,6 @@ function TitlebarActions() {
   const appearanceTooltip = `${t('settings.theme.preset.title')} · ${presetName}`
 
   const handleOpenSearch = () => {
-    if (pathname === '/internal-assistant') {
-      void AgentSearchPopup.show('dsh')
-      return
-    }
     if (pathname === '/new-assistant') {
       const workspace = new URLSearchParams(search).get('history') === 'legacy' ? 'legacy' : 'opencode'
       void AgentSearchPopup.show(workspace)
@@ -178,9 +174,7 @@ export function AppShell({ children }: PropsWithChildren) {
   const { collapsed, toggleSidebar, setTitleSlot } = shell
   const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose
   const toggleLabel = collapsed ? t('navbar.show_sidebar') : t('navbar.hide_sidebar')
-  const showMcpStatus =
-    activedMcpServers.length > 0 &&
-    (pathname === '/' || pathname === '/new-assistant' || pathname === '/internal-assistant')
+  const showMcpStatus = activedMcpServers.length > 0 && (pathname === '/' || pathname === '/new-assistant')
   const desktopLeaseActive = Boolean(desktopControl.status?.activeLease)
   const showDesktopStop = desktopLeaseActive || desktopControl.stopFailed
   const desktopShortcutLabel = formatDesktopShortcut(

@@ -11,6 +11,7 @@ import { AssistantMessageStatus, type Message, MessageBlockStatus, MessageBlockT
 import { isUserStoppedMessage } from '@renderer/utils/agentCancellation'
 import { CheckCircle, TriangleAlert } from 'lucide-react'
 import { type FC, useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 type Props = {
@@ -25,6 +26,7 @@ type AgentTaskStatus = {
 const COMPLETED_VISIBLE_MS = 3600
 
 const AgentTaskStatusBar: FC<Props> = ({ topicId }) => {
+  const { t } = useTranslation()
   const workspace = useAgentWorkspace()
   const [nativeStatus, setNativeStatus] = useState<string | undefined>()
   useEffect(() => {
@@ -153,7 +155,14 @@ const AgentTaskStatusBar: FC<Props> = ({ topicId }) => {
     recentlyCompleted
   ])
 
-  // New assistant progress lives next to the actual reply, not the composer.
+  if (workspace === 'opencode' && isRunning && !wasStopped && !latestAssistantBlocks.length) {
+    return (
+      <StatusContainer $tone="running" role="status">
+        <LoadingIcon />
+        <StatusText>{nativeStatus || t('new_assistant.working')}</StatusText>
+      </StatusContainer>
+    )
+  }
   // A manual stop already has one neutral transcript notice.
   if (workspace !== 'legacy' || wasStopped || !status || (!isRunning && !recentlyCompleted)) {
     return null

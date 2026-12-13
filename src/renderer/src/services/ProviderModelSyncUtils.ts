@@ -41,10 +41,18 @@ export const getProviderContextHealthFingerprint = (provider: Provider): string 
   })
 
 export const normalizeSyncedModel = (provider: Provider, model: Model): Model => {
+  const endpoint = getEffectiveModelEndpointType(model, provider)
+  // Do not persist a guessed Chat default as a user selection on a multi-protocol gateway.
+  const autoSelect =
+    provider.type === 'new-api' &&
+    !model.endpoint_type &&
+    (endpoint === 'openai' || model.supported_endpoint_types?.length !== 1) &&
+    endpoint !== 'image-generation' &&
+    endpoint !== 'openai-video'
   return {
     ...model,
     provider: provider.id,
-    endpoint_type: getEffectiveModelEndpointType(model, provider),
+    endpoint_type: autoSelect ? undefined : endpoint,
     supported_text_delta: !isNotSupportTextDeltaModel(model)
   }
 }
@@ -52,15 +60,25 @@ export const normalizeSyncedModel = (provider: Provider, model: Model): Model =>
 const mergeExistingModelMetadata = (
   existingModel: Model,
   remoteModel: Model,
-  remoteDeclaresEndpoint: boolean
+  remoteDeclaresEndpoint: boolean,
+  gateway: boolean
 ): Model => {
+  // Legacy profiles have no selection provenance. Preserve a stored text endpoint
+  // rather than resetting a manual choice when the remote list changes order.
+  const keepSelection =
+    gateway &&
+    existingModel.endpoint_type &&
+    ['openai', 'openai-response', 'gemini', 'anthropic'].includes(existingModel.endpoint_type) &&
+    remoteModel.endpoint_type !== 'image-generation' &&
+    remoteModel.endpoint_type !== 'openai-video'
   const preserveUserCapacity = existingModel.contextCapacitySource === 'user'
   return {
     ...remoteModel,
     capabilities: existingModel.capabilities ?? remoteModel.capabilities,
-    endpoint_type: remoteDeclaresEndpoint
-      ? (remoteModel.endpoint_type ?? existingModel.endpoint_type)
-      : (existingModel.endpoint_type ?? remoteModel.endpoint_type),
+    endpoint_type:
+      remoteDeclaresEndpoint && !keepSelection
+        ? (remoteModel.endpoint_type ?? existingModel.endpoint_type)
+        : (existingModel.endpoint_type ?? remoteModel.endpoint_type),
     supported_endpoint_types: remoteModel.supported_endpoint_types ?? existingModel.supported_endpoint_types,
     contextWindowTokens: preserveUserCapacity
       ? (existingModel.contextWindowTokens ?? remoteModel.contextWindowTokens)
@@ -130,7 +148,12 @@ export const mergeSyncedProviderModels = (
     .map((model) => {
       const remoteModel = remoteModelById.get(model.id)
       return remoteModel
-        ? mergeExistingModelMetadata(model, remoteModel, remoteEndpointDeclarations.get(remoteModel.id) === true)
+        ? mergeExistingModelMetadata(
+            model,
+            remoteModel,
+            remoteEndpointDeclarations.get(remoteModel.id) === true,
+            provider.type === 'new-api'
+          )
         : model
     })
 

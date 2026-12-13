@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { getAgentProtocolBridgeTarget, shouldUseAgentProtocolBridge } from '../protocol'
+import { getAgentProtocolBridgeTarget, modelDeclaresAnthropicProtocol, shouldUseAgentProtocolBridge } from '../protocol'
 
 describe('Agent protocol bridge policy', () => {
   it('uses the native Gemini adapter for Gemini providers', () => {
@@ -31,12 +31,25 @@ describe('Agent protocol bridge policy', () => {
     ).toBe('openai-responses')
   })
 
-  it('uses the provider default when a gateway reports multiple supported protocols', () => {
-    const provider = { id: 'mixed-panel', type: 'new-api' }
-    const model = { id: 'claude-opus-4-6', supported_endpoint_types: ['anthropic', 'openai'] }
-
-    expect(getAgentProtocolBridgeTarget(provider, model)).toBe('openai-chat')
-    expect(shouldUseAgentProtocolBridge(provider, model)).toBe(true)
+  it.each([
+    ['claude-opus', ['openai', 'anthropic', 'openai-response'], undefined],
+    ['vendor/Claude-5', ['anthropic', 'openai'], undefined],
+    ['gemini-4-hydrogen', ['openai-response', 'gemini', 'openai'], 'gemini'],
+    ['vendor/gemini-4', ['openai'], 'openai-chat'],
+    ['alias', ['openai', 'openai-response'], 'openai-responses'],
+    ['qwen3', ['openai'], 'openai-chat'],
+    ['gpt-test', ['openai-response'], 'openai-responses'],
+    ['claude-opus', ['openai'], 'openai-chat']
+  ] as const)('selects advertised protocols on new-api for %s', (id, supported, target) => {
+    const provider = { type: 'new-api' }
+    const model = { id, supported_endpoint_types: [...supported] }
+    expect(getAgentProtocolBridgeTarget(provider, model)).toBe(target)
+    expect(modelDeclaresAnthropicProtocol(model, provider)).toBe(target === undefined)
+    expect(shouldUseAgentProtocolBridge(provider, model)).toBe(target !== undefined)
+    expect(getAgentProtocolBridgeTarget(provider, { ...model, endpoint_type: 'openai' })).toBe('openai-chat')
+    expect(getAgentProtocolBridgeTarget(provider, { ...model, endpoint_type: 'openai-response' })).toBe(
+      'openai-responses'
+    )
   })
 
   it('keeps an explicitly selected Anthropic endpoint on the direct Claude Code path', () => {

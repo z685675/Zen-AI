@@ -1,25 +1,29 @@
 import path from 'node:path'
 
+import type { PackageApproval } from '@main/services/python/ManagedPythonPackages'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { app } from 'electron'
 
+import type { AssistantDelivery } from './assistantDelivery'
 import { type AssistantFileWriteObserver, backupAssistantFile, prepareAssistantFileCopy } from './assistantFileSafety'
 import { LITERATURE_TOOLS, readPaper, searchLiterature } from './assistantLiterature'
+import type { AssistantStudio } from './assistantMediaTools'
 import { READ_WEBPAGE_TOOL, readAssistantWebpage } from './assistantReadWebpage'
 import { searchAssistantWeb } from './assistantWebSearch'
 
-export type AssistantPptxDelivery = { path: string; format: 'pptx'; size: number; verified: true }
-
 export type AssistantProductOptions = {
   workspace: string
+  approvePackages?: PackageApproval
+  imageStudio?: AssistantStudio
   temporaryDirectory?: string
   signal?: AbortSignal
   readOnly?: boolean
   vision?: boolean
   allowedTools?: readonly string[]
+  onStage?: (name: string, input?: unknown) => void
   onTool?: (name: string, durationMs: number, failed: boolean) => void
   onFileWrite?: AssistantFileWriteObserver
-  onPptxExport?: (file: AssistantPptxDelivery) => void
+  onDelivery?: (delivery: AssistantDelivery) => void
   onFileBackup?: (file: string, backup: string) => Promise<void>
   onFilesPresented?: (files: string[]) => Promise<void>
   readNativeSkills: (signal?: AbortSignal) => Promise<Array<{ name: string; description?: string; location?: string }>>

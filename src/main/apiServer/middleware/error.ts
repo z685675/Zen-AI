@@ -1,8 +1,7 @@
+import { apiLogger } from '@main/apiServer/logging'
 import type { NextFunction, Request, Response } from 'express'
 
-import { loggerService } from '../../services/LoggerService'
-
-const logger = loggerService.withContext('ApiServerErrorHandler')
+const logger = apiLogger('ApiServerErrorHandler')
 
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
 export const errorHandler = (err: Error, _req: Request, res: Response, _next: NextFunction) => {

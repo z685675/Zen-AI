@@ -1,6 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import type { MessageCreateParams, RawMessageStreamEvent } from '@anthropic-ai/sdk/resources'
-import { loggerService } from '@logger'
+import { apiLogger } from '@main/apiServer/logging'
 import anthropicService from '@main/services/AnthropicService'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
 import { buildClaudeCodeSystemMessage, getSdkClient } from '@shared/anthropic'
@@ -8,7 +8,7 @@ import { diagnosticFetch } from '@shared/diagnostics'
 import type { Provider } from '@types'
 import type { Response } from 'express'
 
-const logger = loggerService.withContext('MessagesService')
+const logger = apiLogger('MessagesService')
 const EXCLUDED_FORWARD_HEADERS: ReadonlySet<string> = new Set([
   'host',
   'x-api-key',
@@ -212,9 +212,7 @@ export class MessagesService {
       logger.error('Stream error', {
         error: streamError,
         provider: provider.id,
-        model: request.model,
-        apiHost: provider.apiHost,
-        anthropicApiHost: provider.anthropicApiHost
+        model: request.model
       })
       writeSse(undefined, {
         type: 'error',
@@ -301,8 +299,6 @@ export class MessagesService {
 
     logger.info('Processing anthropic messages request', {
       provider: provider.id,
-      apiHost: provider.apiHost,
-      anthropicApiHost: provider.anthropicApiHost,
       model: anthropicRequest.model,
       stream: !!anthropicRequest.stream,
       // systemPrompt: JSON.stringify(!!request.system),

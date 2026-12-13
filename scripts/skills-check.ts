@@ -2,6 +2,7 @@ import { execSync } from 'child_process'
 import * as fs from 'fs'
 import * as path from 'path'
 
+import { validatePacks } from './skill-packs'
 import {
   AGENTS_SKILLS_DIR,
   AGENTS_SKILLS_GITIGNORE,
@@ -157,4 +158,5 @@ function main() {
   console.log(`skills:check passed (${skillNames.length} public skill${skillNames.length === 1 ? '' : 's'})`)
 }
 
+console.log('Validated assistant packs:', validatePacks())
 main()

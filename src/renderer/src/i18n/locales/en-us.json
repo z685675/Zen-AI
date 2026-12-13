@@ -965,12 +965,22 @@
     "empty": "No registered outputs in this conversation yet.",
     "entry": "Outputs · {{count}}",
     "folder": "Folder",
+    "html": "3D / HTML",
+    "image": "Image",
     "locate": "Go to response",
     "missing": "File moved or deleted",
+    "model": "CAD / 3D",
+    "modified": "Modified {{time}}",
     "no_match": "No matching outputs.",
     "notice": "Only outputs registered by successful file tools in this conversation are listed. These are shortcuts, not copies; moved or deleted files may no longer open.",
     "open": "Open file",
     "open_folder": "Open folder",
+    "open_preview": "Open preview",
+    "preview": "Quick preview",
+    "preview_error": "Cannot preview this image. Check its format and workspace permissions.",
+    "preview_large": "Image exceeds 20 MB. Open the file to view it.",
+    "recovered": "The task ended early. This file was saved for review and may be incomplete.",
+    "recovered_entry": "Recovered files ({{count}})",
     "reveal": "Open containing folder",
     "search": "Search name or path",
     "source": "Latest source: turn {{turn}} · registered in {{count}} responses",
@@ -1006,6 +1016,11 @@
     "cancelButton": "Keep original",
     "confirmButton": "Allow update (auto-backup)",
     "detail": "• Allow update: saves a verified backup first (restorable anytime), then updates the file.\n• Keep original: leaves the file unchanged; you can ask the assistant to save a new copy instead.",
+    "installAllow": "Install",
+    "installCancel": "Cancel",
+    "installOffline": "Use only cached wheels and their dependencies in an isolated Python directory.",
+    "installOnline": "Download wheels and their dependencies into an isolated Python directory. Third-party code runs with your permissions.",
+    "installQuestion": "Allow the assistant to install Python packages?",
     "message": "Zen AI is working on your task and wants to update \"{{fileName}}\"",
     "pathLabel": "Location: ",
     "title": "Zen AI wants to update an existing file"
@@ -2587,6 +2602,8 @@
     "errors": "Errors",
     "fallback": {
       "check_results": "Check any existing files or results before continuing to avoid repeating completed actions.",
+      "content_description": "Try simplifying your request or switching to another model.",
+      "content_title": "The model blocked this response for safety reasons",
       "description": "Please try again once, or switch to another available model and retry. If the issue persists, export the diagnostic package and send it to your administrator for assistance.",
       "reply_title": "This reply could not be completed",
       "task_title": "This task could not be completed"
@@ -3684,9 +3701,12 @@
     "provider_settings": "Go to provider settings"
   },
   "new_assistant": {
+    "attachment_unavailable": "- {{name}} (Copy failed. Check workspace permissions or upload again to inspect the original layout.)",
+    "checking_formulas": "Checking spreadsheet formulas",
     "clear_failed": "Unable to clear native memory. Stop the task and try again.",
     "compacting": "Compacting conversation context",
     "connecting": "Connecting to the new assistant",
+    "creating_slides": "Creating the presentation",
     "deliverables": "Files and folders",
     "elapsed": "{{seconds}}s elapsed",
     "history": {
@@ -3696,6 +3716,7 @@
     },
     "memory_notice": "Independent native memory survives model changes. Retry, branching and individual deletion are supported; direct editing and bulk deletion are not yet supported.",
     "outputting": "The model is producing output",
+    "parallel_tasks": "Working on {{count}} subtasks…",
     "permission": {
       "allowAccess": "Allow access",
       "allowCall": "Allow tool",
@@ -3742,9 +3763,11 @@
       "title": "This task needs your confirmation"
     },
     "preparing": "Request received; preparing the task",
+    "reading_materials": "Reading materials",
     "responding": "Processing the response",
     "restoring": "Restoring this conversation",
     "retrying": "Service temporarily unavailable; retrying",
+    "reviewing_layout": "Rendering and checking the layout",
     "starting": "Starting the local assistant",
     "stop": "Stop",
     "stopped": "Stopped",
@@ -3754,7 +3777,8 @@
     "wait_hint": "This is taking longer than usual. No new output yet; you do not need to send it again. You can stop the task at any time.",
     "waiting_model": "Request sent; waiting for the model",
     "waiting_permission": "Waiting for tool approval",
-    "waiting_response": "Task submitted; waiting for the assistant"
+    "waiting_response": "Task submitted; waiting for the assistant",
+    "working": "Working on your request"
   },
   "notes": {
     "auto_rename": {
@@ -5902,25 +5926,6 @@
         "label": "Target language",
         "russian": "Russian"
       }
-    },
-    "internalTesting": {
-      "deleteHistoryNotice": "Delete this turn and all later turns, including the corresponding assistant context?",
-      "description": "Uses the existing assistant interface with separate conversations and workspace. The runtime downloads on first use. Verify again after restarting the app.",
-      "downloadingInstaller": "Preparing the download tools…",
-      "downloadingNode": "Downloading the standalone runtime…",
-      "enter": "Open preview assistant",
-      "entry": "DSH preview assistant",
-      "installingRuntime": "Downloading and installing preview components. The first installation may take a few minutes…",
-      "lock": "Close preview",
-      "password": "Enter the preview password",
-      "passwordIncorrect": "Incorrect password. Please retry.",
-      "prepareFailed": "Could not prepare the runtime. Check your connection and retry.",
-      "preparing": "Preparing the preview runtime. The first download may take a few minutes…",
-      "title": "Internal testing",
-      "unlock": "Verify",
-      "unlocked": "Unlocked",
-      "validation": "Verify internal testing access",
-      "verifying": "Checking the runtime…"
     },
     "launch": {
       "onboot": "Start Automatically on Boot",

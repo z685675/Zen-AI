@@ -115,6 +115,9 @@ async function makeDeck(slides = 1, withBackground = false) {
 
 beforeEach(async () => {
   vi.resetAllMocks()
+  const pdf = await PDFDocument.create()
+  pdf.addPage().drawText('Final exported layout 2000')
+  vi.mocked(renderOfficeBufferToPdf).mockResolvedValue({ status: 'rendered', pdf: Buffer.from(await pdf.save()) })
   vi.stubEnv('ZEN_PPTX_HTML_ENGINE', '1')
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'zen-pptx-tools-'))
   workspace = path.join(root, 'workspace')
@@ -158,11 +161,14 @@ describe('HTML PPTX tools through Assistant MCP', () => {
 
   it('publishes verified editable output, numbers conflicts and registers the returned PPTX for delivery', async () => {
     const onFileWrite = vi.fn(async () => {})
-    const onPptxExport = vi.fn()
-    const client = await connect({ onFileWrite, onPptxExport })
+    const onDelivery = vi.fn()
+    const client = await connect({ vision: true, onFileWrite, onDelivery })
     const args = { html_path: 'deck.html', output_path: 'result.pptx' }
     const first = await client.call(exportPptx, args)
     expect(first.isError, JSON.stringify(first.data)).toBeFalsy()
+    expect(first.content[1]).toMatchObject({ type: 'image' })
+    expect(first.data.rendered_previews[0].path).toContain('.zen-verify')
+    expect((await fs.stat(first.data.rendered_previews[0].path)).size).toBeGreaterThan(1000)
     expect(first.data).toMatchObject({
       status: 'created',
       path: path.join(workspace, 'result.pptx'),
@@ -175,11 +181,16 @@ describe('HTML PPTX tools through Assistant MCP', () => {
     const second = await client.call(exportPptx, args)
     expect(second.data.path).toBe(path.join(workspace, 'result (1).pptx'))
     expect(onFileWrite).toHaveBeenCalledWith(second.data.path)
-    expect(onPptxExport).toHaveBeenLastCalledWith({
-      path: second.data.path,
-      format: 'pptx',
-      size: second.data.size,
-      verified: true
+    expect(onDelivery).toHaveBeenLastCalledWith({
+      htmlExport: true,
+      files: [
+        {
+          path: second.data.path,
+          format: 'pptx',
+          size: second.data.size,
+          verified: true
+        }
+      ]
     })
     const delivery = await client.call('present_files', { file_paths: [second.data.path], final: true })
     expect(delivery.isError).toBeFalsy()
@@ -280,4 +291,53 @@ describe('HTML PPTX tools through Assistant MCP', () => {
     expect(linked.data.reference_preview.preview_image_paths).toEqual([])
     expect(renderOfficeBufferToPdf).toHaveBeenCalledTimes(1)
   })
+})
+
+it('shares the two-repair budget across export and validation for the same file', async () => {
+  const client = await connect({ vision: false })
+  const args = { html_path: 'deck.html', output_path: 'deck.pptx' }
+  const first = await client.call(exportPptx, args)
+  expect(first.data.repairs_remaining).toBe(2)
+  expect(first.content).toHaveLength(1)
+  for (const count of [1, 0]) {
+    const checked = await client.call('validate_file', { file_path: first.data.path })
+    expect(checked.data.repairs_remaining).toBe(count)
+    expect(checked.data.rendered_previews).toHaveLength(1)
+  }
+  expect((await client.call(exportPptx, args)).isError).toBe(true)
+  expect(exportHtmlToPptxBuffer).toHaveBeenCalledTimes(1)
+})
+it('stops checks when no native renderer exists', async () => {
+  vi.mocked(renderOfficeBufferToPdf).mockResolvedValue({ status: 'unavailable', reason: 'no office' })
+  const client = await connect({ vision: true })
+  const args = { html_path: 'deck.html', output_path: 'deck.pptx' }
+  const output = await client.call(exportPptx, args)
+  expect(output.data.repairs_remaining).toBe(0)
+  expect(output.data.rendered_previews).toEqual([])
+  expect(output.data.verification.warnings.join(' ')).toContain('no office')
+  expect((await client.call(exportPptx, args)).isError).toBe(true)
+})
+
+it('preserves the actual image on a failed blank page check without publishing a deck', async () => {
+  const pdf = await PDFDocument.create()
+  pdf.addPage()
+  vi.mocked(renderOfficeBufferToPdf).mockResolvedValue({ status: 'rendered', pdf: Buffer.from(await pdf.save()) })
+  const client = await connect({ vision: true })
+  const result = await client.call(exportPptx, { html_path: 'deck.html', output_path: 'blank.pptx' })
+  expect(result.isError).toBe(true)
+  expect(result.data.reason).toContain('appears blank')
+  expect(result.content[1]).toMatchObject({ type: 'image' })
+  await expect(fs.stat(path.join(workspace, 'blank.pptx'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+it('bounds direct PDF preview pages, keeps readable PNGs and returns individual image blocks', async () => {
+  const pdf = await PDFDocument.create()
+  for (let i = 0; i < 6; i++) pdf.addPage().drawText('Readable PDF for offline preview')
+  await fs.writeFile(path.join(workspace, 'pages.pdf'), await pdf.save())
+  const client = await connect({ vision: true })
+  const result = await client.call('validate_file', { file_path: 'pages.pdf' })
+  expect(result.data.rendered_previews.map((p: { page: number }) => p.page)).toEqual([1, 2, 4, 6])
+  expect(result.content).toHaveLength(5)
+  const png = await fs.readFile(result.data.rendered_previews[0].path)
+  expect((await sharp(png).metadata()).width).toBeGreaterThanOrEqual(1200)
+  expect(png.length).toBeLessThanOrEqual(1536 * 1024)
 })

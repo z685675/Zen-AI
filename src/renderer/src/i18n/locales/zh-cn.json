@@ -965,12 +965,22 @@
     "empty": "本会话暂无已登记成果。",
     "entry": "成果 · {{count}}",
     "folder": "文件夹",
+    "html": "三维 / HTML",
+    "image": "图片",
     "locate": "查看对应回答",
     "missing": "文件已移动或删除",
+    "model": "工程模型",
+    "modified": "修改于 {{time}}",
     "no_match": "没有匹配的成果。",
     "notice": "仅汇总本会话中成功文件工具登记的成果。这些是快捷入口，不是文件副本；文件被移动或删除后可能无法打开。",
     "open": "打开文件",
     "open_folder": "打开文件夹",
+    "open_preview": "打开预览",
+    "preview": "快速预览",
+    "preview_error": "无法预览此图片，请检查文件格式和工作区权限。",
+    "preview_large": "图片超过 20 MB，请打开文件查看。",
+    "recovered": "任务未完整结束，已保留此文件供查看，内容可能不完整。",
+    "recovered_entry": "含中断保留文件（{{count}}）",
     "reveal": "打开文件所在文件夹",
     "search": "搜索文件名称或路径",
     "source": "最近来源：第 {{turn}} 轮 · 共 {{count}} 条回答登记",
@@ -1006,6 +1016,11 @@
     "cancelButton": "保留原文件",
     "confirmButton": "允许更新（自动备份）",
     "detail": "• 点击「允许更新」：系统会先自动备份原文件（可随时恢复），再写入新内容。\n• 点击「保留原文件」：不会修改原文件，你也可以让助手另存为新文件。",
+    "installAllow": "允许安装",
+    "installCancel": "取消",
+    "installOffline": "仅使用本地缓存，在隔离目录中安装以下包及其依赖。",
+    "installOnline": "将联网下载以下包及其依赖到隔离目录，第三方代码会以你的权限运行。",
+    "installQuestion": "允许助手安装 Python 扩展包吗？",
     "message": "Zen AI 正在执行你的任务，需要更新已有文件「{{fileName}}」",
     "pathLabel": "文件位置：",
     "title": "Zen AI 请求更新已有文件"
@@ -2587,6 +2602,8 @@
     "errors": "错误",
     "fallback": {
       "check_results": "若已有文件或其他结果，请先检查后再继续，避免重复执行。",
+      "content_description": "请简化任务说明，或切换其他模型后重试。",
+      "content_title": "当前模型触发了内容安全拦截",
       "description": "请先重试一次，或切换其他可用模型后再试。若仍无法完成，请导出诊断包并发送给管理员协助处理。",
       "reply_title": "本次回复未能完成",
       "task_title": "本次任务未能完成"
@@ -3684,9 +3701,12 @@
     "provider_settings": "跳转到服务商设置界面"
   },
   "new_assistant": {
+    "attachment_unavailable": "- {{name}}（无法复制到工作区，如需读取原始版式，请检查工作区权限或重新上传）",
+    "checking_formulas": "正在核验表格公式",
     "clear_failed": "未能清空原生会话记忆，请先停止任务后重试",
     "compacting": "正在整理会话上下文",
     "connecting": "正在连接新版助手",
+    "creating_slides": "正在生成演示文稿",
     "deliverables": "文件与文件夹",
     "elapsed": "已用时 {{seconds}} 秒",
     "history": {
@@ -3696,6 +3716,7 @@
     },
     "memory_notice": "使用独立的原生会话记忆，换模型仍保留历史。支持重试、分支和单条删除；暂不支持直接编辑或批量删除。",
     "outputting": "模型正在输出",
+    "parallel_tasks": "正在并行协作处理（{{count}} 个子任务）…",
     "permission": {
       "allowAccess": "允许访问",
       "allowCall": "允许调用",
@@ -3742,9 +3763,11 @@
       "title": "任务需要你的确认"
     },
     "preparing": "请求已收到，正在准备任务",
+    "reading_materials": "正在读取资料",
     "responding": "正在处理回复",
     "restoring": "正在恢复当前会话",
     "retrying": "服务暂时异常，正在重试",
+    "reviewing_layout": "正在渲染并检查版面",
     "starting": "正在启动本地助手",
     "stop": "停止",
     "stopped": "已停止",
@@ -3754,7 +3777,8 @@
     "wait_hint": "等待比平时稍长，目前还没有新的输出，无需重复发送；你可以随时停止任务。",
     "waiting_model": "请求已发出，正在等待模型响应",
     "waiting_permission": "等待你确认工具操作",
-    "waiting_response": "任务已提交，正在等待助手响应"
+    "waiting_response": "任务已提交，正在等待助手响应",
+    "working": "正在处理你的请求"
   },
   "notes": {
     "auto_rename": {
@@ -5902,25 +5926,6 @@
         "label": "目标语言",
         "russian": "俄文"
       }
-    },
-    "internalTesting": {
-      "deleteHistoryNotice": "将删除这一轮及之后的对话，并同步清除助手的对应上下文。是否继续？",
-      "description": "沿用现有助手界面，会话和工作目录独立保存。首次进入需要下载内测运行环境；重新启动软件后需再次验证。",
-      "downloadingInstaller": "正在准备下载工具…",
-      "downloadingNode": "正在下载独立运行环境…",
-      "enter": "进入内测助手",
-      "entry": "DSH 内测助手",
-      "installingRuntime": "正在下载和安装内测组件，首次安装可能需要几分钟…",
-      "lock": "关闭内测",
-      "password": "请输入内测密码",
-      "passwordIncorrect": "密码不正确，请重试。",
-      "prepareFailed": "运行环境准备失败，请检查网络后重试。",
-      "preparing": "正在准备内测运行环境，首次下载可能需要几分钟…",
-      "title": "内测功能",
-      "unlock": "验证",
-      "unlocked": "已解锁",
-      "validation": "内测功能验证",
-      "verifying": "正在检查运行环境…"
     },
     "launch": {
       "onboot": "开机自动启动",

@@ -1,13 +1,13 @@
 import { createServer } from 'node:http'
 
-import { loggerService } from '@logger'
+import { apiLogger } from '@main/apiServer/logging'
 import { IpcChannel } from '@shared/IpcChannel'
 
 import { windowService } from '../services/WindowService'
 import { app } from './app'
 import { config } from './config'
 
-const logger = loggerService.withContext('ApiServer')
+const logger = apiLogger('ApiServer')
 
 const GLOBAL_REQUEST_TIMEOUT_MS = 5 * 60_000
 const GLOBAL_HEADERS_TIMEOUT_MS = GLOBAL_REQUEST_TIMEOUT_MS + 5_000

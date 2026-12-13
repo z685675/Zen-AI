@@ -42,7 +42,6 @@ import {
 import type { AgentModelField } from '../errors'
 import { invalidateAutomationSession } from './automation/bridge'
 import { builtinSlashCommands } from './claudecode/commands'
-import type { editDshNativeHistory } from './dsh/history'
 import {
   forgetSessionModelIntent,
   getManagedRecoveryInventory,
@@ -1049,22 +1048,7 @@ export class SessionService extends BaseService {
       throw new Error('New assistant session not found')
     const release = acquireSessionActivity(id, 'continuation')
     try {
-      if (agentId === DEFAULT_DSH_AGENT_ID) {
-        assertDshPreviewUnlocked()
-        const { readDshSessionHistory, replaceDshSessionHistory, resetDshSession } = await import(
-          '../../dshPreview/runtime'
-        )
-        const previous = await readDshSessionHistory(id)
-        await resetDshSession(id)
-        try {
-          const database = await this.getDatabase()
-          await database.delete(sessionMessagesTable).where(eq(sessionMessagesTable.session_id, id))
-        } catch (error) {
-          await replaceDshSessionHistory(id, previous.events)
-          throw error
-        }
-        return
-      }
+      if (agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
       await invalidateAutomationSession(id)
       const database = await this.getDatabase()
       const { archiveOpenCodeSession } = await import('./opencode/process')
@@ -1105,25 +1089,23 @@ export class SessionService extends BaseService {
       .from(sessionMessagesTable)
       .where(eq(sessionMessagesTable.session_id, id))
       .orderBy(asc(sessionMessagesTable.created_at), asc(sessionMessagesTable.id))
-    const dsh = agentId === DEFAULT_DSH_AGENT_ID
+    if (agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
     const { hasOpenCodeBinding, openCodeHistoryVersion, projectOpenCodeHistory, readOpenCodeRowMetadata } =
       await import('./opencode/storage')
-    const binding = dsh || (await hasOpenCodeBinding(id))
+    const binding = await hasOpenCodeBinding(id)
     const originals = new Map<string, (typeof rows)[number]>()
     const display = rows.map((row) => {
       const item = JSON.parse(row.content) as AgentPersistedMessage
       if (item.message?.id) originals.set(item.message.id, row)
-      return dsh ? item : projectOpenCodeHistory(item, id, openCodeHistoryVersion(row.metadata), binding)
+      return projectOpenCodeHistory(item, id, openCodeHistoryVersion(row.metadata), binding)
     })
     if (display.some((item) => !item.message?.id || !Array.isArray(item.blocks)))
       throw new Error('Display history is invalid')
     const selected = display.find((item) => item.message.id === messageId)
     if (!selected) throw new Error('Message not found')
-    if (!dsh && selected.message.providerMetadata?.legacyContinuation)
+    if (selected.message.providerMetadata?.legacyContinuation)
       throw new Error('Imported historical records are read-only; continue with a new message')
-    const editNativeHistory: (...args: Parameters<typeof editDshNativeHistory>) => Promise<unknown> = dsh
-      ? (await import('./dsh/history')).editDshNativeHistory
-      : (await import('./opencode/history')).editNativeHistory
+    const { editNativeHistory } = await import('./opencode/history')
     let target = session
     if (action === 'fork') {
       const created = await this.createSession(agentId, {
@@ -1138,72 +1120,60 @@ export class SessionService extends BaseService {
     try {
       if (action === 'fork') {
         releaseBranch = acquireSessionActivity(target.id, 'continuation')
-        if (dsh) {
-          const { forkDshSession } = await import('../../dshPreview/runtime')
-          await forkDshSession(id, target.id)
-        } else {
-          const { copyOpenCodeHistory } = await import('./opencode/process')
-          await copyOpenCodeHistory(id, target.id)
-        }
+        const { copyOpenCodeHistory } = await import('./opencode/process')
+        await copyOpenCodeHistory(id, target.id)
       }
-      await editNativeHistory(
-        target,
-        display,
-        messageId,
-        action,
-        async (items, nativeId) => {
-          const idMap = new Map<string, string>()
-          if (action === 'fork') {
-            for (const item of items) {
-              idMap.set(item.message.id, randomUUID())
-              for (const block of item.blocks) idMap.set(block.id, randomUUID())
-            }
+      await editNativeHistory(target, display, messageId, action, async (items, nativeId) => {
+        const idMap = new Map<string, string>()
+        if (action === 'fork') {
+          for (const item of items) {
+            idMap.set(item.message.id, randomUUID())
+            for (const block of item.blocks) idMap.set(block.id, randomUUID())
           }
-          const now = new Date().toISOString()
-          await database.transaction(async (tx) => {
-            const targetRows = eq(sessionMessagesTable.session_id, target.id)
-            await tx
-              .delete(sessionMessagesTable)
-              .where(
-                dsh || action === 'fork'
-                  ? targetRows
-                  : and(
-                      targetRows,
-                      sql`case when json_valid(${sessionMessagesTable.metadata}) then json_extract(${sessionMessagesTable.metadata}, '$.openCodeHistoryVersion') end is not 1`
-                    )
-              )
-            for (const item of items) {
-              const message = item.message
-              const original = originals.get(message.id)
-              const oldOpenCode = !dsh && message.providerMetadata?.legacyContinuation?.openCodeV1 === true
-              if (oldOpenCode && action !== 'fork') continue
-              if (action === 'fork') {
-                message.id = idMap.get(message.id)!
-                message.topicId = `agent-session:${target.id}`
-                message.askId = message.askId ? idMap.get(message.askId) : undefined
-                message.blocks = message.blocks.map((blockId) => idMap.get(blockId)!)
-                for (const block of item.blocks) {
-                  block.id = idMap.get(block.id)!
-                  block.messageId = message.id
-                }
+        }
+        const now = new Date().toISOString()
+        await database.transaction(async (tx) => {
+          const targetRows = eq(sessionMessagesTable.session_id, target.id)
+          await tx
+            .delete(sessionMessagesTable)
+            .where(
+              action === 'fork'
+                ? targetRows
+                : and(
+                    targetRows,
+                    sql`case when json_valid(${sessionMessagesTable.metadata}) then json_extract(${sessionMessagesTable.metadata}, '$.openCodeHistoryVersion') end is not 1`
+                  )
+            )
+          for (const item of items) {
+            const message = item.message
+            const original = originals.get(message.id)
+            const oldOpenCode = message.providerMetadata?.legacyContinuation?.openCodeV1 === true
+            if (oldOpenCode && action !== 'fork') continue
+            if (action === 'fork') {
+              message.id = idMap.get(message.id)!
+              message.topicId = `agent-session:${target.id}`
+              message.askId = message.askId ? idMap.get(message.askId) : undefined
+              message.blocks = message.blocks.map((blockId) => idMap.get(blockId)!)
+              for (const block of item.blocks) {
+                block.id = idMap.get(block.id)!
+                block.messageId = message.id
               }
-              await tx.insert(sessionMessagesTable).values({
-                session_id: target.id,
-                role: message.role,
-                content: JSON.stringify(item),
-                metadata: oldOpenCode
-                  ? JSON.stringify({ ...readOpenCodeRowMetadata(original?.metadata), openCodeHistoryVersion: 1 })
-                  : original?.metadata,
-                agent_session_id: oldOpenCode ? (original?.agent_session_id ?? '') : nativeId,
-                created_at: message.createdAt,
-                updated_at: oldOpenCode ? (original?.updated_at ?? now) : now
-              })
             }
-            await tx.update(sessionsTable).set({ updated_at: now }).where(eq(sessionsTable.id, target.id))
-          })
-        },
-        true
-      )
+            await tx.insert(sessionMessagesTable).values({
+              session_id: target.id,
+              role: message.role,
+              content: JSON.stringify(item),
+              metadata: oldOpenCode
+                ? JSON.stringify({ ...readOpenCodeRowMetadata(original?.metadata), openCodeHistoryVersion: 1 })
+                : original?.metadata,
+              agent_session_id: oldOpenCode ? (original?.agent_session_id ?? '') : nativeId,
+              created_at: message.createdAt,
+              updated_at: oldOpenCode ? (original?.updated_at ?? now) : now
+            })
+          }
+          await tx.update(sessionsTable).set({ updated_at: now }).where(eq(sessionsTable.id, target.id))
+        })
+      })
       return (await this.getSession(agentId, target.id))!
     } catch (error) {
       releaseBranch?.()
@@ -1230,11 +1200,6 @@ export class SessionService extends BaseService {
     const release = acquireSessionActivity(id, 'continuation')
     try {
       await invalidateAutomationSession(id)
-      if (agentId === DEFAULT_DSH_AGENT_ID) {
-        const { deleteDshSession } = await import('../../dshPreview/runtime')
-        await deleteDshSession(id)
-        return await remove()
-      }
       const { archiveOpenCodeSession } = await import('./opencode/process')
       let removed = false
       await archiveOpenCodeSession(id, async () => {

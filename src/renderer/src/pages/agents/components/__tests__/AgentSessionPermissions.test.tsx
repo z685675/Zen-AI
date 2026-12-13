@@ -190,6 +190,8 @@ describe('session-level native permissions', () => {
     expect(alerts[0]).toHaveTextContent('C:/Users/zen_z/Desktop')
     expect(alerts[0]).not.toHaveTextContent('/**')
     expect(alerts[1]).toHaveTextContent('new_assistant.permission.shellDeleteTitle')
+    expect(alerts[1]).toHaveAttribute('data-tool-permission-card')
+    expect(alerts[1]).toHaveAttribute('data-tool-call-id', 'session-one:call_del')
     expect(alerts[1]).toHaveTextContent('rm -f draft.docx')
   })
   it('lets users answer a permission without a tool block and removes it after resolution', async () => {

@@ -1,5 +1,5 @@
 import type { MessageCreateParams } from '@anthropic-ai/sdk/resources'
-import { loggerService } from '@logger'
+import { apiLogger } from '@main/apiServer/logging'
 import type { Provider } from '@types'
 import type { Request, Response } from 'express'
 import express from 'express'
@@ -9,16 +9,13 @@ import { anthropicProtocolBridge } from '../services/anthropicProtocolBridge'
 import { messagesService } from '../services/messages'
 import { getProviderById, validateModelId } from '../utils'
 
-const logger = loggerService.withContext('ApiServerMessagesRoutes')
+const logger = apiLogger('ApiServerMessagesRoutes')
 
 const router: express.Router = express.Router()
 const providerRouter: express.Router = express.Router({ mergeParams: true })
 
 function logMessageProcessingError(error: unknown): void {
-  logger.error('Message processing error', {
-    error: error instanceof Error ? error.message : String(error),
-    stack: error instanceof Error ? error.stack : undefined
-  })
+  logger.error('Message processing error', { error })
 }
 
 // Helper function for basic request validation

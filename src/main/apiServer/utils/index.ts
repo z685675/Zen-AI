@@ -1,12 +1,12 @@
 import { formatProviderApiHost } from '@main/aiCore/provider/providerConfig'
+import { apiLogger } from '@main/apiServer/logging'
 import { getAgentRuntimeCompatibility } from '@main/services/agents/services/runtime/compatibility'
-import { loggerService } from '@main/services/LoggerService'
 import { reduxService } from '@main/services/ReduxService'
 import { isSiliconAnthropicCompatibleModel } from '@shared/config/providers'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import type { ApiModel, Model, Provider, ProviderType } from '@types'
 
-const logger = loggerService.withContext('ApiServerUtils')
+const logger = apiLogger('ApiServerUtils')
 
 export async function getAvailableProviders(): Promise<Provider[]> {
   try {
@@ -261,8 +261,8 @@ export function validateProvider(provider: Provider): boolean {
       logger.warn('Provider missing required fields', {
         id: !!provider.id,
         type: !!provider.type,
-        apiKey: !!provider.apiKey,
-        apiHost: !!provider.apiHost
+        hasApiKey: !!provider.apiKey,
+        hasApiHost: !!provider.apiHost
       })
       return false
     }

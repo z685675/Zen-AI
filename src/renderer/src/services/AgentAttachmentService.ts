@@ -1,3 +1,4 @@
+import i18n from '@renderer/i18n'
 import type { FileMetadata } from '@renderer/types'
 import { isAgentAttachmentId, stripLegacyAgentAttachmentPaths } from '@shared/agents/attachmentPaths'
 
@@ -79,9 +80,7 @@ export const withAgentAttachmentInstruction = (
   if (failedFileNames.length > 0) {
     attachmentLines.push(
       '[Attachments not copied to the Agent workspace]',
-      ...[...new Set(failedFileNames)].map(
-        (name) => `- ${name}（无法复制到工作区；如需读取原始版式，请检查工作区权限或重新上传）`
-      )
+      ...[...new Set(failedFileNames)].map((name) => i18n.t('new_assistant.attachment_unavailable', { name }))
     )
   }
   if (failedImageOcrContext) {

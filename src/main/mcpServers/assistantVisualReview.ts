@@ -1,0 +1,71 @@
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import sharp from 'sharp'
+
+import { writeAssistantOutput } from './assistantFileSafety'
+import type { AssistantProductOptions } from './assistantProductTools'
+
+export class VisualCheckError extends Error {
+  constructor(
+    message: string,
+    readonly unavailable: boolean
+  ) {
+    super(message)
+  }
+}
+
+const turns = new WeakMap<object, Map<string, number>>()
+export const reviewRule =
+  'Inspect actual rendered pages for overlap, clipping, occlusion and readability. At most two repair rounds. Stop immediately if unavailable or exhausted and disclose unchecked pages and remaining defects. Never claim visual success from structure alone.'
+
+export function startVisualReview(product: AssistantProductOptions, file: string, signal = product.signal) {
+  const turn = product.signal ?? product
+  const rounds = turns.get(turn) ?? new Map<string, number>()
+  turns.set(turn, rounds)
+  const key = path
+    .resolve(file)
+    .replace(/ \(\d+\)(?=\.[^.]+$)/, '')
+    .toLowerCase()
+  const round = rounds.get(key) ?? 0
+  if (round > 2) throw new Error('Visual repair limit reached. ' + reviewRule)
+  rounds.set(key, round + 1)
+  const remaining = () => Math.max(0, 3 - (rounds.get(key) ?? 3))
+  const directory = path.join(product.workspace, '.zen-verify', randomUUID())
+  const previews: Array<{ page: number | string; path: string }> = []
+  const images: CallToolResult['content'] = []
+  const save = async (page: number | string, png: Buffer) => {
+    signal?.throwIfAborted()
+    if (previews.length >= 4) return
+    let data = await sharp(png)
+      .resize({ width: 1600, height: 2100, fit: 'inside', withoutEnlargement: true })
+      .png()
+      .toBuffer()
+    if (data.length > 1536 * 1024)
+      data = await sharp(data).resize({ width: 1280, height: 1600, fit: 'inside' }).png({ palette: true }).toBuffer()
+    if (data.length > 1536 * 1024) throw new Error('Preview exceeds 1.5 MiB limit')
+    const saved = await writeAssistantOutput(path.join(directory, 'page-' + page + '.png'), data, [product.workspace], {
+      signal
+    })
+    previews.push({ page, path: saved.path })
+    if (product.vision === true) images.push({ type: 'image', data: data.toString('base64'), mimeType: 'image/png' })
+  }
+  function finish(payload: object, unavailable = false, isError = false): CallToolResult {
+    if (unavailable) rounds.set(key, 3)
+    const repairs = remaining()
+    const text = JSON.stringify({
+      ...payload,
+      rendered_previews: previews,
+      vision_available: product.vision === true,
+      repairs_remaining: repairs,
+      guidance: (repairs ? '' : 'STOP repairs. ') + reviewRule
+    })
+    return { content: [{ type: 'text', text }, ...images], ...(isError ? { isError: true } : {}) }
+  }
+  function failed(error: unknown) {
+    if (!(error instanceof VisualCheckError)) throw error
+    return finish({ status: 'failed', verified: false, reason: error.message }, error.unavailable, true)
+  }
+  return { save, finish, failed, remaining }
+}

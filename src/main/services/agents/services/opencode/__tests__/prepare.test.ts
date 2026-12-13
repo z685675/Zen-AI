@@ -2,9 +2,16 @@ import path from 'node:path'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), stat: vi.fn(), list: vi.fn(), process: vi.fn(), desktop: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  directories: vi.fn(),
+  read: vi.fn(),
+  stat: vi.fn(),
+  list: vi.fn(),
+  process: vi.fn(),
+  desktop: vi.fn()
+}))
 vi.mock('@main/services/ConfigManager', () => ({ configManager: { getDesktopControlEnabled: mocks.desktop } }))
-vi.mock('node:fs/promises', () => ({ default: { readdir: async () => [], readFile: mocks.read, stat: mocks.stat } }))
+vi.mock('node:fs/promises', () => ({ default: { readdir: mocks.directories, readFile: mocks.read, stat: mocks.stat } }))
 vi.mock('@main/utils', () => ({
   getDataPath: () => '/global-skills',
   getResourcePath: () => '/bundled-resources',
@@ -28,6 +35,7 @@ import { prepareOpenCodeRuntime } from '../prepare'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.directories.mockResolvedValue([])
   mocks.desktop.mockReturnValue(false)
   mocks.list.mockResolvedValue([
     { folderName: 'custom', isEnabled: true },
@@ -43,10 +51,13 @@ describe('continuation workspace skills', () => {
     const desktopSkill = path.join('/bundled-resources', 'skills', 'desktop-control')
     const signal = new AbortController().signal
     await prepareOpenCodeRuntime(session, signal)
-    expect(mocks.process.mock.lastCall?.[2].skills).toEqual([])
+    const office = mocks.process.mock.lastCall?.[2].skills
+    expect(office).toHaveLength(13)
+    expect(office).toContain(path.join('/bundled-resources', 'office-skills', 'campaign-plan'))
+    expect(office).not.toContain(desktopSkill)
     mocks.desktop.mockReturnValue(true)
     await prepareOpenCodeRuntime(session, signal)
-    expect(mocks.process.mock.lastCall?.[2].skills).toEqual([desktopSkill])
+    expect(mocks.process.mock.lastCall?.[2].skills).toEqual([desktopSkill, ...office])
     expect(mocks.process.mock.lastCall?.[3]).toContain(desktopSkill)
     await prepareOpenCodeRuntime({ ...session, configuration: { permission_mode: 'plan' } }, signal)
     expect(mocks.process.mock.lastCall?.[2].skills).toEqual([])
@@ -61,6 +72,23 @@ describe('continuation workspace skills', () => {
     expect(mocks.list).not.toHaveBeenCalled()
     expect(mocks.read).not.toHaveBeenCalled()
     expect(mocks.process.mock.calls[0][3]).toEqual(['/wechat-work'])
+  })
+
+  it('loads the packaged office pack without replacing same-name or disabled skills', async () => {
+    mocks.list.mockResolvedValue([
+      { folderName: 'zen-status-report', name: 'zen-status-report', isEnabled: true },
+      { folderName: 'my-copy', name: 'zen-canvas-design', isEnabled: false }
+    ])
+    const session = { id: 'new', model: 'p:chat', accessible_paths: ['/user-work'], configuration: {} } as any
+    await prepareOpenCodeRuntime(session, new AbortController().signal)
+    const paths = mocks.process.mock.lastCall?.[2].skills as string[]
+    const allowed = mocks.process.mock.lastCall?.[3]
+    expect(paths).toHaveLength(13)
+    expect(paths).toContain(path.join('/global-skills', 'zen-status-report'))
+    expect(paths).not.toContain(path.join('/bundled-resources', 'office-skills', 'zen-status-report'))
+    expect(paths).not.toContain(path.join('/bundled-resources', 'office-skills', 'canvas-design'))
+    expect(allowed).toContain(path.join('/bundled-resources', 'office-skills', 'spatial-delivery'))
+    expect(allowed).not.toContain(path.join('/bundled-resources', 'office-skills'))
   })
   it('forwards the operation ID before starting the native process', async () => {
     const signal = new AbortController().signal
@@ -111,4 +139,22 @@ describe('continuation workspace skills', () => {
     ).rejects.toThrow('Bundled assistant skill')
     expect(mocks.process).not.toHaveBeenCalled()
   })
+})
+
+it('respects disabled and mirrored skill IDs in existing workspaces without refreshing them', async () => {
+  mocks.directories.mockResolvedValue(
+    ['xlsx', 'pptx', 'custom'].map((name) => ({ name, isDirectory: () => true, isSymbolicLink: () => false }))
+  )
+  mocks.list.mockResolvedValue([{ folderName: 'other', name: 'pptx', isEnabled: false }])
+  await prepareOpenCodeRuntime(
+    { id: 'upgrade', model: 'p:chat', accessible_paths: ['/workspace'], configuration: {} } as any,
+    new AbortController().signal
+  )
+  const paths = mocks.process.mock.lastCall?.[2].skills as string[]
+  expect(paths.filter((p) => path.basename(p) === 'xlsx')).toEqual([
+    path.join('/workspace', '.agents', 'skills', 'xlsx')
+  ])
+  expect(paths.some((p) => path.basename(p) === 'pptx')).toBe(false)
+  expect(paths).toContain(path.join('/workspace', '.agents', 'skills', 'custom'))
+  expect(mocks.read).not.toHaveBeenCalled()
 })

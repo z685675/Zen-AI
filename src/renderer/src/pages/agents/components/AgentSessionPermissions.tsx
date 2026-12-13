@@ -33,7 +33,11 @@ function SessionPermission({ request }: { request: ToolPermissionEntry }) {
   const hasTechnicalDetails = Boolean(request.inputPreview?.trim())
 
   return (
-    <PermissionCard className="zen-session-permission" role="alert">
+    <PermissionCard
+      className="zen-session-permission"
+      role="alert"
+      data-tool-permission-card
+      data-tool-call-id={request.toolCallId}>
       <CardHeader>
         <IconBadge aria-hidden="true">
           <ShieldAlert size={16} />

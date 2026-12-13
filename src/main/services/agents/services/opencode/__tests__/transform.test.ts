@@ -253,3 +253,25 @@ describe('OpenCode event translation', () => {
     })
   })
 })
+
+it('announces input starts and classifies nested work before tool completion', () => {
+  const stages: string[] = []
+  const state = new OpenCodeStreamState('native', 'zen', new Set(), undefined, undefined, (stage) => stages.push(stage))
+  const data = { assistantMessageID: 'reply', id: 'tool' }
+  state.consume(event('session.tool.input.started', { ...data, name: 'read' }))
+  expect(stages).toEqual(['reading_materials'])
+  state.consume(event('session.tool.input.started', { ...data, id: 'nested', name: 'execute' }))
+  state.consume(
+    event('session.tool.called', {
+      ...data,
+      id: 'nested',
+      input: { code: 'tools.mcp__assistant_.export_html_to_pptx()' }
+    })
+  )
+  expect(stages.at(-1)).toBe('creating_slides')
+  state.consume(
+    event('session.tool.input.started', { ...data, id: 'validation', name: 'mcp__assistant__validate_file' })
+  )
+  state.consume(event('session.tool.called', { ...data, id: 'validation', input: { file_path: 'test.xlsx' } }))
+  expect(stages.slice(-2)).toEqual(['reviewing_layout', 'checking_formulas'])
+})

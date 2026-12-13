@@ -7,7 +7,10 @@ import { PDFParse } from 'pdf-parse'
 import sharp from 'sharp'
 
 import { type OfficeRenderFormat, renderOfficeBufferToPdf, type RenderValidationMode } from './assistantOfficeRender'
+import { VisualCheckError } from './assistantVisualReview'
+import { validateWorkbook } from './assistantXlsxValidation'
 
+type PreviewSink = (page: number, png: Buffer) => Promise<void>
 export type GeneratedOutputFormat = 'md' | 'txt' | 'csv' | 'docx' | 'xlsx' | 'pptx' | 'pdf'
 
 export interface GeneratedOutputVerification {
@@ -34,6 +37,7 @@ interface VerificationOptions {
   expectedSlides?: number
   expectedPages?: number
   expectedMediaAssets?: number
+  onPreview?: PreviewSink
   renderValidation?: RenderValidationMode
 }
 
@@ -62,6 +66,7 @@ export async function verifyGeneratedOutput({
   expectedSlides,
   expectedPages,
   expectedMediaAssets = 0,
+  onPreview,
   renderValidation = 'auto'
 }: VerificationOptions): Promise<GeneratedOutputVerification> {
   if (expectedPages !== undefined) {
@@ -91,7 +96,8 @@ export async function verifyGeneratedOutput({
       warnings,
       details,
       errors,
-      expectedPages
+      expectedPages,
+      onPreview
     )
   } else {
     await validateOoxmlOutput(
@@ -104,7 +110,8 @@ export async function verifyGeneratedOutput({
       warnings,
       details,
       errors,
-      expectedPages
+      expectedPages,
+      onPreview
     )
   }
 
@@ -118,6 +125,8 @@ export async function verifyGeneratedOutput({
       errors.length === 1
     )
       throw new DocxPageCountMismatchError(expectedPages, details.rendered_page_count, message)
+    if (onPreview && details.render_verification)
+      throw new VisualCheckError(message, details.render_verification === 'unavailable')
     throw new Error(message)
   }
 
@@ -235,7 +244,8 @@ async function validatePdfOutput(
   warnings: string[],
   details: Record<string, number | string | boolean>,
   errors: string[],
-  expectedPages?: number
+  expectedPages?: number,
+  onPreview?: PreviewSink
 ) {
   if (buffer.subarray(0, 5).toString('ascii') !== '%PDF-') errors.push('PDF header is missing')
   if (!buffer.subarray(Math.max(0, buffer.length - 2048)).includes(Buffer.from('%%EOF'))) {
@@ -264,7 +274,17 @@ async function validatePdfOutput(
       errors.push('PDF has image references but embeds no image objects')
     if (expectedMediaAssets > 0) checks.push('embedded-media')
     checks.push('pdf-structure', 'pdf-pages')
-    await validateRenderedPdfPages(buffer, pages, renderValidation, checks, warnings, details, errors)
+    await validateRenderedPdfPages(
+      buffer,
+      document,
+      renderValidation,
+      checks,
+      warnings,
+      details,
+      errors,
+      undefined,
+      onPreview
+    )
   } catch (error) {
     errors.push(`PDF parser rejected the output: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -272,28 +292,57 @@ async function validatePdfOutput(
 
 async function validateRenderedPdfPages(
   buffer: Buffer,
-  pageCount: number,
+  document: PDFDocument,
   mode: 'auto' | 'required' | 'skip',
   checks: string[],
   warnings: string[],
   details: Record<string, number | string | boolean>,
   errors: string[],
-  checkName = 'pdf-rendered-pages'
+  checkName = 'pdf-rendered-pages',
+  onPreview?: PreviewSink
 ) {
   if (mode === 'skip') {
     details.render_verification = 'skipped'
     return
   }
 
+  const pageCount = document.getPageCount()
   const selectedPages = selectRenderedPages(pageCount)
   const parser = new PDFParse({ data: buffer })
   try {
+    // Bound the raster before PDF.js allocates its canvas, including rotated pages.
+    for (const pageNumber of selectedPages) {
+      const { width, height } = document.getPage(pageNumber - 1).getSize()
+      if (!(width > 0 && height > 0) || Math.max(width / height, height / width) > 4)
+        throw new Error('Page aspect ratio exceeds preview limits')
+    }
     const screenshots = await parser.getScreenshot({
       partial: selectedPages,
       desiredWidth: 900,
       imageBuffer: true,
       imageDataUrl: false
     })
+    if (!selectedPages.length || screenshots.pages.length !== selectedPages.length)
+      throw new Error('Incomplete page rendering')
+    if (onPreview) {
+      const samples = new Set([
+        selectedPages[0],
+        selectedPages[1],
+        selectedPages[Math.floor(selectedPages.length / 2)],
+        selectedPages.at(-1)
+      ])
+      for (const page of samples) {
+        if (!page) continue
+        const image = await parser.getScreenshot({
+          partial: [page],
+          desiredWidth: 1500,
+          imageBuffer: true,
+          imageDataUrl: false
+        })
+        if (!image.pages[0]?.data) throw new Error('Missing preview page ' + page)
+        await onPreview(page, Buffer.from(image.pages[0].data))
+      }
+    }
     let minimumInkRatio = 1
     let maximumEdgeInkShare = 0
     let minimumActiveAreaRatio = 1
@@ -441,7 +490,8 @@ async function validateOoxmlOutput(
   warnings: string[],
   details: Record<string, number | string | boolean>,
   errors: string[],
-  expectedPages?: number
+  expectedPages?: number,
+  onPreview?: PreviewSink
 ) {
   let zip: AdmZip
   try {
@@ -501,6 +551,8 @@ async function validateOoxmlOutput(
     checks.push('docx-open-time-fields')
   }
 
+  if (format === 'xlsx' && !errors.length)
+    await validateWorkbook(zip, buffer, { passed: true, checks, details, warnings }, renderValidation)
   if ((format === 'docx' || format === 'pptx') && errors.length === 0) {
     await validateRenderedOfficeOutput(
       format,
@@ -510,7 +562,8 @@ async function validateOoxmlOutput(
       warnings,
       details,
       errors,
-      expectedPages
+      expectedPages,
+      onPreview
     )
   }
 }
@@ -584,7 +637,8 @@ async function validateRenderedOfficeOutput(
   warnings: string[],
   details: Record<string, number | string | boolean>,
   errors: string[],
-  expectedPages?: number
+  expectedPages?: number,
+  onPreview?: PreviewSink
 ) {
   if (mode === 'skip') {
     details.render_verification = 'skipped'
@@ -618,13 +672,14 @@ async function validateRenderedOfficeOutput(
     }
     await validateRenderedPdfPages(
       rendered.pdf,
-      pageCount,
+      document,
       'required',
       checks,
       warnings,
       details,
       errors,
-      `${format}-rendered-pages`
+      `${format}-rendered-pages`,
+      onPreview
     )
   } catch (error) {
     details.render_verification = 'unavailable'

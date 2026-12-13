@@ -1,7 +1,5 @@
+import { apiLogger } from '@main/apiServer/logging'
 import { ensureOpenCodeAgent } from '@main/services/agents/services/opencode/builtin'
-import { assertDshPreviewUnlocked } from '@main/services/dshPreview/access'
-import { ensureDshPreviewAgent } from '@main/services/dshPreview/builtin'
-import { loggerService } from '@main/services/LoggerService'
 import { DEFAULT_DSH_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
 import cors from 'cors'
 import express from 'express'
@@ -24,7 +22,7 @@ import { messagesProviderRoutes, messagesRoutes } from './routes/messages'
 import { modelsRoutes } from './routes/models'
 import { tasksRouter } from './routes/tasks'
 
-const logger = loggerService.withContext('ApiServer')
+const logger = apiLogger('ApiServer')
 
 const extendMessagesTimeout: express.RequestHandler = (req, res, next) => {
   req.setTimeout(LONG_POLL_TIMEOUT_MS)
@@ -46,7 +44,7 @@ app.use((req, res, next) => {
     const duration = Date.now() - start
     logger.info('API request completed', {
       method: req.method,
-      path: req.path.replace(/^\/v1\/desktop\/[^/]+\/mcp$/, '/v1/desktop/:contextId/mcp'),
+      route: typeof req.route?.path === 'string' ? req.route.path : undefined,
       statusCode: res.statusCode,
       durationMs: duration
     })
@@ -210,37 +208,6 @@ apiRouter.use(
       if (req.method === 'GET' && req.path === '/') await ensureOpenCodeAgent()
       next()
     } catch (error) {
-      next(error)
-    }
-  },
-  agentsRoutes
-)
-apiRouter.use(
-  '/dsh-preview/agents',
-  async (req, res, next) => {
-    try {
-      assertDshPreviewUnlocked()
-      res.locals.agentWorkspace = 'dsh'
-      const resource = decodeURIComponent(req.path.split('/')[1] ?? '')
-      if (resource && !['sessions', DEFAULT_DSH_AGENT_ID].includes(resource)) {
-        res.status(404).json({ error: { code: 'workspace_mismatch', message: 'Workspace not found' } })
-        return
-      }
-      if (req.method === 'POST' && req.path === '/') {
-        res.status(403).json({ error: { code: 'managed_agent', message: 'Managed assistant' } })
-        return
-      }
-      if (req.method === 'GET' && req.path === '/') await ensureDshPreviewAgent()
-      next()
-    } catch (error) {
-      if ((error as { code?: string }).code === 'internal_testing_locked') {
-        res.status(403).json({ error: { code: 'internal_testing_locked', message: 'Internal testing is locked' } })
-        return
-      }
-      if (error instanceof URIError) {
-        res.sendStatus(400)
-        return
-      }
       next(error)
     }
   },

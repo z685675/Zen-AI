@@ -32,3 +32,27 @@ export async function confirmAssistantFileOverwrite(file: string, taskSignal: Ab
     return false
   }
 }
+
+export async function confirmPythonPackages(packages: string[], offline: boolean, taskSignal: AbortSignal) {
+  const parent = windowService.getMainWindow()
+  if (taskSignal.aborted || !parent || parent.isDestroyed()) return false
+  const signal = AbortSignal.any([taskSignal, AbortSignal.timeout(90000)])
+  try {
+    const { response } = await dialog.showMessageBox(parent, {
+      type: 'question',
+      message: t('assistantFileSafety.installQuestion'),
+      detail:
+        (offline ? t('assistantFileSafety.installOffline') : t('assistantFileSafety.installOnline')) +
+        '\n\n' +
+        packages.join(', '),
+      buttons: [t('assistantFileSafety.installCancel'), t('assistantFileSafety.installAllow')],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      signal
+    })
+    return !signal.aborted && response === 1
+  } catch {
+    return false
+  }
+}

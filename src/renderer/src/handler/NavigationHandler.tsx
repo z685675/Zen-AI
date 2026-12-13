@@ -23,7 +23,6 @@ const NavigationHandler: React.FC = () => {
   const navigate = useNavigate()
   const dispatch = useAppDispatch()
   const client = useAgentClient('opencode')
-  const dshClient = useAgentClient('dsh')
   const { t } = useTranslation()
   const showSettingsShortcutEnabled = useAppSelector(
     (state) => state.shortcuts.shortcuts.find((s) => s.key === 'show_settings')?.enabled
@@ -62,20 +61,16 @@ const NavigationHandler: React.FC = () => {
     let generation = 0
     const open = async (event: Event) => {
       const target = readAssistantNotificationTarget((event as CustomEvent).detail)
-      if (!target) return
+      if (!target || target.agentId === DEFAULT_DSH_AGENT_ID) return
       const request = ++generation
       try {
         // Check existence before changing active selection; never recreate a deleted session.
-        await (target.agentId === DEFAULT_DSH_AGENT_ID ? dshClient : client).getSession(
-          target.agentId,
-          target.sessionId,
-          { timeout: 3000 }
-        )
+        await client.getSession(target.agentId, target.sessionId, { timeout: 3000 })
         if (request !== generation) return
         window.dispatchEvent(new Event('zen-ai:close-agent-quick-entry'))
         dispatch(setActiveAgentId(target.agentId))
         dispatch(setActiveSessionIdAction(target))
-        navigate(target.agentId === DEFAULT_DSH_AGENT_ID ? '/internal-assistant' : '/new-assistant')
+        navigate('/new-assistant')
       } catch {
         if (request === generation) window.toast?.info(t('assistantPeripheral.sessionUnavailable'))
       }
@@ -92,7 +87,7 @@ const NavigationHandler: React.FC = () => {
       removeNativeClick()
       window.removeEventListener(ASSISTANT_NOTIFICATION_OPEN, open)
     }
-  }, [client, dshClient, dispatch, navigate, t])
+  }, [client, dispatch, navigate, t])
 
   useEffect(() => {
     const pending = new Set<string>()
@@ -116,13 +111,10 @@ const NavigationHandler: React.FC = () => {
         cancelText: t('agent.actionRequired.later'),
         afterClose: () => pending.delete(key),
         onOk: async () => {
+          if (payload.agentId === DEFAULT_DSH_AGENT_ID) return
           if (isNewAssistantAgentId(payload.agentId)) {
             try {
-              await (payload.agentId === DEFAULT_DSH_AGENT_ID ? dshClient : client).getSession(
-                payload.agentId,
-                payload.sessionId,
-                { timeout: 3000 }
-              )
+              await client.getSession(payload.agentId, payload.sessionId, { timeout: 3000 })
             } catch {
               window.toast?.info(t('assistantPeripheral.sessionUnavailable'))
               return
@@ -135,13 +127,13 @@ const NavigationHandler: React.FC = () => {
           }
           dispatch(setActiveAgentId(payload.agentId))
           dispatch(setActiveSessionIdAction({ agentId: payload.agentId, sessionId: payload.sessionId }))
-          navigate(payload.agentId === DEFAULT_DSH_AGENT_ID ? '/internal-assistant' : '/new-assistant')
+          navigate('/new-assistant')
         }
       })
     }
 
     return window.electron.ipcRenderer.on(IpcChannel.Agent_ActionRequired, handleAgentActionRequired)
-  }, [client, dshClient, dispatch, navigate, t])
+  }, [client, dispatch, navigate, t])
 
   return null
 }

@@ -84,7 +84,8 @@ export function collectSessionArtifacts(messages: Message[], blocks: Record<stri
         ...artifact,
         messageId: message.id,
         turn,
-        occurrences: (previous?.occurrences ?? 0) + 1
+        // A direct MCP result and its trusted bridge event represent one delivery per turn.
+        occurrences: 1
       })
     }
   }

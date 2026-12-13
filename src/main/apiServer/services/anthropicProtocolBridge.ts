@@ -12,7 +12,7 @@ import type {
   RawMessageStreamEvent,
   StopReason
 } from '@anthropic-ai/sdk/resources/messages'
-import { loggerService } from '@logger'
+import { apiLogger } from '@main/apiServer/logging'
 import {
   type AgentProtocolBridgeTarget,
   getAgentProtocolBridgeTarget
@@ -34,7 +34,7 @@ import {
 } from 'ai'
 import type { Response } from 'express'
 
-const logger = loggerService.withContext('AnthropicProtocolBridge')
+const logger = apiLogger('AnthropicProtocolBridge')
 
 type BridgeRequest = {
   model: LanguageModel

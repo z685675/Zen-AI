@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest'
 
 import { applyAutomationProfile } from '../../automation/profile'
 import { buildOpenCodeConfig, buildOpenCodeEnvironment } from '../config'
+import { resolveOpenCodeContext } from '../context'
+import { inlineInputBudget } from '../inputMaterial'
 import { SCREEN_QUERY_AGENT } from '../instructions'
 
 const session = {
@@ -117,7 +119,7 @@ describe('OpenCode isolated model config', () => {
     try {
       expect(config('brand-new-alias').providers['zen-selected'].models['brand-new-alias']).toMatchObject({
         capabilities: { tools: false, reasoning: { supported: true }, temperature: false, input: ['text'] },
-        limit: { context: 1_000_000, input: 700_000, output: 64_000 }
+        limit: { context: 1_000_000, input: 700_000, output: 32_768 }
       })
     } finally {
       setProviderModelCapabilities('zen', [])
@@ -213,6 +215,87 @@ describe('OpenCode isolated model config', () => {
   ])('maps declared %s endpoints', (endpoint, npm) => {
     expect(config('alias', 'new-api', endpoint).providers['zen-selected'].package).toBe(npm)
   })
+  it.each([
+    ['gpt-6.2-sol', ['openai', 'openai-response'], 'openai', 'v1', '/responses'],
+    ['grok-4', ['openai-response', 'openai'], 'openai', 'v1', '/responses'],
+    ['anthropic/claude-opus-5-5', ['openai', 'anthropic'], 'anthropic', 'v1', '/messages'],
+    [
+      'gemini-4-hydrogen',
+      ['gemini', 'openai'],
+      'google',
+      'v1beta',
+      '/models/gemini-4-hydrogen:streamGenerateContent?alt=sse'
+    ],
+    ['deepseek-chat', ['openai'], 'openai-compatible', 'v1', '/chat/completions'],
+    ['qwen3', ['openai', 'openai-response'], 'openai', 'v1', '/responses'],
+    ['ollama/local', ['openai'], 'openai-compatible', 'v1', '/chat/completions']
+  ] as const)('normalizes versioned Zen-API roots for %s', (id, supported, pkg, version, path) => {
+    for (const suffix of ['', '/v1/', '/v1beta']) {
+      const gateway = provider(id)
+      gateway.apiHost = 'https://gateway.example/proxy' + suffix
+      gateway.models[0].supported_endpoint_types = [...supported]
+      const result = buildOpenCodeConfig({
+        session,
+        provider: gateway,
+        modelId: id,
+        skillPaths: [],
+        api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' }
+      }).providers['zen-selected']
+      expect(result.package).toBe('@opencode/ai/providers/' + pkg)
+      expect(result.settings.baseURL + path).toBe('https://gateway.example/proxy/' + version + path)
+    }
+  })
+
+  it.each([
+    [131_072, 128_000, 32_768, 32_768, 98_304, 18_000],
+    [200_000, 128_000, 32_768, 40_768, 159_232, 29_808],
+    [128_000, 64_000, 32_000, 32_000, 96_000, 18_000],
+    [32_768, 8_192, 8_192, 8_192, 24_576, 16_384],
+    [1_000_000, 64_000, 32_768, 40_768, 959_232, 229_808]
+  ])(
+    'keeps request output and compaction independent at %i / %i',
+    (context, ceiling, output, buffer, usable, bytes) => {
+      const gateway = provider('test-alias')
+      const model = gateway.models[0]
+      Object.assign(model, { contextCapacitySource: 'user', contextWindowTokens: context, maxOutputTokens: ceiling })
+      const limits = resolveOpenCodeContext(model)
+      expect(limits).toMatchObject({
+        context,
+        modelMaxOutputCeiling: ceiling,
+        requestOutputLimit: output,
+        compactionReserve: buffer,
+        usableInput: usable
+      })
+      expect(inlineInputBudget(usable, 's'.repeat(10_000))).toBe(bytes)
+      const result = buildOpenCodeConfig({
+        session,
+        provider: gateway,
+        modelId: model.id,
+        skillPaths: [],
+        api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' }
+      })
+      const limit = result.providers['zen-selected'].models[model.id].limit
+      expect(limit).toEqual({ context, input: context, output })
+      expect(limit.input - result.compaction.buffer).toBe(usable)
+      expect(usable + output).toBeLessThanOrEqual(context)
+      expect(result.compaction.auto).toBe(true)
+      expect(result.compaction.keep.tokens).toBeLessThan(usable)
+    }
+  )
+  it('respects user capacity overrides without reusing stale builtin capacities', () => {
+    const id = 'gpt-6.1-sol'
+    const model = { id, contextWindowTokens: 131_072, maxOutputTokens: 12_345 }
+    const catalog = getModelCatalogCapacity(id)!
+    expect(resolveOpenCodeContext({ ...model, contextCapacitySource: 'builtin' })).toMatchObject({
+      context: catalog.context,
+      modelMaxOutputCeiling: catalog.output
+    })
+    expect(resolveOpenCodeContext({ ...model, contextCapacitySource: 'user' })).toMatchObject({
+      context: 131_072,
+      modelMaxOutputCeiling: 12_345,
+      requestOutputLimit: 12_345
+    })
+  })
   it('has a finite native compaction budget even for a new model alias', () => {
     const result = config('future-model')
     expect(result.providers['zen-selected'].models['future-model'].limit.context).toBe(128_000)
@@ -236,7 +319,7 @@ describe('OpenCode isolated model config', () => {
     expect(result.providers['zen-selected'].models['gpt-6.1-sol'].limit).toEqual({
       context: capacity.context,
       input: capacity.input ?? capacity.context,
-      output: capacity.output
+      output: 32_768
     })
     expect((capacity.input ?? capacity.context) - result.compaction.buffer).toBeGreaterThan(800_000)
     expect((capacity.input ?? capacity.context) - result.compaction.buffer).toBeLessThan(capacity.input)
@@ -274,10 +357,9 @@ describe('OpenCode isolated model config', () => {
       expect(result.providers['zen-selected'].models['large-model'].limit).toEqual({
         context: 1_000_000,
         input: 1_000_000,
-        output: 128_000
+        output: 32_768
       })
-      // The v2 buffer reserves output and headroom below the effective input window.
-      expect(result.compaction.buffer).toBe(136_000)
+      expect(result.compaction.buffer).toBe(40_768)
       expect(result.compaction.auto).toBe(true)
       expect(result.compaction.keep.tokens).toBeGreaterThan(0)
     }
@@ -421,6 +503,8 @@ describe('OpenCode isolated model config', () => {
     expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined()
     expect(env.NODE_OPTIONS).toBeUndefined()
     expect(env.OPENCODE_DISABLE_EXTERNAL_SKILLS).toBe('true')
+    expect(env.PYTHONUTF8).toBe('1')
+    expect(env.PYTHONIOENCODING).toBe('utf-8')
     expect(env.OPENCODE_CONFIG_DIR).toBe(path.resolve('isolated', 'config', 'opencode'))
     expect(env.NO_PROXY).toContain('127.0.0.1')
   })

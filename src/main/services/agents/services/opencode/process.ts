@@ -20,7 +20,7 @@ import {
   registerDesktopMcpContext,
   touchDesktopMcpContext
 } from '@main/apiServer/routes/desktop-mcp'
-import type { AssistantPptxDelivery } from '@main/mcpServers/assistantProductTools'
+import type { AssistantDelivery } from '@main/mcpServers/assistantDelivery'
 import { configManager } from '@main/services/ConfigManager'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
@@ -48,6 +48,7 @@ import { prepareOpenCodeOfflineConfig } from './offline'
 import { assertNoHostOpenCodeConfig, verifyOpenCodeConfigSources } from './startup'
 import { collectRuntimeSecrets, OpenCodeStderr } from './stderr'
 import { assertOpenCodeStorage, openCodeSessionDirectory } from './storage'
+import { toolStage } from './transform'
 import { getOpenCodeInputDirectory, getOpenCodeTempDirectory } from './workspace'
 
 export { resolveOpenCodeExecutable } from './executable'
@@ -100,7 +101,7 @@ export class OpenCodeProcess {
   private idleTimer?: ReturnType<typeof setTimeout>
   private gateway?: Awaited<ReturnType<typeof createOpenCodeGateway>>
   private progressListener?: (event: string, details: Record<string, unknown>) => void
-  private pptxDeliveryListener?: (file: AssistantPptxDelivery) => void
+  private deliveryListener?: (delivery: AssistantDelivery) => void
   private turnSignal?: AbortSignal
   private diagnosticId?: string
   private lastToolInputLogAt = 0
@@ -147,6 +148,16 @@ export class OpenCodeProcess {
     )
   }
 
+  recoveryDirectory() {
+    return getDataPath('AssistantFileChanges')
+  }
+
+  async notifyRecovered() {
+    const { windowService } = await import('@main/services/WindowService')
+    const { IpcChannel } = await import('@shared/IpcChannel')
+    windowService.getMainWindow()?.webContents.send(IpcChannel.Agent_RecoveredUpdated, this.key)
+  }
+
   async finishFileChanges() {
     const turn = this.fileChangeTurn
     this.fileChangeTurn = undefined
@@ -156,7 +167,7 @@ export class OpenCodeProcess {
   async ensureHtmlPptxDelivery(args: { html_path: string; output_path: string }, roots: string[], signal: AbortSignal) {
     const existing = await this.fileChangeTurn?.findVerifiedPptx(args.output_path)
     if (existing) {
-      this.pptxDeliveryListener?.(existing)
+      this.deliveryListener?.({ files: [existing], htmlExport: true })
       return
     }
     const attachmentRoot = path.join(this.directory, '.zen-ai', 'ui-attachments', this.key)
@@ -174,7 +185,7 @@ export class OpenCodeProcess {
         approveOverwrite: async () => false,
         readNativeSkills: async () => [],
         onFileWrite: async (file, backup) => this.fileChangeTurn?.productWrite(file, backup),
-        onPptxExport: (file) => this.pptxDeliveryListener?.(file)
+        onDelivery: (delivery) => this.deliveryListener?.(delivery)
       },
       signal
     )
@@ -293,6 +304,15 @@ export class OpenCodeProcess {
     this.turnSignal = signal
     const getTurnSignal = () => this.turnSignal
     const fileChangeToken = randomBytes(32).toString('hex')
+    const selected = runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.settings
+    const imageStudio =
+      !lightweight && !readOnly && selected?.apiKey && (dailyModel || isZenManagedApiHost(selected.baseURL))
+        ? {
+            directory: getDataPath('AssistantImageJobs'),
+            session: this.key,
+            provider: { id: 'zen', name: 'Zen API', apiHost: selected.baseURL, apiKey: selected.apiKey, models: [] }
+          }
+        : undefined
     registerAssistantMcpContext(
       this.key,
       allowedRoots,
@@ -303,13 +323,19 @@ export class OpenCodeProcess {
           return getTurnSignal()
         },
         readOnly,
+        imageStudio,
+        approvePackages: async (packages, offline) => {
+          if (readOnly || lightweight) return false
+          const { confirmPythonPackages } = await import('./fileApproval')
+          return confirmPythonPackages(packages, offline, this.turnSignal ?? signal)
+        },
         vision:
           runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.models?.[
             runtimeConfig.model?.model
           ]?.capabilities?.input?.includes('image'),
         onFileWrite: async (file, backup) => this.fileChangeTurn?.productWrite(file, backup),
-        onPptxExport: (file) => {
-          if (this.fileChangeTurn && !this.turnSignal?.aborted) this.pptxDeliveryListener?.(file)
+        onDelivery: (delivery) => {
+          if (this.fileChangeTurn && !this.turnSignal?.aborted) this.deliveryListener?.(delivery)
         },
         onFileBackup: async (file, backup) => this.fileChangeTurn?.backedUp(file, backup),
         onFilesPresented: async (files) => this.fileChangeTurn?.presented(files),
@@ -323,6 +349,7 @@ export class OpenCodeProcess {
           const { confirmAssistantFileOverwrite } = await import('./fileApproval')
           return confirmAssistantFileOverwrite(file, this.turnSignal ?? signal)
         },
+        onStage: (name, input) => this.progressListener?.('product-stage', { stage: toolStage(name, input) }),
         onTool: (name, durationMs, failed) =>
           recordMainDiagnostic(this.diagnosticId, 'runtime', 'product-tool-complete', {
             runtime: 'opencode',
@@ -664,8 +691,8 @@ export class OpenCodeProcess {
     this.progressListener = listener
   }
 
-  setPptxDeliveryListener(listener: ((file: AssistantPptxDelivery) => void) | undefined) {
-    this.pptxDeliveryListener = listener
+  setDeliveryListener(listener: ((delivery: AssistantDelivery) => void) | undefined) {
+    this.deliveryListener = listener
   }
 
   observeToolArguments(toolCallId: string, toolName: string, input: unknown, nativeToolCallId?: string) {
@@ -686,7 +713,7 @@ export class OpenCodeProcess {
     this.closed = true
     this.startupController.abort(new DOMException('OpenCode process stopped', 'AbortError'))
     this.progressListener = undefined
-    this.pptxDeliveryListener = undefined
+    this.deliveryListener = undefined
     this.gateway?.stop()
     clearTimeout(this.idleTimer)
     cleanupAssistantMcpContext(this.key)

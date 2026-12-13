@@ -682,11 +682,7 @@ const MessageMenubar: FC<Props> = (props) => {
                 onDelete={() => {
                   window.modal.confirm({
                     title: t('common.delete'),
-                    content: t(
-                      workspace === 'dsh'
-                        ? 'settings.internalTesting.deleteHistoryNotice'
-                        : 'message.message.delete.content'
-                    ),
+                    content: t('message.message.delete.content'),
                     centered: true,
                     okButtonProps: { danger: true },
                     onOk: () => deleteMessage(message.id, message.traceId, message.model?.name)

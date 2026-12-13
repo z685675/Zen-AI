@@ -22,7 +22,7 @@ export function isProtectedAgentId(agentId: string | null | undefined): boolean 
 }
 
 export function canCreateAgentSession(agentId: string | null | undefined): boolean {
-  return isNewAssistantAgentId(agentId)
+  return agentId === DEFAULT_OPENCODE_AGENT_ID
 }
 
 export function isNewAssistantAgentId(agentId: string | null | undefined): boolean {

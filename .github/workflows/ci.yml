@@ -45,6 +45,7 @@ jobs:
 
       - name: Install Dependencies
         run: pnpm install
+      - run: pnpm skills:check
 
       - name: Release Validation
         run: pnpm validate:release

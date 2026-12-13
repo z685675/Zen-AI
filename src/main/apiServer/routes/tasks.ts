@@ -1,4 +1,4 @@
-import { loggerService } from '@logger'
+import { apiLogger } from '@main/apiServer/logging'
 import { schedulerService } from '@main/services/agents/services/SchedulerService'
 import { taskService } from '@main/services/agents/services/TaskService'
 import type { ListTaskLogsResponse, ListTasksResponse } from '@types'
@@ -7,7 +7,7 @@ import express, { type Request, type Response, type Router } from 'express'
 import { guardLegacyAutomationWrites } from './legacyAutomation'
 import { formatScheduledTaskError } from './taskError'
 
-const logger = loggerService.withContext('ApiServerTasksRoute')
+const logger = apiLogger('ApiServerTasksRoute')
 
 function getTaskInputErrorStatus(error: unknown): 400 | 500 {
   const message = error instanceof Error ? error.message : String(error)

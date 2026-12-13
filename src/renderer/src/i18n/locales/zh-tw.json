@@ -965,12 +965,22 @@
     "empty": "本會話暫無已登記成果。",
     "entry": "成果 · {{count}}",
     "folder": "資料夾",
+    "html": "三維 / HTML",
+    "image": "圖片",
     "locate": "查看對應回答",
     "missing": "檔案已移動或刪除",
+    "model": "工程模型",
+    "modified": "修改於 {{time}}",
     "no_match": "沒有符合的成果。",
     "notice": "僅彙整本會話中成功檔案工具登記的成果。這些是快捷入口，不是檔案副本；檔案被移動或刪除後可能無法開啟。",
     "open": "開啟檔案",
     "open_folder": "開啟資料夾",
+    "open_preview": "開啟預覽",
+    "preview": "快速預覽",
+    "preview_error": "無法預覽此圖片，請檢查檔案格式和工作區權限。",
+    "preview_large": "圖片超過 20 MB，請開啟檔案查看。",
+    "recovered": "任務未完整結束，已保留此檔案供檢視，內容可能不完整。",
+    "recovered_entry": "含中斷保留檔案（{{count}}）",
     "reveal": "開啟檔案所在資料夾",
     "search": "搜尋檔案名稱或路徑",
     "source": "最近來源：第 {{turn}} 輪 · 共 {{count}} 條回答登記",
@@ -1006,6 +1016,11 @@
     "cancelButton": "保留原始檔案",
     "confirmButton": "允許更新（自動備份）",
     "detail": "• 點擊「允許更新」：系統會先自動備份原始檔案（可隨時還原），再寫入新內容。\n• 點擊「保留原始檔案」：不會修改原檔，你也可以讓助手另存新檔。",
+    "installAllow": "允許安裝",
+    "installCancel": "取消",
+    "installOffline": "僅使用本機快取，在隔離目錄中安裝以下套件及其相依套件。",
+    "installOnline": "將連線下載以下套件及其相依套件到隔離目錄，第三方程式碼會以你的權限執行。",
+    "installQuestion": "允許助理安裝 Python 擴充套件嗎？",
     "message": "Zen AI 正在執行你的任務，需要更新現有檔案「{{fileName}}」",
     "pathLabel": "檔案位置：",
     "title": "Zen AI 請求更新現有檔案"
@@ -2587,6 +2602,8 @@
     "errors": "錯誤",
     "fallback": {
       "check_results": "若已有檔案或其他結果，請先檢查後再繼續，避免重複執行。",
+      "content_description": "請簡化任務說明，或切換其他模型後再試。",
+      "content_title": "目前的模型觸發了內容安全攔截",
       "description": "請先重試一次，或切換其他可用模型後再試。若仍無法完成，請匯出診斷包並傳送給管理員協助處理。",
       "reply_title": "本次回覆未能完成",
       "task_title": "本次任務未能完成"
@@ -3684,9 +3701,12 @@
     "provider_settings": "前往供應商設定頁面"
   },
   "new_assistant": {
+    "attachment_unavailable": "- {{name}}（無法複製到工作區，如需讀取原始版面，請檢查工作區權限或重新上傳）",
+    "checking_formulas": "正在核對表格公式",
     "clear_failed": "未能清空原生會話記憶，請先停止任務後重試",
     "compacting": "正在整理會話上下文",
     "connecting": "正在連線新版助手",
+    "creating_slides": "正在產生簡報",
     "deliverables": "檔案與資料夾",
     "elapsed": "已用時 {{seconds}} 秒",
     "history": {
@@ -3696,6 +3716,7 @@
     },
     "memory_notice": "使用獨立的原生會話記憶，更換模型仍保留歷史。支援重試、分支和單則刪除；暫不支援直接編輯或批次刪除。",
     "outputting": "模型正在輸出",
+    "parallel_tasks": "正在協作處理（{{count}} 個子任務）…",
     "permission": {
       "allowAccess": "允許存取",
       "allowCall": "允許呼叫",
@@ -3742,9 +3763,11 @@
       "title": "任務需要你的確認"
     },
     "preparing": "請求已收到，正在準備任務",
+    "reading_materials": "正在讀取資料",
     "responding": "正在處理回覆",
     "restoring": "正在恢復目前對話",
     "retrying": "服務暫時異常，正在重試",
+    "reviewing_layout": "正在渲染並檢查版面",
     "starting": "正在啟動本機助手",
     "stop": "停止",
     "stopped": "已停止",
@@ -3754,7 +3777,8 @@
     "wait_hint": "等待比平時稍長，目前還沒有新的輸出，無需重複傳送；你可以隨時停止任務。",
     "waiting_model": "請求已送出，正在等待模型回應",
     "waiting_permission": "等待你確認工具操作",
-    "waiting_response": "任務已提交，正在等待助手回應"
+    "waiting_response": "任務已提交，正在等待助手回應",
+    "working": "正在處理你的請求"
   },
   "notes": {
     "auto_rename": {
@@ -5902,25 +5926,6 @@
         "label": "目標語言",
         "russian": "俄文"
       }
-    },
-    "internalTesting": {
-      "deleteHistoryNotice": "[to be translated]:Delete this turn and all later turns, including the corresponding assistant context?",
-      "description": "[to be translated]:Uses the existing assistant interface with separate conversations and workspace. The runtime downloads on first use. Verify again after restarting the app.",
-      "downloadingInstaller": "[to be translated]:Preparing the download tools…",
-      "downloadingNode": "[to be translated]:Downloading the standalone runtime…",
-      "enter": "[to be translated]:Open preview assistant",
-      "entry": "[to be translated]:DSH preview assistant",
-      "installingRuntime": "[to be translated]:Downloading and installing preview components. The first installation may take a few minutes…",
-      "lock": "[to be translated]:Close preview",
-      "password": "[to be translated]:Enter the preview password",
-      "passwordIncorrect": "[to be translated]:Incorrect password. Please retry.",
-      "prepareFailed": "[to be translated]:Could not prepare the runtime. Check your connection and retry.",
-      "preparing": "[to be translated]:Preparing the preview runtime. The first download may take a few minutes…",
-      "title": "[to be translated]:Internal testing",
-      "unlock": "[to be translated]:Verify",
-      "unlocked": "[to be translated]:Unlocked",
-      "validation": "[to be translated]:Verify internal testing access",
-      "verifying": "[to be translated]:Checking the runtime…"
     },
     "launch": {
       "onboot": "開機自動啟動",

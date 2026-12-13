@@ -1499,7 +1499,8 @@ class FileStorage {
       [...new Set(paths)].map(async (filePath): Promise<FilePathCheck> => {
         try {
           const stat = await fs.promises.stat(filePath)
-          return { path: filePath, status: stat.isFile() || stat.isDirectory() ? 'available' : 'unavailable' }
+          if (stat.isFile()) return { path: filePath, status: 'available', size: stat.size, modifiedAt: stat.mtimeMs }
+          return { path: filePath, status: stat.isDirectory() ? 'available' : 'unavailable' }
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code
           return { path: filePath, status: code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unavailable' }

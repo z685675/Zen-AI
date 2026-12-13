@@ -6,7 +6,6 @@ import { assertDshPreviewUnlocked } from '../../../dshPreview/access'
 import type { AgentServiceInterface } from '../../interfaces/AgentStreamInterface'
 import ClaudeCodeService from '../claudecode'
 import CodexService from '../codex'
-import DshService from '../dsh'
 import OpenCodeService from '../opencode'
 import { type AgentRuntimeCapabilities, getAgentRuntimeCapabilities } from './compatibility'
 import { isCodexRuntimeEnabled } from './features'
@@ -14,7 +13,6 @@ import { isCodexRuntimeEnabled } from './features'
 const claudeCodeService = new ClaudeCodeService()
 const codexService = new CodexService()
 const openCodeService = new OpenCodeService()
-const dshService = new DshService()
 
 export type AgentRuntimeId = AgentType | 'codex' | 'opencode' | 'dsh'
 
@@ -131,16 +129,7 @@ export async function resolveAgentRuntime(
 
   // Workspace identity is immutable. Legacy overrides/fallbacks must not
   // silently route a new-assistant conversation into a different kernel.
-  if (session.agent_id === DEFAULT_DSH_AGENT_ID) {
-    assertDshPreviewUnlocked()
-    return {
-      runtimeId: 'dsh',
-      candidates: ['dsh'],
-      configuredRuntime,
-      source: 'workspace',
-      reason: 'dsh-preview-workspace'
-    }
-  }
+  if (session.agent_id === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
   if (session.agent_id === DEFAULT_OPENCODE_AGENT_ID) {
     return {
       runtimeId: 'opencode',
@@ -214,8 +203,7 @@ export function getAgentRuntimeServiceById(runtimeId: AgentRuntimeId): AgentServ
     case 'opencode':
       return openCodeService
     case 'dsh':
-      assertDshPreviewUnlocked()
-      return dshService
+      throw Object.assign(new Error('Internal testing is locked'), { code: 'internal_testing_locked', status: 403 })
     default:
       throw new Error(`Unsupported agent runtime: ${runtimeId}`)
   }

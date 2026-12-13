@@ -21,6 +21,22 @@ type NativePart = {
   [key: string]: any
 }
 
+// Only emit fixed stage names. Tool arguments never enter telemetry.
+export function toolStage(name: string, input?: unknown): string {
+  const tool = name.split(/__|_\./).at(-1) ?? name
+  const args = input as { format?: string; file_path?: string; code?: string } | undefined
+  const file = String(args?.format || args?.file_path || '').toLowerCase()
+  if (tool === 'validate_file') return file.endsWith('xlsx') ? 'checking_formulas' : 'reviewing_layout'
+  if (tool === 'preview_html_slides' || tool === 'render_output') return 'reviewing_layout'
+  if (tool === 'export_html_to_pptx' || (tool === 'create_file' && file.endsWith('pptx'))) return 'creating_slides'
+  if (/^(?:read|read_document|ocr_file|read_paper|glob|grep|list|read_webpage)$/.test(tool)) return 'reading_materials'
+  if (tool === 'execute' && typeof args?.code === 'string') {
+    const nested = args.code.match(/mcp__assistant_(?:_|\.)\s*(\w+)/)?.[1]
+    if (nested) return toolStage(nested)
+  }
+  return 'working'
+}
+
 /** Native full snapshots and deltas share one deduplication state. */
 export class OpenCodeStreamState {
   readonly messages = new Map<string, NativeMessage>()
@@ -39,7 +55,8 @@ export class OpenCodeStreamState {
     readonly zenSessionId: string,
     readonly previousMessages: Set<string>,
     private observeNested?: (callId: string, index: number, tool: string, input: unknown) => void,
-    private initialSessionTokens?: NativeMessage['tokens']
+    private initialSessionTokens?: NativeMessage['tokens'],
+    private onStage?: (stage: string) => void
   ) {}
 
   consume(event: OpenCodeEvent): Part[] {
@@ -87,6 +104,7 @@ export class OpenCodeStreamState {
     const id = messageID + ':tool:' + data.id
     if (event.type === 'session.tool.input.started') {
       if (!this.nativeTools.has(id)) {
+        this.onStage?.(toolStage(String(data.name)))
         this.nativeTools.set(id, {
           id,
           messageID,
@@ -101,6 +119,7 @@ export class OpenCodeStreamState {
     const part = this.nativeTools.get(id)
     if (!part || this.results.has(id)) return []
     if (event.type === 'session.tool.called') {
+      this.onStage?.(toolStage(part.tool, data.input))
       part.state = { status: 'running', input: data.input, time: { start: event.created } }
     } else if (event.type === 'session.tool.success' || event.type === 'session.tool.failed') {
       part.state = {

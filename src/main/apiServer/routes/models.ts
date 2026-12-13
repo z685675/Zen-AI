@@ -1,12 +1,12 @@
+import { apiLogger } from '@main/apiServer/logging'
 import type { ApiModelsResponse } from '@types'
 import { ApiModelsFilterSchema } from '@types'
 import type { Request, Response } from 'express'
 import express from 'express'
 
-import { loggerService } from '../../services/LoggerService'
 import { modelsService } from '../services/models'
 
-const logger = loggerService.withContext('ApiServerModelsRoutes')
+const logger = apiLogger('ApiServerModelsRoutes')
 
 const router: express.Router = express
   .Router()
@@ -77,13 +77,13 @@ const router: express.Router = express
    */
   .get('/', async (req: Request, res: Response) => {
     try {
-      logger.debug('Models list request received', { query: req.query })
+      logger.debug('Models list request received')
 
       // Validate query parameters using Zod schema
       const filterResult = ApiModelsFilterSchema.safeParse(req.query)
 
       if (!filterResult.success) {
-        logger.warn('Invalid model query parameters', { issues: filterResult.error.issues })
+        logger.warn('Invalid model query parameters', { issueCount: filterResult.error.issues.length })
         return res.status(400).json({
           error: {
             message: 'Invalid query parameters',

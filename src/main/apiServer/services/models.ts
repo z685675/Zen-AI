@@ -1,7 +1,7 @@
+import { apiLogger } from '@main/apiServer/logging'
 import { isEmpty } from 'lodash'
 
 import type { ApiModel, ApiModelsFilter, ApiModelsResponse } from '../../../renderer/src/types/apiModels'
-import { loggerService } from '../../services/LoggerService'
 import { refreshModelAvailability } from '../../services/ModelAvailabilityService'
 import {
   getAvailableProviders,
@@ -10,7 +10,7 @@ import {
   transformModelToOpenAI
 } from '../utils'
 
-const logger = loggerService.withContext('ModelsService')
+const logger = apiLogger('ModelsService')
 
 // Re-export for backward compatibility
 
@@ -50,16 +50,15 @@ export class ModelsService {
 
       for (const model of models) {
         const provider = providers.find((p) => p.id === model.provider)
-        // logger.debug(`Processing model ${model.id}`)
         if (!provider) {
-          logger.debug(`Skipping model ${model.id} . Reason: Provider not found.`)
+          logger.debug('Skipping model. Reason: Provider not found.')
           continue
         }
 
         if (filter.providerType === 'anthropic') {
           const checker = getProviderAnthropicModelChecker(provider.id)
           if (!checker(model)) {
-            logger.debug(`Skipping model ${model.id} from ${model.provider}. Reason: Not an Anthropic model.`)
+            logger.debug('Skipping model. Reason: Not an Anthropic model.')
             continue
           }
         }
@@ -71,7 +70,7 @@ export class ModelsService {
         if (!uniqueModels.has(fullModelId)) {
           uniqueModels.set(fullModelId, openAIModel)
         } else {
-          logger.debug(`Skipping duplicate model: ${fullModelId}`)
+          logger.debug('Skipping duplicate model')
         }
       }
 
@@ -84,12 +83,9 @@ export class ModelsService {
 
       if (limit !== undefined) {
         modelData = modelData.slice(offset, offset + limit)
-        logger.debug(
-          `Applied pagination: offset=${offset}, limit=${limit}, showing ${modelData.length} of ${total} models`
-        )
+        logger.debug('Applied pagination', { offset, limit, returned: modelData.length, total })
       } else if (offset > 0) {
-        modelData = modelData.slice(offset)
-        logger.debug(`Applied offset: offset=${offset}, showing ${modelData.length} of ${total} models`)
+        logger.debug('Applied offset', { offset, returned: modelData.length, total })
       }
 
       logger.info('Models retrieved', {
@@ -99,7 +95,7 @@ export class ModelsService {
       })
 
       if (models.length > total) {
-        logger.debug(`Filtered out ${models.length - total} models after deduplication and filtering`)
+        logger.debug('Filtered models after deduplication and filtering', { count: models.length - total })
       }
 
       const response: ApiModelsResponse = {

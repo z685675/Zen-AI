@@ -73,7 +73,6 @@ import { ConfigKeys, configManager } from './services/ConfigManager'
 import CopilotService from './services/CopilotService'
 import { cuaDriverService } from './services/CuaDriverService'
 import { collectMainDiagnostic } from './services/DiagnosticEvidenceService'
-import { registerDshPreviewIpc } from './services/dshPreview/ipc'
 import DxtService from './services/DxtService'
 import { ExportService } from './services/ExportService'
 import { externalAppsService } from './services/ExternalAppsService'
@@ -180,7 +179,6 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
 
   registerModelTransportIpc()
   registerBrowserLiveIpc((event) => isMainFrame(event, getMainWindow()))
-  registerDshPreviewIpc(getMainWindow)
   const assertDesktopControlSender = (event: Electron.IpcMainInvokeEvent) => {
     if (!isMainFrame(event, getMainWindow())) throw new Error('Invalid desktop control sender')
   }
@@ -455,6 +453,30 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   ipcMain.handle(IpcChannel.Agent_ProbeMcp, async (_, id: unknown) => {
     if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Invalid MCP connection')
     return (await import('./services/agents/services/opencode/mcpIntegrations')).probeAssistantMcp(id)
+  })
+  ipcMain.handle(IpcChannel.Agent_PreviewImage, async (event, sessionId: unknown, file: unknown) => {
+    if (
+      !isMainFrame(event, getMainWindow()) ||
+      typeof sessionId !== 'string' ||
+      !sessionId ||
+      sessionId.length > 128 ||
+      typeof file !== 'string' ||
+      file.length > 4096
+    )
+      return null
+    const session = await sessionService.getSession(DEFAULT_OPENCODE_AGENT_ID, sessionId)
+    const root = session?.accessible_paths?.[0]
+    if (!root) return null
+    const { previewWorkspaceImage } = await import('./services/agents/services/opencode/previewWorkspaceImage')
+    return previewWorkspaceImage(root, file).catch(() => null)
+  })
+  ipcMain.handle(IpcChannel.Agent_RecoveredOutputs, async (_, sessionId: unknown) => {
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) return []
+    const current = await sessionService.getSession(DEFAULT_OPENCODE_AGENT_ID, sessionId)
+    const root = current?.accessible_paths?.[0]
+    if (!root) return []
+    const { readRecovered } = await import('./services/agents/services/opencode/recoveredOutputs')
+    return readRecovered(getDataPath('AssistantFileChanges'), sessionId, root)
   })
   ipcMain.handle(IpcChannel.Agent_FileChanges, async (_, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) return []

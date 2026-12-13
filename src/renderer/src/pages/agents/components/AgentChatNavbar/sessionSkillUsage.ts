@@ -14,8 +14,10 @@ export function currentTurnSkillUsage(messages: Message[], blocks: Record<string
       const response = block.metadata?.rawMcpToolResponse
       if ((response?.tool.name ?? block.toolName) !== 'skill') continue
       const input = response?.arguments ?? block.arguments
-      const name = input && typeof input === 'object' && !Array.isArray(input) ? input.name : undefined
-      if (typeof name !== 'string') continue
+      if (!input || typeof input !== 'object' || Array.isArray(input)) continue
+      // Current OpenCode sends { id }, older saved turns used { name }.
+      const name = input.id ?? input.name
+      if (typeof name !== 'string' || !name.trim()) continue
       // A pending authorization or streamed argument is not an actual call yet.
       if (response && ['pending', 'streaming'].includes(response.status)) continue
       usage.set(name, response?.status ?? block.status)

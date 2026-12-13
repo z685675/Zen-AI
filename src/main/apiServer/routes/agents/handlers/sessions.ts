@@ -1,4 +1,4 @@
-import { loggerService } from '@logger'
+import { apiLogger } from '@main/apiServer/logging'
 import { AgentModelValidationError, sessionService } from '@main/services/agents'
 import { broadcastSessionChanged } from '@main/services/agents/services/channels/sessionStreamIpc'
 import { legacyContinuationService } from '@main/services/agents/services/LegacyContinuationService'
@@ -13,7 +13,7 @@ import type { Request, Response } from 'express'
 
 import type { ValidationRequest } from '../validators/zodValidator'
 
-const logger = loggerService.withContext('ApiServerSessionsHandlers')
+const logger = apiLogger('ApiServerSessionsHandlers')
 
 export const inspectSessionSkills = async (req: Request, res: Response): Promise<Response> => {
   const { agentId, sessionId } = req.params
@@ -128,7 +128,6 @@ export const createSession = async (req: ValidationRequest, res: Response): Prom
     const sessionData = req.validatedBody
 
     logger.debug('Creating new session', { agentId })
-    logger.debug('Session payload', { sessionData })
 
     const session = await sessionService.createSession(agentId, sessionData)
     if (!session) {
@@ -244,7 +243,6 @@ export const updateSession = async (req: Request, res: Response): Promise<Respon
   const { agentId, sessionId } = req.params
   try {
     logger.debug('Updating session', { agentId, sessionId })
-    logger.debug('Replace payload', { body: req.body })
 
     // First check if session exists and belongs to agent
     const existingSession = await sessionService.getSession(agentId, sessionId)
@@ -492,7 +490,7 @@ export const searchAllSessions = async (req: Request, res: Response): Promise<Re
     const offset = validationReq.validatedQuery?.offset ?? 0
     const archived = validationReq.validatedQuery?.archived ?? 'include'
 
-    logger.debug('Searching all sessions', { query, limit, offset, archived })
+    logger.debug('Searching all sessions', { limit, offset, archived })
 
     const result = await sessionService.searchSessions(query, {
       workspace: res.locals.agentWorkspace ?? 'legacy',
@@ -502,7 +500,6 @@ export const searchAllSessions = async (req: Request, res: Response): Promise<Re
     })
 
     logger.info('Session search completed', {
-      query,
       returned: result.results.length,
       total: result.total,
       limit,

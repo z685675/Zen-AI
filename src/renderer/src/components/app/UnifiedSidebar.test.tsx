@@ -12,7 +12,6 @@ vi.mock('@renderer/context/SidebarSlotProvider', () => ({ useSidebarShell: () =>
 vi.mock('@renderer/hooks/agents/useAllSessions', () => ({ useAllSessions: () => ({ sessions: [] }) }))
 vi.mock('@renderer/hooks/useRuntime', () => ({ modelGenerating: vi.fn() }))
 vi.mock('@renderer/hooks/useSettings', () => ({ useEnableDeveloperMode: () => ({ enableDeveloperMode: false }) }))
-vi.mock('@renderer/services/DshPreviewService', () => ({ useDshPreviewStatus: () => undefined }))
 vi.mock('@renderer/store', () => ({
   default: { getState: () => ({ runtime: { generating: false } }) },
   useAppDispatch: () => vi.fn(),

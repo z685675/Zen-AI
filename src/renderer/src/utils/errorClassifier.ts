@@ -5,6 +5,7 @@ import { getModelDailyQuotaErrorKind } from '@shared/utils/modelDailyQuota'
 import { isAgentRuntimeStartupError } from './agentRuntimeError'
 import { getAgentTaskDeadlineKind } from './agentTaskDeadline'
 import { connectionErrorText, getConnectionFailure } from './connectionFailure'
+import { isProviderContentFilter } from './providerContentFilter'
 
 export interface ErrorClassification {
   category:
@@ -49,6 +50,8 @@ export function classifyError(error?: SerializedError, providerId?: string): Err
       i18nKey: `model_daily_quota.${dailyQuota}`,
       navTarget: null
     }
+  if (isProviderContentFilter(error, msg))
+    return { category: 'content', i18nKey: 'error.fallback.content_description', navTarget: null }
   const providerSuffix = providerId ? `?id=${providerId}` : ''
   if (isAgentPermissionRejection(error))
     return { category: 'runtime', i18nKey: 'new_assistant.permission.deniedDescription', navTarget: null }

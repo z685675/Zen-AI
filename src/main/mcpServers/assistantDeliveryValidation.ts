@@ -30,7 +30,12 @@ export interface PresentedOutputVerification {
 export async function verifyPresentedOutput(
   filePath: string,
   size: number,
-  options: { renderValidation?: RenderValidationMode; expectedPages?: number; expectedSlides?: number } = {}
+  options: {
+    onPreview?: (page: number, png: Buffer) => Promise<void>
+    renderValidation?: RenderValidationMode
+    expectedPages?: number
+    expectedSlides?: number
+  } = {}
 ): Promise<PresentedOutputVerification> {
   const format = path.extname(filePath).slice(1).toLowerCase() as GeneratedOutputFormat
   if (!SUPPORTED_FORMATS.has(format)) {
@@ -83,15 +88,13 @@ export async function verifyPresentedOutput(
   // Semantic feature checks remain in the applicable Skill.
   const verification = await verifyGeneratedOutput({ format, buffer, renderValidation: 'skip', ...options })
   if (zip && format === 'docx') inspectDocument(zip, verification)
-  if (zip && format === 'xlsx') inspectWorkbook(zip, verification)
   if (zip && format === 'pptx') inspectPresentation(zip, verification)
   if (format === 'pdf') await inspectPdfContent(buffer, verification)
-  const incomplete = Number(verification.details.uncached_formula_cells || 0) > 0
+  const incomplete =
+    verification.details.recalculation !== 'passed' && Number(verification.details.uncached_formula_cells || 0) > 0
   const scope = incomplete ? 'structure-only' : 'structure-and-content'
   verification.details.validation_scope = scope
-  verification.warnings.push(
-    'Content/structure checks do not verify factual accuracy, formula recalculation or visual layout.'
-  )
+  verification.warnings.push('Structure alone cannot establish factual accuracy, correct totals or visual layout.')
   return { verified: !incomplete, verification_scope: scope, verification, warnings: verification.warnings }
 }
 
@@ -117,59 +120,6 @@ function inspectDocument(zip: AdmZip, result: GeneratedOutputVerification) {
   result.checks.push('docx-body-content')
   result.details.body_text_characters = text.trim().length
   result.details.body_objects = objects
-}
-
-function inspectWorkbook(zip: AdmZip, result: GeneratedOutputVerification) {
-  const sheets = asArray(xmlParser.parse(zip.readAsText('xl/workbook.xml'))?.workbook?.sheets?.sheet)
-  const names = sheets.map((sheet) => String(sheet['@_name'] ?? ''))
-  if (!sheets.length || names.some((name) => !name.trim())) throw new Error('XLSX has no named sheets')
-  if (new Set(names.map((name) => name.toLowerCase())).size !== names.length)
-    throw new Error('XLSX has duplicate sheet names')
-  const relationships = asArray(
-    xmlParser.parse(zip.readAsText('xl/_rels/workbook.xml.rels'))?.Relationships?.Relationship
-  )
-  let cells = 0
-  let formulas = 0
-  let uncached = 0
-  const strings = asArray(xmlParser.parse(zip.readAsText('xl/sharedStrings.xml') || '<sst/>')?.sst?.si)
-  for (const sheet of sheets) {
-    const relationship = relationships.find((item) => item['@_Id'] === sheet['@_id'])
-    if (!relationship) throw new Error(`XLSX sheet '${sheet['@_name']}' has no workbook relationship`)
-    if (!String(relationship['@_Type']).endsWith('/worksheet')) continue
-    const target = decodeURIComponent(String(relationship['@_Target'] ?? '')).replaceAll('\\', '/')
-    const part = path.posix.normalize(target.startsWith('/') ? target.slice(1) : `xl/${target}`)
-    const worksheet = xmlParser.parse(zip.readAsText(part))?.worksheet
-    if (!worksheet) throw new Error(`XLSX sheet '${sheet['@_name']}' has no readable worksheet`)
-    for (const row of asArray(worksheet.sheetData?.row)) {
-      for (const cell of asArray(row.c)) {
-        if (cell.f !== undefined) {
-          formulas++
-          if (cell.v === undefined || cell.v === '') uncached++
-        }
-        if (cell['@_t'] === 'e') throw new Error(`XLSX contains an Excel error at '${sheet['@_name']}'!${cell['@_r']}`)
-        if (cell['@_t'] === 's') {
-          const index = Number(cell.v)
-          if (!Number.isInteger(index) || index < 0 || index >= strings.length) {
-            throw new Error(`XLSX cell '${sheet['@_name']}'!${cell['@_r']} references a missing shared string`)
-          }
-          if (textValue(strings[index]).trim()) cells++
-          continue
-        }
-        if (cell.f !== undefined || (cell.v !== undefined && cell.v !== '') || textValue(cell.is).trim()) cells++
-      }
-    }
-  }
-  if (!cells) throw new Error('XLSX has no data or formula cells')
-  result.checks.push('xlsx-sheets', 'xlsx-data', 'xlsx-formula-caches')
-  result.details.sheets = sheets.length
-  result.details.sheet_names = names.join(', ')
-  result.details.data_cells = cells
-  result.details.formula_cells = formulas
-  result.details.uncached_formula_cells = uncached
-  if (uncached)
-    result.warnings.push(
-      `${uncached} formula cell(s) have no cached result; recalculation is not verified. Follow the XLSX Skill validator before claiming correct totals.`
-    )
 }
 
 function inspectPresentation(zip: AdmZip, result: GeneratedOutputVerification) {

@@ -13,6 +13,14 @@ export function getClientErrorPresentation(diagnosis: ClientErrorDiagnosis, sour
       'agent_human_wait_timeout'
     ].includes(diagnosis.errorType)
 
+  if (diagnosis.category === 'content') {
+    return {
+      title: i18next.t('error.fallback.content_title'),
+      description: i18next.t('error.fallback.content_description'),
+      resultNotice: source === 'agent' ? i18next.t('error.fallback.check_results') : undefined
+    }
+  }
+
   if (interrupted) {
     return { title: diagnosis.title, description: diagnosis.summary }
   }

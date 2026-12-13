@@ -14,7 +14,10 @@ vi.mock('@logger', () => ({
     withContext: () => ({ debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() })
   }
 }))
+const resolveProxy = vi.hoisted(() => vi.fn())
 vi.mock('electron', () => ({
+  net: { isOnline: () => true },
+  session: { defaultSession: { resolveProxy } },
   app: {
     getPath: () => process.cwd()
   }
@@ -69,10 +72,66 @@ async function createRuntimePackage(
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
+  resolveProxy.mockReset()
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
 
 describe('ManagedPythonService', () => {
+  it.each([
+    ['PROXY localhost:9876; DIRECT', 'http://localhost:9876'],
+    ['HTTPS proxy.example:8443', 'https://proxy.example:8443'],
+    ['DIRECT; PROXY localhost:9876', undefined],
+    ['PROXY user:password@localhost:9876', undefined]
+  ])('isolates the Electron proxy route %s to the approved uv install', async (route, expected) => {
+    for (const key of [
+      'UV_OFFLINE',
+      'PIP_NO_INDEX',
+      'UV_NO_INDEX',
+      'UV_INDEX_URL',
+      'UV_DEFAULT_INDEX',
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'ALL_PROXY',
+      'SOCKS_PROXY'
+    ]) {
+      vi.stubEnv(key, undefined)
+      vi.stubEnv(key.toLowerCase(), undefined)
+    }
+    resolveProxy.mockResolvedValue(route)
+    const rootDir = await fs.mkdtemp(path.join(tmpdir(), 'zen-uv-proxy-'))
+    tempDirs.push(rootDir)
+    const { executablePath } = getManagedPythonPaths(rootDir, 'win32')
+    await fs.mkdir(path.dirname(executablePath), { recursive: true })
+    await fs.writeFile(executablePath, '')
+    const calls: { exe: string; args: string[]; env?: NodeJS.ProcessEnv }[] = []
+    const service = new ManagedPythonService({
+      rootDir,
+      platform: 'win32',
+      resolveUvPath: async () => 'uv-test.exe',
+      processRunner: async (exe, args, { env }) => {
+        calls.push({ exe, args, env })
+        return { exitCode: 0, stdout: JSON.stringify({ version: '3.12.10', missing: [] }), stderr: '' }
+      }
+    })
+    await service.execute('print(1)', {
+      packages: ['ezdxf'],
+      approvePackages: async () => {
+        expect(resolveProxy).not.toHaveBeenCalled()
+        return true
+      }
+    })
+    expect(resolveProxy).toHaveBeenCalledExactlyOnceWith('https://pypi.org/simple/')
+    const uv = calls.find(({ exe }) => exe === 'uv-test.exe')
+    expect(uv?.args).toContain('install')
+    expect(uv?.env?.HTTP_PROXY).toBe(expected)
+    expect(uv?.env?.HTTPS_PROXY).toBe(expected)
+    expect(calls.at(-1)?.exe).toBe(executablePath)
+    expect(calls.at(-1)?.args).toContain('print(1)')
+    expect(Object.keys(calls.at(-1)?.env ?? {}).filter((k) => /proxy/i.test(k))).toEqual([])
+    expect(process.env.HTTPS_PROXY).toBeUndefined()
+  })
+
   it('uses an isolated versioned environment on Windows', () => {
     const paths = getManagedPythonPaths('C:\\ZenData\\runtimes\\python', 'win32')
 

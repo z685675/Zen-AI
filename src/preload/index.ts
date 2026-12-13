@@ -1,4 +1,3 @@
-import type { PermissionUpdate } from '@anthropic-ai/claude-agent-sdk'
 import type { TokenUsageData } from '@cherrystudio/analytics-client'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { SpanEntity, TokenUsage } from '@mcp-trace/trace-core'
@@ -9,6 +8,7 @@ import type {
   AssistantFileRestoreResult
 } from '@shared/agents/assistantFileChanges'
 import type { AutomationRequest, AutomationResponse } from '@shared/agents/automation'
+import type { AgentPermissionUpdate } from '@shared/agents/permissions'
 import type { AgentInputReceipt, AgentRunInput, AgentRunInputStatus } from '@shared/agents/sessionInput'
 import type {
   BrowserLiveFrame,
@@ -49,7 +49,6 @@ import type {
   DesktopControlStatus,
   DesktopPermissionKind
 } from '@shared/desktopControl'
-import { DSH_PREVIEW_IPC, type DshPreviewStatus } from '@shared/dshPreview'
 import type { ExternalAppInfo } from '@shared/externalApp/types'
 import type { FilePathCheck } from '@shared/filePathStatus'
 import { HOTPATCH_IPC, type HotpatchStatus } from '@shared/hotpatch'
@@ -198,18 +197,6 @@ const api = {
     pull: (id) => ipcRenderer.invoke(MODEL_TRANSPORT_IPC.pull, id),
     cancel: (id, reason) => ipcRenderer.invoke(MODEL_TRANSPORT_IPC.cancel, id, reason)
   } satisfies ModelTransportBridge,
-  internalTesting: {
-    status: (): Promise<DshPreviewStatus> => ipcRenderer.invoke(DSH_PREVIEW_IPC.status),
-    unlock: (password: string): Promise<{ accepted: boolean; status: DshPreviewStatus }> =>
-      ipcRenderer.invoke(DSH_PREVIEW_IPC.unlock, password),
-    lock: (): Promise<DshPreviewStatus> => ipcRenderer.invoke(DSH_PREVIEW_IPC.lock),
-    prepare: (): Promise<DshPreviewStatus> => ipcRenderer.invoke(DSH_PREVIEW_IPC.prepare),
-    onChanged: (callback: (status: DshPreviewStatus) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, status: DshPreviewStatus) => callback(status)
-      ipcRenderer.on(DSH_PREVIEW_IPC.changed, listener)
-      return () => ipcRenderer.removeListener(DSH_PREVIEW_IPC.changed, listener)
-    }
-  },
   hotpatch: {
     status: (): Promise<HotpatchStatus> => ipcRenderer.invoke(HOTPATCH_IPC.status),
     startup: (): Promise<string | null> => ipcRenderer.invoke(HOTPATCH_IPC.startup),
@@ -558,8 +545,17 @@ const api = {
       ipcRenderer.invoke(IpcChannel.ModelAvailability_Refresh, provider)
   },
   agentLifecycle: {
+    previewImage: (sessionId: string, file: string): Promise<string | null> =>
+      ipcRenderer.invoke(IpcChannel.Agent_PreviewImage, sessionId, file),
     bootstrapBuiltins: (): Promise<void> => ipcRenderer.invoke(IpcChannel.Agent_BootstrapBuiltins),
     probeMcp: (id: string): Promise<string[]> => ipcRenderer.invoke(IpcChannel.Agent_ProbeMcp, id),
+    recoveredOutputs: (sessionId: string): Promise<string[]> =>
+      ipcRenderer.invoke(IpcChannel.Agent_RecoveredOutputs, sessionId),
+    onRecoveredUpdated: (callback: (sessionId: string) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, id: string) => callback(id)
+      ipcRenderer.on(IpcChannel.Agent_RecoveredUpdated, listener)
+      return () => ipcRenderer.removeListener(IpcChannel.Agent_RecoveredUpdated, listener)
+    },
     fileChanges: (sessionId: string): Promise<AssistantFileChange[]> =>
       ipcRenderer.invoke(IpcChannel.Agent_FileChanges, sessionId),
     previewFileChange: (sessionId: string, changeId: string): Promise<AssistantFilePreview | undefined> =>
@@ -747,7 +743,7 @@ const api = {
       behavior: 'allow' | 'deny'
       updatedInput?: Record<string, unknown>
       message?: string
-      updatedPermissions?: PermissionUpdate[]
+      updatedPermissions?: AgentPermissionUpdate[]
     }) => ipcRenderer.invoke(IpcChannel.AgentToolPermission_Response, payload)
   },
   agentSessionStream: {

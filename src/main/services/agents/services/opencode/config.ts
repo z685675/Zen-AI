@@ -88,7 +88,7 @@ export function buildOpenCodeConfig(input: {
         : modalities.filter((value) => value !== 'image')
   const supportsReasoning = userCapability('reasoning') ?? catalog?.reasoning ?? true
   const endpoint = getAgentProtocolBridgeTarget(provider, model)
-  const anthropic = modelDeclaresAnthropicProtocol(model) || (!endpoint && provider.type === 'anthropic')
+  const anthropic = modelDeclaresAnthropicProtocol(model, provider) || (!endpoint && provider.type === 'anthropic')
   const packageName = anthropic
     ? 'anthropic'
     : endpoint === 'gemini'
@@ -96,10 +96,13 @@ export function buildOpenCodeConfig(input: {
       : endpoint === 'openai-responses'
         ? 'openai'
         : 'openai-compatible'
-  const baseURL =
-    endpoint === 'gemini'
-      ? formatApiHost(withoutTrailingApiVersion(provider.apiHost), true, 'v1beta')
-      : formatApiHost(anthropic ? provider.anthropicApiHost || provider.apiHost : provider.apiHost)
+  const apiHost = (anthropic && provider.anthropicApiHost?.trim()) || provider.apiHost.trim()
+  const gemini = endpoint === 'gemini'
+  const baseURL = formatApiHost(
+    gemini || provider.type === 'new-api' ? withoutTrailingApiVersion(apiHost) : apiHost,
+    true,
+    gemini ? 'v1beta' : 'v1'
+  )
   const efforts = supportsReasoning
     ? [
         ...new Set(
@@ -117,8 +120,8 @@ export function buildOpenCodeConfig(input: {
   const {
     context,
     input: inputLimit,
-    output,
-    reserved,
+    requestOutputLimit,
+    compactionReserve,
     usableInput
   } = resolveOpenCodeContext({ ...model, id: modelId, provider: provider.id })
   const allowedRoots = [
@@ -238,7 +241,7 @@ export function buildOpenCodeConfig(input: {
             },
             // Native reasoning metadata supplies each protocol's request settings.
             variants: efforts.map((id) => ({ id })),
-            limit: { context, input: inputLimit, output }
+            limit: { context, input: inputLimit, output: requestOutputLimit }
           }
         }
       }
@@ -324,7 +327,11 @@ export function buildOpenCodeConfig(input: {
         max_base64_bytes: 5 * 1024 * 1024
       }
     },
-    compaction: { auto: true, buffer: reserved, keep: { tokens: Math.min(8_000, Math.floor(usableInput / 4)) } },
+    compaction: {
+      auto: true,
+      buffer: compactionReserve,
+      keep: { tokens: Math.min(8_000, Math.floor(usableInput / 4)) }
+    },
     update: 'disable',
     share: 'disabled',
     automations: false,
@@ -362,6 +369,8 @@ export function buildOpenCodeEnvironment(
   }
   return {
     ...env,
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
     TEMP: temporaryDirectory,
     TMP: temporaryDirectory,
     TMPDIR: temporaryDirectory,

@@ -118,7 +118,7 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
   }
 
   useShortcut('new_topic', (event) => {
-    if (pathname !== '/' && pathname !== '/internal-assistant' && !event.repeat) requestCreate()
+    if (pathname !== '/' && !event.repeat) requestCreate()
   })
 
   return (

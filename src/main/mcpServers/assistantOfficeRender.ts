@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import AdmZip from 'adm-zip'
+
+type ConversionFormat = OfficeRenderFormat | 'xlsx'
 export type OfficeRenderFormat = 'docx' | 'pptx'
 export type RenderValidationMode = 'auto' | 'required' | 'skip'
 
@@ -11,6 +14,7 @@ export interface OfficeRenderResult {
   status: 'rendered' | 'unavailable' | 'failed'
   renderer?: 'libreoffice' | 'microsoft-office'
   pdf?: Buffer
+  workbook?: Buffer
   reason?: string
 }
 
@@ -21,36 +25,82 @@ export async function renderOfficeBufferToPdf(
   buffer: Buffer,
   mode: RenderValidationMode
 ): Promise<OfficeRenderResult> {
-  if (mode === 'skip') return { status: 'unavailable', reason: 'render validation was skipped' }
-  if (process.env.VITEST && mode !== 'required') {
-    return { status: 'unavailable', reason: 'Office rendering is disabled in the automated test process' }
-  }
+  return convert(format, buffer, mode)
+}
 
-  const tempDir = await fsp.mkdtemp(path.join(tmpdir(), 'zen-office-render-'))
-  const inputPath = path.join(tempDir, `input.${format}`)
-  const outputPath = path.join(tempDir, 'input.pdf')
-  try {
-    await fsp.writeFile(inputPath, buffer)
-    const libreOffice = await findLibreOfficeExecutable()
-    if (libreOffice) {
-      const result = await renderWithLibreOffice(libreOffice, inputPath, outputPath, tempDir)
-      if (result.status === 'rendered') return result
-      if (mode !== 'required') return result
-    }
+export function recalculateWorkbook(buffer: Buffer, mode: RenderValidationMode) {
+  return convert('xlsx', buffer, mode)
+}
 
-    if (mode === 'required' && process.platform === 'win32') {
-      return await renderWithMicrosoftOffice(format, inputPath, outputPath, tempDir)
-    }
+// Never enable macros, refresh links, or open an embedded executable in an unattended host.
+function passivePackage(buffer: Buffer) {
+  const entries = new AdmZip(buffer).getEntries()
+  if (entries.length > 5000 || entries.reduce((n, e) => n + e.header.size, 0) > 64 * 1024 * 1024) return false
+  return entries.every((entry) => {
+    if (
+      !/\/printerSettings\/printerSettings\d+\.bin$/i.test(entry.entryName) &&
+      /(?:\.bin$|macrosheets\/|externalLinks\/|connections\.xml|queryTables\/|activeX\/|embeddings\/)/i.test(
+        entry.entryName
+      )
+    )
+      return false
+    if (!/\.(xml|rels)$/i.test(entry.entryName)) return true
+    const xml = entry
+      .getData()
+      .toString('utf8')
+      .replace(/&#(x[0-9a-f]+|\d+);/gi, (_, value: string) => {
+        const code = value.toLowerCase().startsWith('x') ? Number.parseInt(value.slice(1), 16) : Number(value)
+        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+      })
+    if (
+      /<!DOCTYPE|macroEnabled|\bDDE(?:AUTO)?\b|INCLUDETEXT|INCLUDEPICTURE|<ddeLink|<oleLink|(?:WEBSERVICE|IMAGE|STOCKHISTORY)\s*\(|\bRTD\s*\(|\bCALL\s*\(|\bREGISTER\.ID\s*\(|\|[^<>]*!/i.test(
+        xml
+      ) ||
+      xml.includes(String.fromCharCode(0))
+    )
+      return false
+    return (
+      !/\.rels$/i.test(entry.entryName) ||
+      !(xml.match(/<[^>]+>/g) ?? []).some(
+        (tag) => /TargetMode\s*=\s*["']External/i.test(tag) && !/\/hyperlink["']/i.test(tag)
+      )
+    )
+  })
+}
 
+async function convert(
+  format: ConversionFormat,
+  buffer: Buffer,
+  mode: RenderValidationMode
+): Promise<OfficeRenderResult> {
+  if (mode === 'skip' || process.env.VITEST)
+    return { status: 'unavailable', reason: 'Office execution skipped or disabled in tests' }
+  if (!passivePackage(buffer))
     return {
       status: 'unavailable',
-      reason:
-        mode === 'required'
-          ? 'No supported Office renderer is available'
-          : 'LibreOffice is not installed; Microsoft Office rendering is used only when render_validation is required'
+      reason: 'Package safety limits, active content or external resources prevent unattended conversion'
+    }
+  const tempDir = await fsp.mkdtemp(path.join(tmpdir(), 'zen-office-render-'))
+  const inputPath = path.join(tempDir, 'input.' + format)
+  const outputPath = path.join(tempDir, 'out', format === 'xlsx' ? 'input.xlsx' : 'input.pdf')
+  try {
+    await fsp.mkdir(path.dirname(outputPath))
+    await fsp.writeFile(inputPath, buffer)
+    const libreOffice = await findLibreOfficeExecutable()
+    const microsoft = () => renderWithMicrosoftOffice(format, inputPath, outputPath, tempDir)
+    if (process.platform === 'win32' && format === 'xlsx') {
+      const result = await microsoft()
+      if (result.status === 'rendered' || !libreOffice) return result
+      await fsp.rm(outputPath, { force: true })
+    }
+    if (libreOffice) return await renderWithLibreOffice(libreOffice, inputPath, outputPath, tempDir)
+    if (process.platform === 'win32') return await microsoft()
+    return {
+      status: 'unavailable',
+      reason: 'LibreOffice is not installed and Microsoft Office automation requires Windows'
     }
   } finally {
-    await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
+    await fsp.rm(tempDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 }).catch(() => undefined)
   }
 }
 
@@ -70,9 +120,9 @@ async function renderWithLibreOffice(
       '--nodefault',
       '--nolockcheck',
       '--convert-to',
-      'pdf',
+      path.extname(outputPath).slice(1),
       '--outdir',
-      tempDir,
+      path.dirname(outputPath),
       inputPath
     ],
     RENDER_TIMEOUT_MS
@@ -85,18 +135,45 @@ async function renderWithLibreOffice(
     }
   }
   try {
-    return { status: 'rendered', renderer: 'libreoffice', pdf: await fsp.readFile(outputPath) }
+    return {
+      status: 'rendered',
+      renderer: 'libreoffice',
+      [outputPath.endsWith('.xlsx') ? 'workbook' : 'pdf']: await fsp.readFile(outputPath)
+    }
   } catch (error) {
     return {
       status: 'failed',
       renderer: 'libreoffice',
-      reason: `LibreOffice did not create a PDF: ${errorMessage(error)}`
+      reason: `LibreOffice did not create the output: ${errorMessage(error)}`
     }
   }
 }
 
+// Avoid two checks racing to attach to the same single-instance Office application.
+const pendingHosts = new Map<ConversionFormat, Promise<void>>()
 async function renderWithMicrosoftOffice(
-  format: OfficeRenderFormat,
+  format: ConversionFormat,
+  inputPath: string,
+  outputPath: string,
+  tempDir: string
+) {
+  const previous = pendingHosts.get(format)
+  let release!: () => void
+  const current = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  pendingHosts.set(format, current)
+  try {
+    await previous
+    return await convertPrivateCopy(format, inputPath, outputPath, tempDir)
+  } finally {
+    release()
+    if (pendingHosts.get(format) === current) pendingHosts.delete(format)
+  }
+}
+
+async function convertPrivateCopy(
+  format: ConversionFormat,
   inputPath: string,
   outputPath: string,
   tempDir: string
@@ -104,7 +181,7 @@ async function renderWithMicrosoftOffice(
   const scriptPath = path.join(tempDir, 'render-office.ps1')
   await fsp.writeFile(scriptPath, MICROSOFT_OFFICE_RENDER_SCRIPT, 'utf8')
   const result = await runProcess(
-    'powershell.exe',
+    path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, inputPath, outputPath, format],
     RENDER_TIMEOUT_MS
   )
@@ -112,22 +189,31 @@ async function renderWithMicrosoftOffice(
     return {
       status: result.exitCode === 44 ? 'unavailable' : 'failed',
       renderer: 'microsoft-office',
-      reason: result.stderr || result.stdout || `Microsoft Office renderer exited with code ${result.exitCode}`
+      reason:
+        result.exitCode === 44
+          ? result.stdout.split(/\r?\n/)[0] || 'Microsoft Office unavailable'
+          : result.exitCode === 124
+            ? 'Microsoft Office timed out'
+            : 'Microsoft Office could not convert the private copy'
     }
   }
   try {
-    return { status: 'rendered', renderer: 'microsoft-office', pdf: await fsp.readFile(outputPath) }
+    return {
+      status: 'rendered',
+      renderer: 'microsoft-office',
+      [outputPath.endsWith('.xlsx') ? 'workbook' : 'pdf']: await fsp.readFile(outputPath)
+    }
   } catch (error) {
     return {
       status: 'failed',
       renderer: 'microsoft-office',
-      reason: `Microsoft Office did not create a PDF: ${errorMessage(error)}`
+      reason: `Microsoft Office did not create the output: ${errorMessage(error)}`
     }
   }
 }
 
 async function findLibreOfficeExecutable() {
-  const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  const pathEntries = (process.env.PATH || '').split(path.delimiter).filter((directory) => path.isAbsolute(directory))
   const candidates = [
     ...pathEntries.flatMap((directory) => [path.join(directory, 'soffice.exe'), path.join(directory, 'soffice')]),
     ...(process.platform === 'win32'
@@ -166,12 +252,48 @@ function runProcess(executable: string, args: string[], timeoutMs: number) {
       resolve({ exitCode, stdout: stdout.trim(), stderr: stderr.trim() })
     }
     const timer = setTimeout(() => {
-      child.kill()
-      stderr = `${stderr}\nRenderer timed out after ${timeoutMs}ms`
+      stderr = 'Renderer timed out'
+      // COM can be started by the Windows service manager outside our child tree.
+      // Check creation time as well as PID before touching that private host.
+      const owned = stdout.match(/^ZEN_OFFICE_PID=(\d+),(\d+)$/m)
+      if (owned && args.includes('-File')) {
+        const cleanup = spawn(
+          executable,
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            '$p=Get-Process -Id ' +
+              owned[1] +
+              ' -ErrorAction SilentlyContinue; if ($p -and $p.StartTime.ToUniversalTime().Ticks -eq ' +
+              owned[2] +
+              ') { $p.Kill() }'
+          ],
+          { windowsHide: true, stdio: 'ignore', timeout: 4000 }
+        )
+        cleanup.on('error', () => undefined)
+      }
+      if (process.platform === 'win32' && child.pid && child.exitCode === null) {
+        const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe')
+        const cleanup = spawn(taskkill, ['/T', '/F', '/PID', String(child.pid)], {
+          windowsHide: true,
+          stdio: 'ignore',
+          timeout: 4000
+        })
+        cleanup.on('error', () => child.kill())
+        cleanup.on('close', () => {
+          if (child.exitCode === null) child.kill()
+        })
+      } else child.kill()
       finish(124)
     }, timeoutMs)
-    child.stdout.on('data', (chunk) => (stdout += String(chunk)))
-    child.stderr.on('data', (chunk) => (stderr += String(chunk)))
+    timer.unref()
+    child.stdout.on('data', (chunk) => {
+      if (stdout.length < 4096) stdout += String(chunk)
+    })
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 4096) stderr += String(chunk)
+    })
     child.on('error', (error) => {
       stderr = `${stderr}\n${error.message}`
       finish(error.message.includes('ENOENT') ? 44 : 1)
@@ -187,32 +309,66 @@ function errorMessage(error: unknown) {
 const MICROSOFT_OFFICE_RENDER_SCRIPT = String.raw`
 param([string]$InputPath, [string]$OutputPath, [string]$Format)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $application = $null
 $document = $null
+$name = @{pptx='POWERPNT';docx='WINWORD';xlsx='EXCEL'}[$Format]
+$prog = @{pptx='PowerPoint';docx='Word';xlsx='Excel'}[$Format]
+# An automation host from the preceding check may still be releasing COM references.
+for ($n=0; $n -lt 8 -and (Get-Process -Name $name -ErrorAction SilentlyContinue); $n++) {
+  Start-Sleep -Milliseconds 200
+}
+if (Get-Process -Name $name -ErrorAction SilentlyContinue) { Write-Output 'Office already in use, refusing to attach'; exit 44 }
+$owned = $false
 try {
+  try { $application = New-Object -ComObject "$prog.Application" } catch { Write-Output 'Office COM unavailable'; exit 44 }
+  $hosts = @(Get-CimInstance Win32_Process -Filter "Name='$name.exe'")
+  if ($hosts.Count -ne 1 -or $hosts[0].CommandLine -notmatch '[-/](automation|embedding)') {
+    Write-Output 'Cannot confirm a private automation process'; exit 44
+  }
+  $owned = $true
+  $privateProcess = Get-Process -Id $hosts[0].ProcessId
+  Write-Output "ZEN_OFFICE_PID=$($privateProcess.Id),$($privateProcess.StartTime.ToUniversalTime().Ticks)"
+  if ($Format -eq 'xlsx') { Start-Sleep -Milliseconds 900 }
+  $application.AutomationSecurity = 3
   if ($Format -eq 'pptx') {
-    try { $application = New-Object -ComObject PowerPoint.Application } catch { exit 44 }
+    $application.DisplayAlerts = 1
     $document = $application.Presentations.Open($InputPath, $true, $true, $false)
     $document.SaveAs($OutputPath, 32)
   } elseif ($Format -eq 'docx') {
-    try { $application = New-Object -ComObject Word.Application } catch { exit 44 }
     $application.Visible = $false
     $application.DisplayAlerts = 0
-    $document = $application.Documents.Open($InputPath, $false, $true)
+    $document = $application.Documents.Open($InputPath, $false, $true, $false)
     $document.ExportAsFixedFormat($OutputPath, 17)
   } else {
-    throw "Unsupported format: $Format"
+    $application.Visible = $false
+    $application.DisplayAlerts = $false
+    $application.EnableEvents = $false
+    $application.AskToUpdateLinks = $false
+    $document = $application.Workbooks.Open($InputPath, 0, $true)
+    $application.CalculateFullRebuild()
+    $document.SaveCopyAs($OutputPath)
   }
 } finally {
-  if ($null -ne $document) {
-    $document.Close()
-    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($document)
+  try {
+    if ($null -ne $document) {
+      if ($Format -eq 'pptx') { $document.Close() } else { $document.Close($false) }
+      [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($document)
+    }
+  } finally {
+    if ($null -ne $application) {
+      if ($owned) {
+        for ($attempt = 0; $attempt -lt 5; $attempt++) {
+          try { $application.Quit(); break } catch { Start-Sleep -Milliseconds 300 }
+        }
+      }
+      [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($application)
+      $document = $null
+      $application = $null
+      [GC]::Collect()
+      [GC]::WaitForPendingFinalizers()
+      if ($owned -and $privateProcess) { [void]$privateProcess.WaitForExit(1200) }
+    }
   }
-  if ($null -ne $application) {
-    $application.Quit()
-    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($application)
-  }
-  [GC]::Collect()
-  [GC]::WaitForPendingFinalizers()
 }
 `

@@ -1123,12 +1123,8 @@ const createAgentMessageStream = async (
   }
 
   const baseURL = buildAgentBaseURL(apiServer)
-  const workspacePrefix =
-    agentSession.agentId === DEFAULT_DSH_AGENT_ID
-      ? 'dsh-preview/'
-      : isNewAssistantAgentId(agentSession.agentId)
-        ? 'new-assistant/'
-        : ''
+  if (agentSession.agentId === DEFAULT_DSH_AGENT_ID) throw new Error('Retired assistant workspace')
+  const workspacePrefix = isNewAssistantAgentId(agentSession.agentId) ? 'new-assistant/' : ''
   const url = `${baseURL}/v1/${workspacePrefix}agents/${agentSession.agentId}/sessions/${agentSession.sessionId}/messages`
   const normalizedContent = typeof content === 'string' ? content.trim() : String(content ?? '').trim()
 
@@ -1603,6 +1599,11 @@ const fetchAndProcessAgentResponseImpl = async (
       } else if (rawType === 'opencode_status' || rawType === 'dsh_status') {
         const status = (content as { status: string }).status
         const labels: Record<string, string> = {
+          working: t('new_assistant.working'),
+          reading_materials: t('new_assistant.reading_materials'),
+          checking_formulas: t('new_assistant.checking_formulas'),
+          creating_slides: t('new_assistant.creating_slides'),
+          reviewing_layout: t('new_assistant.reviewing_layout'),
           connecting: t('new_assistant.connecting'),
           starting: t('new_assistant.starting'),
           restoring: t('new_assistant.restoring'),

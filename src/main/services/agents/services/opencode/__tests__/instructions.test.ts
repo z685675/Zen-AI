@@ -10,6 +10,30 @@ import {
 } from '../instructions'
 
 describe('new assistant task contract', () => {
+  it('previews the first action for Build only and defers to the native skill schema', () => {
+    const session = { id: 'office', accessible_paths: ['/workspace'], configuration: {} } as GetAgentSessionResponse
+    const build = getOpenCodeSharedInstructions(session)
+    expect(build).not.toContain('zen-validate-data')
+    expect(build).toContain('first action in one sentence')
+    expect(build).toContain('at most two automatic visual repair rounds')
+    expect(build).toContain('visit numbered pages')
+    expect(build).toContain('glob and read with read/read_document')
+    expect(build).toContain('avoid Shell (Get-ChildItem/Get-Content)')
+    expect(build).toContain('Never recursively list hidden folders like .agents or .claude')
+    expect(build).toContain('until a tool confirms it exists in the workspace')
+    expect(build).toContain('say it was not created')
+    expect(build).toContain('execute to call tools.mcp__assistant_.generate_image or tools.mcp__assistant_.edit_image')
+    expect(build).toContain('register the final file with tools.mcp__assistant_.present_files')
+    expect(build).toContain('execute with tools.mcp__assistant_.python_execute (request dependencies with packages)')
+    expect(build).toContain('never via shell using python, python3 or fc-list')
+    expect(build).toContain('Ask for a login handoff only if the page actually blocks access')
+    expect(build).toContain('which pages you checked')
+    expect(build).not.toContain('skill requires name')
+    expect(getOpenCodeSharedInstructions({ ...session, configuration: { permission_mode: 'plan' } })).not.toContain(
+      'first action in one sentence'
+    )
+  })
+
   it('limits tool recovery and automatic conversion to the explicit user request', () => {
     expect(getOpenCodeTurnRouting('打开 example.com 看一下', false).browser).toBe(true)
     expect(getOpenCodeTurnRouting('用命令行打开 https://example.com', false).browser).toBe(false)

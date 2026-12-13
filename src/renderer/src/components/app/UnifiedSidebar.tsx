@@ -4,16 +4,15 @@ import { useSidebarShell } from '@renderer/context/SidebarSlotProvider'
 import { useAllSessions } from '@renderer/hooks/agents/useAllSessions'
 import { modelGenerating } from '@renderer/hooks/useRuntime'
 import { useEnableDeveloperMode } from '@renderer/hooks/useSettings'
-import { useDshPreviewStatus } from '@renderer/services/DshPreviewService'
 import store, { useAppDispatch, useAppSelector } from '@renderer/store'
 import { selectAllTopics } from '@renderer/store/assistants'
 import { setActiveAgentId, setActiveSessionIdAction } from '@renderer/store/runtime'
 import { isAgentSessionTopicId } from '@renderer/utils/agentSession'
 import { isUnnamedAgentSessionName } from '@renderer/utils/agentSessionTitle'
-import { ChevronRight, FlaskConical } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, NavLink, type NavLinkProps, useLocation, useNavigate } from 'react-router-dom'
+import { NavLink, type NavLinkProps, useLocation, useNavigate } from 'react-router-dom'
 
 function SidebarLink(props: NavLinkProps) {
   return (
@@ -81,7 +80,6 @@ export default function UnifiedSidebar() {
   const { pathname } = useLocation()
   const { t } = useTranslation()
   const { enableDeveloperMode } = useEnableDeveloperMode()
-  const internal = useDshPreviewStatus()
   const [toolsExpanded, setToolsExpanded] = useState(false)
   const placements = useSyncExternalStore(uiSidebarPlacements.subscribe, uiSidebarPlacements.get)
   const availableEntries = useMemo(
@@ -96,8 +94,8 @@ export default function UnifiedSidebar() {
     () => availableEntries.filter((entry) => placements[entry.id] === 'more'),
     [availableEntries, placements]
   )
-  const hasMoreDrawerItems = moreEntries.length > 0 || Boolean(internal?.unlocked)
-  const hasSidebarContent = ['/', '/new-assistant', '/notes', '/internal-assistant'].includes(pathname)
+  const hasMoreDrawerItems = moreEntries.length > 0
+  const hasSidebarContent = ['/', '/new-assistant', '/notes'].includes(pathname)
   const hideRecentItems =
     hasSidebarContent ||
     pathname === '/paintings' ||
@@ -144,14 +142,6 @@ export default function UnifiedSidebar() {
             </button>
             <div id="zen-toolbox" hidden={!toolsExpanded}>
               {moreEntries.map(renderNavEntry)}
-              {internal?.unlocked && (
-                <Link
-                  className="zen-sidebar-row"
-                  to={internal.state === 'ready' ? '/internal-assistant' : '/settings/general'}
-                  aria-current={pathname === '/internal-assistant' ? 'page' : undefined}>
-                  <FlaskConical size={15} /> <span>{t('settings.internalTesting.entry')}</span>
-                </Link>
-              )}
             </div>
           </>
         )}

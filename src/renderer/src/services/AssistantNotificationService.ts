@@ -32,8 +32,8 @@ export function isViewingAssistantConversation(target: AssistantNotificationTarg
   if (!chat) return false
   return (
     document.hasFocus() &&
-    window.location.hash.split('?')[0] ===
-      (target.agentId === DEFAULT_DSH_AGENT_ID ? '#/internal-assistant' : '#/new-assistant') &&
+    window.location.hash.split('?')[0] === '#/new-assistant' &&
+    target.agentId !== DEFAULT_DSH_AGENT_ID &&
     chat.activeAgentId === target.agentId &&
     chat.activeSessionIdMap[target.agentId] === target.sessionId
   )

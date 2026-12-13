@@ -260,6 +260,32 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     expect(mocks.read).not.toHaveBeenCalled()
   })
 
+  it('forwards nested MCP deliveries only during an active, uncancelled file turn', async () => {
+    const { registerAssistantMcpContext } = await import('@main/apiServer/routes/assistant-mcp')
+    const controller = new AbortController()
+    const runtime = await start('session', 'turn-1', controller.signal)
+    const product = vi.mocked(registerAssistantMcpContext).mock.calls.at(-1)![2]!
+    const listener = vi.fn()
+    const delivery = {
+      files: [{ path: '/workspace/office.dxf', size: 42, format: 'dxf', verified: false }],
+      final: true
+    }
+    runtime.setDeliveryListener(listener)
+    try {
+      product.onDelivery?.(delivery)
+      expect(listener).not.toHaveBeenCalled()
+      runtime.beginFileChanges('turn-1', ['/workspace'], controller.signal)
+      product.onDelivery?.(delivery)
+      expect(listener).toHaveBeenCalledExactlyOnceWith(delivery)
+      controller.abort()
+      product.onDelivery?.(delivery)
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      await runtime.finishFileChanges()
+      runtime.setDeliveryListener(undefined)
+      runtime.release()
+    }
+  })
   it('observes native and both MCP boundary arguments without confusing JSON-RPC IDs with call IDs', async () => {
     const { registerAssistantMcpContext } = await import('@main/apiServer/routes/assistant-mcp')
     const { registerBrowserMcpContext } = await import('@main/apiServer/routes/browser-mcp')

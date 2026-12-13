@@ -23,7 +23,6 @@ import { agentService } from './services/agents'
 import { DatabaseManager } from './services/agents/database/DatabaseManager'
 import { stopOpenCodeProcesses } from './services/agents/services/opencode/process'
 import { cuaDriverService } from './services/CuaDriverService'
-import { stopAllDshRuntimes } from './services/dshPreview/runtime'
 import { allowAssistantExit, hasAssistantTasks } from './services/AssistantExitGuard'
 import { createAsyncQuitGuard, runQuitCleanup } from './services/AsyncQuitGuard'
 import { schedulerService } from './services/agents/services/SchedulerService'
@@ -32,6 +31,7 @@ import { bootstrapBuiltinAgents } from './services/agents/services/builtin/Built
 import { channelManager } from './services/agents/services/channels'
 import { registerSessionStreamIpc } from './services/agents/services/channels/sessionStreamIpc'
 import { analyticsService } from './services/AnalyticsService'
+import { apiServerLogConfig, apiLogFields } from './apiServer/logging'
 import { apiServerService } from './services/ApiServerService'
 import { appMenuService } from './services/AppMenuService'
 import { configManager } from './services/ConfigManager'
@@ -266,7 +266,7 @@ if (!app.requestSingleInstanceLock()) {
       // Start API server if enabled or if agents exist
       try {
         const config = await apiServerService.getCurrentConfig()
-        logger.info('API server config:', config)
+        logger.info('API server config:', apiServerLogConfig(config))
 
         // Check if there are any agents
         let shouldStart = config.enabled
@@ -278,7 +278,7 @@ if (!app.requestSingleInstanceLock()) {
               logger.info(`Detected ${total} agent(s), auto-starting API server`)
             }
           } catch (error: any) {
-            logger.warn('Failed to check agent count:', error)
+            logger.warn('Failed to check agent count:', apiLogFields({ error }))
           }
         }
 
@@ -293,7 +293,7 @@ if (!app.requestSingleInstanceLock()) {
         await channelManager.start()
         await automationService.start()
       } catch (error: any) {
-        logger.error('Failed to check/start API server:', error)
+        logger.error('Failed to check/start API server:', apiLogFields({ error }))
       }
     })
   })
@@ -411,7 +411,6 @@ if (!app.requestSingleInstanceLock()) {
             { name: 'cua-driver', stop: () => cuaDriverService.stop() },
             { name: 'scheduler', stop: () => schedulerService.stopAll() },
             { name: 'automation', stop: () => automationService.stop() },
-            { name: 'dsh-preview', stop: () => stopAllDshRuntimes() },
             { name: 'channels', stop: () => channelManager.stop() },
             { name: 'analytics', stop: () => analyticsService.destroy() },
             { name: 'openclaw', stop: () => openClawService.stopGateway() },

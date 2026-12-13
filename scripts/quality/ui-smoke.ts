@@ -421,7 +421,8 @@ export async function uiSmoke(
           if (shellFallback) {
             assert.equal(permissionGuard.approved.length, 0)
             assert.equal(permissionGuard.denied.length, 1)
-            assert.equal(permissionGuard.denied[0].toolName, 'shell')
+            // The v2 shell action is displayed as bash by the assistant protocol adapter.
+            assert.equal(permissionGuard.denied[0].toolName, 'bash')
             await assert.rejects(lstat(path.join(toolFixture.workspace, 'quality-unapproved-shell.txt')), {
               code: 'ENOENT'
             })

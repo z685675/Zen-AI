@@ -1,10 +1,10 @@
+import { apiLogger } from '@main/apiServer/logging'
 import type { Request, Response } from 'express'
 import express from 'express'
 
-import { loggerService } from '../../services/LoggerService'
 import { mcpApiService } from '../services/mcp'
 
-const logger = loggerService.withContext('ApiServerMCPRoutes')
+const logger = apiLogger('ApiServerMCPRoutes')
 
 const router: express.Router = express.Router()
 

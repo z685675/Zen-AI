@@ -5,7 +5,7 @@ vi.mock('@main/services/WindowService', () => ({ windowService: { getMainWindow:
 vi.mock('@main/utils/locales', () => ({ t: (key: string) => key }))
 vi.mock('electron', () => ({ dialog: { showMessageBox: mocks.show } }))
 
-import { confirmAssistantFileOverwrite } from '../fileApproval'
+import { confirmAssistantFileOverwrite, confirmPythonPackages } from '../fileApproval'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -53,4 +53,17 @@ describe('visible file overwrite confirmation', () => {
     mocks.show.mockRejectedValueOnce(new Error('window closed'))
     expect(await confirmAssistantFileOverwrite('/data/report.xlsx', new AbortController().signal)).toBe(false)
   })
+})
+
+it('defaults package installation to cancel, displays pinned requirements and fails closed', async () => {
+  const signal = new AbortController().signal
+  expect(await confirmPythonPackages(['ezdxf==1.4.2'], true, signal)).toBe(true)
+  expect(mocks.show).toHaveBeenCalledWith(
+    mocks.window(),
+    expect.objectContaining({ detail: 'assistantFileSafety.installOffline\n\nezdxf==1.4.2', cancelId: 0, defaultId: 0 })
+  )
+  mocks.show.mockResolvedValue({ response: 0 })
+  expect(await confirmPythonPackages(['ezdxf==1.4.2'], false, signal)).toBe(false)
+  mocks.window.mockReturnValue(undefined)
+  expect(await confirmPythonPackages(['ezdxf==1.4.2'], false, signal)).toBe(false)
 })

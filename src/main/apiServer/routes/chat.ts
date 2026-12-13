@@ -1,15 +1,15 @@
 import type { ChatCompletionCreateParams } from '@cherrystudio/openai/resources'
+import { apiLogger } from '@main/apiServer/logging'
 import type { Request, Response } from 'express'
 import express from 'express'
 
-import { loggerService } from '../../services/LoggerService'
 import {
   ChatCompletionModelError,
   chatCompletionService,
   ChatCompletionValidationError
 } from '../services/chat-completion'
 
-const logger = loggerService.withContext('ApiServerChatRoutes')
+const logger = apiLogger('ApiServerChatRoutes')
 
 const router: express.Router = express.Router()
 

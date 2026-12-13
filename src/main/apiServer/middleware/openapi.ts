@@ -1,10 +1,10 @@
+import { apiLogger } from '@main/apiServer/logging'
 import type { Express } from 'express'
 import swaggerUi from 'swagger-ui-express'
 
-import { loggerService } from '../../services/LoggerService'
 import openapiSpec from '../generated/openapi-spec.json'
 
-const logger = loggerService.withContext('OpenAPIMiddleware')
+const logger = apiLogger('OpenAPIMiddleware')
 
 export function setupOpenAPIDocumentation(app: Express) {
   try {

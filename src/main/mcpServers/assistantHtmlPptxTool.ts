@@ -8,12 +8,14 @@ import { PDFParse } from 'pdf-parse'
 import sharp from 'sharp'
 import * as z from 'zod'
 
+import { notifyDelivery } from './assistantDelivery'
 import { assertSafeOutput, writeAssistantOutput } from './assistantFileSafety'
 import { postProcessCjkSafePptx } from './assistantHtmlPptxPostProcess'
 import { auditAndPreviewHtmlSlides, exportHtmlToPptxBuffer } from './assistantHtmlPptxRenderer'
 import { renderOfficeBufferToPdf } from './assistantOfficeRender'
 import { verifyGeneratedOutput } from './assistantOutputValidation'
-import type { AssistantPptxDelivery, AssistantProductOptions } from './assistantProductTools'
+import type { AssistantProductOptions } from './assistantProductTools'
+import { reviewRule, startVisualReview } from './assistantVisualReview'
 
 const htmlProperties = {
   html_path: { type: 'string', description: 'Authorized HTML deck path in the task workspace.' },
@@ -41,7 +43,8 @@ export const PREVIEW_HTML_SLIDES_TOOL: Tool = {
 export const EXPORT_HTML_TO_PPTX_TOOL: Tool = {
   name: 'export_html_to_pptx',
   description:
-    'Export the audited HTML deck to a verified, editable PPTX. Present the returned PPTX path using present_files for the final file card.',
+    'Export the audited HTML deck to a verified, editable PPTX. Present the returned PPTX path using present_files for the final file card. ' +
+    reviewRule,
   inputSchema: {
     type: 'object',
     properties: {
@@ -107,6 +110,7 @@ export async function callHtmlPptxTool(
   const options = { htmlPath, allowedRoots: [workspace], selector: parsed.selector, signal }
 
   if (preview) {
+    const review = startVisualReview(product, htmlPath, signal)
     const { pages } = parsed as z.infer<typeof previewArgs>
     const result = await auditAndPreviewHtmlSlides({ ...options, pages })
     const save = cacheWriter(workspace, '_preview', signal)
@@ -123,10 +127,13 @@ export async function callHtmlPptxTool(
       preview_image_path: previewImagePath,
       ...(pages ? { page_image_paths: pageImagePaths } : {}),
       vision_available: product.vision,
+      repairs_remaining: review.remaining(),
       guidance:
-        product.vision === false
+        reviewRule +
+        ' ' +
+        (product.vision === false
           ? 'Use the text audit to correct layout issues and continue to export.'
-          : 'Use native read on preview_image_path if the selected model supports vision.'
+          : 'Use native read on preview_image_path if the selected model supports vision.')
     })
     if (product.vision === true) {
       response.content.push({ type: 'image', data: result.contactSheetPngBase64, mimeType: 'image/png' })
@@ -136,14 +143,22 @@ export async function callHtmlPptxTool(
 
   const { output_path, overwrite } = parsed as z.infer<typeof exportArgs>
   const outputPath = await assertSafeOutput(path.resolve(workspace, output_path), allowedRoots)
+  const review = startVisualReview(product, outputPath, signal)
   const raw = await exportHtmlToPptxBuffer(options)
   const buffer = await postProcessCjkSafePptx(raw.buffer, signal)
-  const verification = await verifyGeneratedOutput({
-    format: 'pptx',
-    buffer,
-    expectedSlides: raw.slideCount,
-    renderValidation: 'skip'
-  })
+  product.onStage?.('render_output')
+  let verification
+  try {
+    verification = await verifyGeneratedOutput({
+      format: 'pptx',
+      buffer,
+      expectedSlides: raw.slideCount,
+      renderValidation: 'auto',
+      onPreview: review.save
+    })
+  } catch (error) {
+    return review.failed(error)
+  }
   const stats = editableStats(buffer)
   const saved = await writeAssistantOutput(outputPath, buffer, allowedRoots, {
     overwrite,
@@ -151,28 +166,29 @@ export async function callHtmlPptxTool(
     approve: product.approveOverwrite,
     onWrite: product.onFileWrite
   })
-  const file: AssistantPptxDelivery = {
+  const file = {
     path: saved.path,
     format: 'pptx',
     size: buffer.length,
     verified: verification.passed
   }
-  try {
-    product.onPptxExport?.(file)
-  } catch {
-    // A delivery observer must not turn a committed file into a tool failure.
-  }
-  return textResult({
-    status: 'created',
-    ...saved,
-    ...file,
-    files: [file],
-    slide_count: raw.slideCount,
-    audit: raw.audit,
-    ...stats,
-    file_size_kb: Math.round(buffer.length / 1024),
-    verification
-  })
+  const result = review.finish(
+    {
+      status: 'created',
+      ...saved,
+      ...file,
+      files: [file],
+      render_verified: verification.details.render_verification === 'passed',
+      slide_count: raw.slideCount,
+      audit: raw.audit,
+      ...stats,
+      file_size_kb: Math.round(buffer.length / 1024),
+      verification
+    },
+    verification.details.render_verification === 'unavailable'
+  )
+  if (file.verified) notifyDelivery(product, { files: [file], htmlExport: true }, signal)
+  return result
 }
 
 function editableStats(buffer: Buffer) {

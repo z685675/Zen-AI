@@ -1,4 +1,4 @@
-import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk'
+import type { AgentPermissionResult } from '@shared/agents/permissions'
 
 import type { OpenCodeClient } from './client'
 import type { NativeForm } from './protocol'
@@ -25,7 +25,7 @@ export async function answerOpenCodeQuestion(input: {
     name: string,
     value: Record<string, unknown>,
     options: { signal: AbortSignal; toolCallId: string }
-  ) => Promise<PermissionResult>
+  ) => Promise<AgentPermissionResult>
 }) {
   const { question: form, client, signal } = input
   const cancel = () => client.cancelForm(form.sessionID, form.id, signal)

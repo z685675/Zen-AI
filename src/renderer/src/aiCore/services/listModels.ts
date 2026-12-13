@@ -10,7 +10,7 @@ import {
 } from '@ai-sdk/provider-utils'
 import { loggerService } from '@logger'
 import type { EndpointType, Model, Provider } from '@renderer/types'
-import { SystemProviderIds } from '@renderer/types'
+import { EndPointTypeSchema, SystemProviderIds } from '@renderer/types'
 import { formatApiHost, withoutTrailingSlash } from '@renderer/utils'
 import { isAIGatewayProvider, isGeminiProvider, isOllamaProvider } from '@renderer/utils/provider'
 import { modelCapacityFields, parseModelCapabilities, registerModelCapabilities } from '@shared/modelCapabilities'
@@ -312,16 +312,18 @@ const newApiFetcher: ModelFetcher = {
       responseSchema: NewApiModelsResponseSchema,
       abortSignal: signal
     })
-    return dedup(response.data, (m) => m.id).map((m) =>
-      toModel(m.id, provider, {
+    return dedup(response.data, (m) => m.id).map((m) => {
+      const endpoint = EndPointTypeSchema.safeParse(m.endpoint_type)
+      const supported = m.supported_endpoint_types?.filter(
+        (value): value is EndpointType => EndPointTypeSchema.safeParse(value).success
+      )
+      return toModel(m.id, provider, {
         owned_by: m.owned_by,
-        ...(m.endpoint_type === 'openai-video' ? { endpoint_type: 'openai-video' } : {}),
-        ...(m.supported_endpoint_types
-          ? { supported_endpoint_types: m.supported_endpoint_types as EndpointType[] }
-          : {}),
+        ...(endpoint.success ? { endpoint_type: endpoint.data } : {}),
+        ...(supported?.length ? { supported_endpoint_types: supported } : {}),
         ...capacityMetadata(m, provider)
       })
-    )
+    })
   }
 }
 

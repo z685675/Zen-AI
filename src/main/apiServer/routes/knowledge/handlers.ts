@@ -3,7 +3,7 @@
 //           Redux is blocked for new data-model features until v2.0.0.
 //           See: src/main/services/agents/database/schema/index.ts
 
-import { loggerService } from '@logger'
+import { apiLogger } from '@main/apiServer/logging'
 import KnowledgeService from '@main/services/KnowledgeService'
 import { reduxService } from '@main/services/ReduxService'
 import type { KnowledgeBase, KnowledgeBaseParams, Provider } from '@types'
@@ -13,7 +13,7 @@ import type * as z from 'zod'
 import type { ValidationRequest } from '../agents/validators/zodValidator'
 import type { KnowledgeSearchSchema } from './validators/zodSchemas'
 
-const logger = loggerService.withContext('KnowledgeHandlers')
+const logger = apiLogger('KnowledgeHandlers')
 
 // Infer types from Zod schemas to avoid duplication
 type ValidatedSearchBody = z.infer<typeof KnowledgeSearchSchema>
@@ -82,7 +82,7 @@ export const getKnowledgeBase = async (req: ValidationRequest, res: Response): P
     // Zod already validated id exists and is non-empty
     const { id } = req.validatedParams ?? {}
 
-    logger.debug(`Getting knowledge base: ${id}`)
+    logger.debug('Getting knowledge base')
 
     // TODO(v2): Migrate to V2 knowledge base storage (SQLite/Drizzle).
     const bases = await reduxService.select<KnowledgeBase[]>('state.knowledge.bases')
@@ -133,7 +133,7 @@ async function getProviderConfig(providerId: string): Promise<{ apiKey: string; 
   const providers = await reduxService.select<Provider[]>('state.llm.providers')
   const provider = providers?.find((p) => p.id === providerId)
   if (!provider) {
-    logger.warn(`Provider not found: ${providerId}`)
+    logger.warn('Provider not found')
     return null
   }
 
@@ -184,7 +184,7 @@ async function getKnowledgeBaseParams(base: KnowledgeBase): Promise<KnowledgeBas
   if (base.rerankModel?.provider) {
     const rerankConfig = await getProviderConfig(base.rerankModel.provider)
     if (!rerankConfig) {
-      logger.warn(`Rerank provider not found for knowledge base "${base.name}": ${base.rerankModel.provider}`)
+      logger.warn('Rerank provider not found')
     } else {
       params.rerankApiClient = {
         model: base.rerankModel.id || '',
@@ -209,7 +209,7 @@ export const searchKnowledge = async (req: ValidationRequest, res: Response): Pr
     // Use Zod-validated body (defaults already applied by validator)
     const { query, knowledge_base_ids, document_count = 5 } = (req.validatedBody ?? {}) as ValidatedSearchBody
 
-    logger.debug(`Searching knowledge bases: "${query}"`, { knowledge_base_ids, document_count })
+    logger.debug('Searching knowledge bases', { document_count })
 
     // Get knowledge bases from Redux
     // TODO(v2): Migrate to V2 knowledge base storage (SQLite/Drizzle).
@@ -262,7 +262,7 @@ export const searchKnowledge = async (req: ValidationRequest, res: Response): Pr
           error: undefined
         }
       } catch (error) {
-        logger.error(`Error searching knowledge base ${base.id}`, error as Error)
+        logger.error('Error searching knowledge base', error as Error)
         return {
           baseId: base.id,
           baseName: base.name,
@@ -295,7 +295,7 @@ export const searchKnowledge = async (req: ValidationRequest, res: Response): Pr
     const allResults = resultsPerBase.flatMap((r) => r.results)
     const sortedResults = allResults.sort((a, b) => b.score - a.score).slice(0, document_count)
 
-    logger.debug(`Found ${sortedResults.length} results for query: "${query}"`)
+    logger.debug('Knowledge search completed', { count: sortedResults.length })
 
     return res.json({
       query,

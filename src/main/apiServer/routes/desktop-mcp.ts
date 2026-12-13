@@ -1,15 +1,15 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 
+import { apiLogger } from '@main/apiServer/logging'
 import { DESKTOP_CONTEXT_HEADER, desktopContextKey } from '@main/mcpServers/desktop/contextKey'
 import { createDesktopMcpServer } from '@main/mcpServers/desktop/server'
 import { DESKTOP_APPROVAL_TOOLS } from '@main/mcpServers/desktop/toolFilter'
 import { cuaDriverService } from '@main/services/CuaDriverService'
-import { loggerService } from '@main/services/LoggerService'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
 import express, { type Request, type Response } from 'express'
 
-const logger = loggerService.withContext('DesktopMCPRoute')
+const logger = apiLogger('DesktopMCPRoute')
 const CONTEXT_TTL_MS = 60 * 60_000
 const SESSION_INIT_TIMEOUT_MS = 30_000
 

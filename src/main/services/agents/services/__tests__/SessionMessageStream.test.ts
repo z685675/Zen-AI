@@ -222,15 +222,19 @@ describe('SessionMessageService runtime stream lifecycle', () => {
   })
 
   it.each([false, true])(
-    'leaves DSH history and task deadlines to the native runtime (research=%s)',
+    'leaves OpenCode history and task deadlines to the native runtime (research=%s)',
     async (research) => {
       const agentStream = createAgentStream()
-      resolveAgentRuntimeMock.mockResolvedValue({ runtimeId: 'dsh', candidates: ['dsh'], source: 'workspace' })
+      resolveAgentRuntimeMock.mockResolvedValue({
+        runtimeId: 'opencode',
+        candidates: ['opencode'],
+        source: 'workspace'
+      })
       invokeMock.mockResolvedValue(agentStream)
       const service = new SessionMessageService()
       const lastSession = vi.spyOn(service as any, 'getLastAgentSessionId')
       const result = await service.createSessionMessage(
-        { ...session(), agent_id: DEFAULT_DSH_AGENT_ID },
+        { ...session(), agent_id: DEFAULT_OPENCODE_AGENT_ID },
         { content: 'research', deep_research: research, recovery_context: 'LEGACY_RECOVERY_SHOULD_NOT_REPLAY' } as any,
         new AbortController()
       )
@@ -240,11 +244,11 @@ describe('SessionMessageService runtime stream lifecycle', () => {
       expect(invokeMock.mock.calls[0][2].signal.aborted).toBe(false)
       agentStream.emit('data', {
         type: 'chunk',
-        chunk: { type: 'tool-call', toolCallId: 'dsh-read', toolName: 'read_file', input: { path: 'report.md' } }
+        chunk: { type: 'tool-call', toolCallId: 'native-read', toolName: 'read_file', input: { path: 'report.md' } }
       })
       agentStream.emit('data', {
         type: 'chunk',
-        chunk: { type: 'tool-result', toolCallId: 'dsh-read', toolName: 'read_file', output: 'Read locally' }
+        chunk: { type: 'tool-result', toolCallId: 'native-read', toolName: 'read_file', output: 'Read locally' }
       })
       await vi.advanceTimersByTimeAsync(180_001)
       expect(invokeMock.mock.calls[0][2].signal.aborted).toBe(false)
@@ -255,19 +259,23 @@ describe('SessionMessageService runtime stream lifecycle', () => {
       expect(lastSession).not.toHaveBeenCalled()
       expect(invokeMock).toHaveBeenCalledOnce()
       expect(invokeMock.mock.calls[0][0]).not.toContain('LEGACY_RECOVERY_SHOULD_NOT_REPLAY')
-      expect(invokeMock.mock.calls[0][1]).toMatchObject({ id: session().id, agent_id: DEFAULT_DSH_AGENT_ID })
+      expect(invokeMock.mock.calls[0][1]).toMatchObject({ id: session().id, agent_id: DEFAULT_OPENCODE_AGENT_ID })
       expect(invokeMock.mock.calls[0][3]).toBe('')
     }
   )
 
   it.each(['No conversation found for session', '503 Service Unavailable'])(
-    'does not replay DSH through legacy fallback or recovery after %s',
+    'does not replay OpenCode through legacy fallback or recovery after %s',
     async (message) => {
       const agentStream = createAgentStream()
-      resolveAgentRuntimeMock.mockResolvedValue({ runtimeId: 'dsh', candidates: ['dsh'], source: 'workspace' })
+      resolveAgentRuntimeMock.mockResolvedValue({
+        runtimeId: 'opencode',
+        candidates: ['opencode'],
+        source: 'workspace'
+      })
       invokeMock.mockResolvedValue(agentStream)
       const result = await new SessionMessageService().createSessionMessage(
-        { ...session(), agent_id: DEFAULT_DSH_AGENT_ID },
+        { ...session(), agent_id: DEFAULT_OPENCODE_AGENT_ID },
         { content: 'continue', recovery_context: 'Verified checkpoint' } as any,
         new AbortController()
       )
@@ -1183,7 +1191,7 @@ describe('SessionMessageService shared task admission', () => {
     return { finish, fail, result, start }
   }
 
-  it('shares admission between OpenCode and DSH before asynchronous preparation', async () => {
+  it('shares admission between OpenCode sessions before asynchronous preparation', async () => {
     const firstService = new SessionMessageService()
     const secondService = new SessionMessageService()
     const first = pendingTask(firstService)
@@ -1203,7 +1211,7 @@ describe('SessionMessageService shared task admission', () => {
     try {
       await expect(
         secondService.createSessionMessage(
-          { ...session(), id: 'admission-dsh', agent_id: DEFAULT_DSH_AGENT_ID },
+          { ...session(), id: 'admission-second', agent_id: DEFAULT_OPENCODE_AGENT_ID },
           { content: 'task' } as any,
           new AbortController()
         )
@@ -1216,7 +1224,7 @@ describe('SessionMessageService shared task admission', () => {
       await running.completion
     }
     const next = await secondService.createSessionMessage(
-      { ...session(), id: 'admission-dsh', agent_id: DEFAULT_DSH_AGENT_ID },
+      { ...session(), id: 'admission-second', agent_id: DEFAULT_OPENCODE_AGENT_ID },
       { content: 'task' } as any,
       new AbortController()
     )

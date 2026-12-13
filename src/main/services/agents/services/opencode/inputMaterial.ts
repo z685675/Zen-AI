@@ -2,6 +2,14 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+// Keep room for an ordinary CJK submission even when the fixed instructions
+// consume the conservative quarter-window byte allowance. Bound the floor
+// by the available input for small models.
+export function inlineInputBudget(usableInput: number, system: string): number {
+  const ordinary = Math.min(18_000, Math.floor((usableInput * 2) / 3))
+  return Math.max(ordinary, Math.floor(usableInput / 4) - Buffer.byteLength(system))
+}
+
 /** Materialize large submissions, without summarizing, truncating or changing
  * native history/recovery. Byte counts deliberately overestimate text tokens. */
 export async function prepareOpenCodeInput(input: {
@@ -13,7 +21,7 @@ export async function prepareOpenCodeInput(input: {
 }): Promise<{ text: string; material?: { bytes: number; segments: number; directory: string } }> {
   const { text, directory, signal } = input
   signal.throwIfAborted()
-  const inlineBudget = Math.max(128, Math.floor(input.usableInput / 4) - Buffer.byteLength(input.system))
+  const inlineBudget = inlineInputBudget(input.usableInput, input.system)
   const bytes = Buffer.byteLength(text)
   if (bytes <= inlineBudget) return { text }
   let target: string | undefined

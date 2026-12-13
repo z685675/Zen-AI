@@ -108,6 +108,20 @@ describe('classifyError', () => {
   })
 
   // Content filter
+  it('identifies native provider blocks even on successful HTTP streams', () => {
+    for (const error of [
+      { type: 'provider.content-filter' },
+      { message: 'Provider blocked the response' },
+      { rawFinishReason: 'refusal' }
+    ]) {
+      expect(classifyError(makeError({ statusCode: 200, ...error }))).toEqual({
+        category: 'content',
+        i18nKey: 'error.fallback.content_description',
+        navTarget: null
+      })
+    }
+  })
+
   it('classifies 400 + content_filter as content', () => {
     const result = classifyError(makeError({ statusCode: 400, message: 'content_filter triggered' }))
     expect(result.category).toBe('content')

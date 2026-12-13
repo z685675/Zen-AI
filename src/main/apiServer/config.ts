@@ -1,11 +1,11 @@
+import { apiLogger } from '@main/apiServer/logging'
 import { API_SERVER_DEFAULTS } from '@shared/config/constant'
 import type { ApiServerConfig } from '@types'
 import { v4 as uuidv4 } from 'uuid'
 
-import { loggerService } from '../services/LoggerService'
 import { reduxService } from '../services/ReduxService'
 
-const logger = loggerService.withContext('ApiServerConfig')
+const logger = apiLogger('ApiServerConfig')
 
 class ConfigManager {
   private _config: ApiServerConfig | null = null

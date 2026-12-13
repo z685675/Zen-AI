@@ -112,9 +112,7 @@ function InlineLiveStatus({ message, blocks, subagents = [] }: InlineLiveStatusP
       if (activeSubagents.some((task) => task.status === 'waiting_answer')) {
         return ensureEllipsis(t('nativeSubagents.waiting_answer'))
       }
-      return isZh
-        ? `正在并行协作处理（${activeSubagents.length} 个子任务）…`
-        : `${t('nativeSubagents.title')} (${activeSubagents.length})…`
+      return t('new_assistant.parallel_tasks', { count: activeSubagents.length })
     }
 
     const lastBlock = blocks[blocks.length - 1]

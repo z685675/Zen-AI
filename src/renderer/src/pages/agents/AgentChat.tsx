@@ -9,14 +9,12 @@ import { useSidebarActiveModel } from '@renderer/context/SidebarSlotProvider'
 import { useActiveAgent } from '@renderer/hooks/agents/useActiveAgent'
 import { useAgentClient } from '@renderer/hooks/agents/useAgentClient'
 import { useAgents } from '@renderer/hooks/agents/useAgents'
-import { useCreateDefaultSession } from '@renderer/hooks/agents/useCreateDefaultSession'
 import { useSession } from '@renderer/hooks/agents/useSession'
 import { useUpdateSession } from '@renderer/hooks/agents/useUpdateSession'
 import { isBrowserLiveAvailable, useBrowserLive } from '@renderer/hooks/useBrowserLive'
 import { useTopicMessages } from '@renderer/hooks/useMessageOperations'
 import { useRuntime } from '@renderer/hooks/useRuntime'
 import { useEnableDeveloperMode, useSettings } from '@renderer/hooks/useSettings'
-import { useShortcut } from '@renderer/hooks/useShortcuts'
 import { cleanupAgentSessionAttachmentDirectory } from '@renderer/services/AgentAttachmentService'
 import { DbService } from '@renderer/services/db/DbService'
 import store, { useAppDispatch, useAppSelector } from '@renderer/store'
@@ -89,7 +87,6 @@ const AgentChat = () => {
   const { agent: activeAgent, isLoading: isAgentLoading } = useActiveAgent()
   const { isLoading: isAgentsLoading, agents } = useAgents()
   const client = useAgentClient()
-  const { createDefaultSession } = useCreateDefaultSession(activeAgentId)
   const { updateSession } = useUpdateSession(activeAgentId)
   const { session: activeSession } = useSession(activeAgentId, activeSessionId)
   const sessionTopicId = activeSessionId ? buildAgentSessionTopicId(activeSessionId) : ''
@@ -473,18 +470,6 @@ const AgentChat = () => {
     void dispatch(loadTopicMessagesThunk(sessionTopicId))
   }, [activeSessionId, dispatch, sessionTopicId])
 
-  useShortcut(
-    'new_topic',
-    () => {
-      void createDefaultSession()
-    },
-    {
-      enabled: workspace === 'dsh',
-      preventDefault: true,
-      enableOnFormTags: true
-    }
-  )
-
   const isInitializing =
     isAgentsLoading || isAgentLoading || !isSessionInitialized || !agents || (!activeAgentId && agents.length > 0)
 
@@ -611,7 +596,11 @@ const AgentChat = () => {
                   <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
                     {workspace !== 'legacy' && (
                       <>
-                        <SessionDeliverables key={sessionTopicId} topicId={sessionTopicId} />
+                        <SessionDeliverables
+                          key={sessionTopicId}
+                          topicId={sessionTopicId}
+                          sessionId={workspace === 'opencode' ? activeSession.id : undefined}
+                        />
                         {workspace === 'opencode' && (
                           <SessionFileChanges
                             key={activeSession.id}

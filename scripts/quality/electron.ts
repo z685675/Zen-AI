@@ -23,7 +23,8 @@ export async function launchIsolated(
   root: string,
   directory: string,
   signal?: AbortSignal,
-  python?: QualityPythonRuntime
+  python?: QualityPythonRuntime,
+  labRuntime?: 'codex' | 'antigravity' | 'dsh' | 'opencode'
 ) {
   const instance = path.join(directory, 'instance')
   await mkdir(instance, { recursive: true })
@@ -46,6 +47,10 @@ export async function launchIsolated(
   env.NODE_ENV = 'test'
   env.ZEN_QUALITY_INSTANCE = instance
   env.ZEN_QUALITY_PROJECT = root
+  if (labRuntime) {
+    env.ZEN_LAB_RUNTIME = labRuntime
+    env.ZEN_LAB_NODE = process.execPath
+  }
   if (signal?.aborted) throw new Error('已取消')
   const application = await _electron.launch({
     args: [path.join(root, 'scripts/quality/electron-entry.cjs')],

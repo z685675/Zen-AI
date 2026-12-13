@@ -78,6 +78,19 @@ describe('persistent deliverable shortcuts', () => {
     })
     expect(collectSessionArtifacts([], mocks.state.messageBlocks.entities)).toEqual([])
   })
+  it('counts a direct result and its receipt once per turn and ignores execute output', () => {
+    const entities = mocks.state.messageBlocks.entities
+    entities.fake = outputBlock('fake', { status: 'ready', files: [{ path: '/tmp/fake.xlsx' }] }, 'execute')
+    const entries = collectSessionArtifacts(
+      [
+        { ...message, id: 'm1', blocks: ['created', 'fake'] },
+        { ...message, id: 'm2', blocks: ['presented'] }
+      ],
+      entities
+    )
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ occurrences: 1, messageId: 'm2' })
+  })
   it('deduplicates create/present outputs and restores shortcuts from persisted blocks on remount', async () => {
     const { unmount } = render(<MessageArtifacts message={message} />)
     expect(await screen.findAllByRole('button', { name: 'report.xlsx' })).toHaveLength(1)

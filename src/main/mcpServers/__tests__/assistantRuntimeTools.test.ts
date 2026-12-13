@@ -344,10 +344,12 @@ describe('AssistantServer runtime tools', () => {
     const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-office-quality-'))
     tempDirs.push(root)
     const approve = vi.fn(async () => true)
+    const onDelivery = vi.fn()
     const { assistant, client } = await createClient(root, {
       workspace: root,
       readNativeSkills: async () => [],
-      approveOverwrite: approve
+      approveOverwrite: approve,
+      onDelivery
     })
     const output = path.join(root, 'existing.xlsx')
     await fs.writeFile(output, 'original')
@@ -386,7 +388,12 @@ describe('AssistantServer runtime tools', () => {
         }
       })
       expect(success.isError).not.toBe(true)
-      expect((await fs.stat(path.join(root, 'safe.xlsx'))).size).toBeGreaterThan(0)
+      const saved = path.join(root, 'safe.xlsx')
+      const { size } = await fs.stat(saved)
+      expect(size).toBeGreaterThan(0)
+      expect(onDelivery).toHaveBeenCalledExactlyOnceWith({
+        files: [{ path: saved, format: 'xlsx', size, verified: true }]
+      })
     } finally {
       await client.close()
       await assistant.mcpServer.close()
@@ -409,7 +416,8 @@ describe('AssistantServer runtime tools', () => {
       const { assistant, client } = await createClient(root, options)
       try {
         const names = (await client.listTools()).tools.map((tool) => tool.name)
-        expect(names.includes('web_search')).toBe(Boolean(options))
+        for (const name of ['generate_image', 'edit_image', 'inline_three', 'web_search'])
+          expect(names.includes(name)).toBe(Boolean(options))
         expect(names.includes('prepare_file_copy')).toBe(Boolean(options))
         expect(readNativeSkills).not.toHaveBeenCalled()
         if (options) {
@@ -533,6 +541,9 @@ describe('AssistantServer runtime tools', () => {
         arguments: { file_path: 'no.txt', format: 'txt', content: 'No' }
       })
       expect(result.isError).toBe(true)
+      for (const name of ['generate_image', 'edit_image', 'inline_three']) {
+        expect((await client.callTool({ name, arguments: {} })).isError).toBe(true)
+      }
       const copied = await client.callTool({ name: 'prepare_file_copy', arguments: { file_path: 'no.txt' } })
       expect(copied.isError).toBe(true)
       expect(JSON.stringify(copied)).toContain('Plan mode')
@@ -645,6 +656,44 @@ describe('AssistantServer runtime tools', () => {
       expect(JSON.stringify(result.content)).toContain('fake.xlsx')
       expect(await fs.readFile(valid, 'utf8')).toBe('A real result')
       expect(await fs.readFile(fake, 'utf8')).toBe('This is not an Excel workbook')
+    } finally {
+      await client.close()
+      await assistant.mcpServer.close()
+    }
+  })
+
+  it.each([false, true])('registers only complete DXF manifests in Build (readOnly=%s)', async (readOnly) => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-delivery-'))
+    tempDirs.push(root)
+    const onDelivery = vi.fn()
+    const { assistant, client } = await createClient(root, {
+      workspace: root,
+      readOnly,
+      onDelivery,
+      approveOverwrite: async () => false,
+      readNativeSkills: async () => []
+    })
+    const file = path.join(root, 'office.dxf')
+    await fs.writeFile(file, '0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n')
+    try {
+      const register = (file_paths: string[]) =>
+        client.callTool({ name: 'present_files', arguments: { file_paths, final: true } })
+      expect((await register([file, path.join(root, 'missing.dxf')])).isError).toBe(true)
+      expect(onDelivery).not.toHaveBeenCalled()
+      const empty = path.join(root, 'empty.dxf')
+      await fs.writeFile(empty, '')
+      expect((await register([file, empty])).isError).toBe(true)
+      expect(onDelivery).not.toHaveBeenCalled()
+      const result = await register([file, file])
+      if (readOnly) {
+        expect(result.isError).toBe(true)
+        expect(onDelivery).not.toHaveBeenCalled()
+      } else {
+        expect(result.isError).not.toBe(true)
+        const { files } = JSON.parse((result.content[0] as { text: string }).text)
+        expect(files).toMatchObject([{ path: file, format: 'dxf', size: (await fs.stat(file)).size }])
+        expect(onDelivery).toHaveBeenCalledExactlyOnceWith({ files, final: true })
+      }
     } finally {
       await client.close()
       await assistant.mcpServer.close()
@@ -1497,6 +1546,11 @@ describe('AssistantServer runtime tools', () => {
         arguments: { code: 'print(6 * 7)', working_directory: root }
       })
       expect(result.isError).not.toBe(true)
+      await client.callTool({ name: 'python_execute', arguments: { code: 'import shapely', packages: ['shapely'] } })
+      expect(mocks.executePython).toHaveBeenCalledWith(
+        'import shapely',
+        expect.objectContaining({ packages: ['shapely'], deadline: expect.any(Number) })
+      )
       expect(mocks.executePython).toHaveBeenCalledWith('print(6 * 7)', {
         cwd: path.resolve(root),
         timeoutMs: undefined
@@ -1887,6 +1941,7 @@ describe('AssistantServer runtime tools', () => {
             slides: [
               {
                 title: '预算确认',
+                ...(style === 'corporate' ? {} : { left_title: '初始金额', right_title: '获批金额' }),
                 subtitle: '旧预算作废，按最终预算执行',
                 layout: 'comparison',
                 bullets: ['旧预算：6500元', '最终预算：8000元']
@@ -1899,6 +1954,9 @@ describe('AssistantServer runtime tools', () => {
         const payload = JSON.parse((result.content.find((item) => item.type === 'text') as { text: string }).text)
         expect(payload.visual_style).toBe(style)
         const xml = new AdmZip(await fs.readFile(output)).readAsText('ppt/slides/slide1.xml')
+        expect(xml).not.toMatch(/当前状态|优化方向/)
+        expect(xml).toContain(style === 'corporate' ? '>01<' : '初始金额')
+        expect(xml).toContain(style === 'corporate' ? '>02<' : '获批金额')
         expect(xml).toContain('旧预算作废，按最终预算执行')
         expect(xml).toContain('6500元')
         expect(xml).toContain('8000元')
@@ -2085,6 +2143,210 @@ it('rejects contradictory or invalid PDF pagination inputs without creating file
       expect(result.isError).toBe(true)
     }
     expect(await fs.readdir(root)).toEqual([])
+  } finally {
+    await client.close()
+    await assistant.mcpServer.close()
+  }
+})
+
+it('reports the exact recalculated error for both validation and presentation of a scripted workbook', async () => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-formula-'))
+  tempDirs.push(root)
+  const { assistant, client } = await createClient(root, {
+    workspace: root,
+    readNativeSkills: async () => [],
+    approveOverwrite: async () => false
+  })
+  const { createXlsxBuffer } = await import('../assistantXlsx')
+  const original = createXlsxBuffer(
+    {
+      sheets: [
+        {
+          name: 'Budget',
+          rows: [
+            ['A', 1],
+            ['Total', { formula: 'B1+1', result: 2 }]
+          ]
+        }
+      ]
+    },
+    [],
+    'Report'
+  )
+  const zip = new AdmZip(original)
+  const sheet = 'xl/worksheets/sheet1.xml'
+  zip.updateFile(sheet, Buffer.from(zip.readAsText(sheet).replace('<v>2</v>', '<v>#VALUE!</v>')))
+  await fs.writeFile(path.join(root, 'budget.xlsx'), original)
+  const recalculate = vi
+    .spyOn(officeRender, 'recalculateWorkbook')
+    .mockResolvedValue({ status: 'rendered', workbook: zip.toBuffer() })
+  try {
+    for (const name of ['validate_file', 'present_files']) {
+      const result = await client.callTool({
+        name,
+        arguments: name === 'validate_file' ? { file_path: 'budget.xlsx' } : { file_paths: ['budget.xlsx'] }
+      })
+      expect(result.isError).toBe(true)
+      expect(JSON.parse((result.content as Array<{ text: string }>)[0].text)).toMatchObject({
+        formula_errors: [{ sheet: 'Budget', cell: 'B2', formula: 'B1+1', error: '#VALUE!' }]
+      })
+    }
+    expect(await fs.readFile(path.join(root, 'budget.xlsx'))).toEqual(original)
+  } finally {
+    recalculate.mockRestore()
+    await client.close()
+    await assistant.mcpServer.close()
+  }
+})
+
+it.each([
+  { categories: '试营业数据!A2:A4', values: [1, 2, 3] },
+  { categories: ['a', 'b', 'c'], values: '试营业数据!B2:B4' },
+  null
+])('reports actionable chart input errors for malformed series %j', async (bad) => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-chart-'))
+  tempDirs.push(root)
+  const onDelivery = vi.fn()
+  const { assistant, client } = await createClient(root, {
+    workspace: root,
+    readNativeSkills: async () => [],
+    approveOverwrite: async () => false,
+    onDelivery
+  })
+  try {
+    const result = await client.callTool({
+      name: 'create_file',
+      arguments: {
+        file_path: 'chart.xlsx',
+        format: 'xlsx',
+        render_validation: 'skip',
+        workbook: {
+          sheets: [
+            {
+              name: 'Data',
+              rows: [
+                ['label', 'value'],
+                ['a', 1]
+              ],
+              charts: [{ series: [{ categories: ['a'], values: [1] }, bad] }]
+            }
+          ]
+        }
+      }
+    })
+    expect(result.isError).toBe(true)
+    expect(readAssistantToolFailure(result)).toMatchObject({
+      code: 'invalid_input',
+      details: expect.stringMatching(
+        /Data: chart 1 series 2.*categories.*array.*values.*array.*category_range.*value_range/
+      )
+    })
+    expect(onDelivery).not.toHaveBeenCalled()
+  } finally {
+    await client.close()
+    await assistant.mcpServer.close()
+  }
+})
+
+it('blocks static numeric summaries before writing, validating or publishing unless static details are explicit', async () => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-static-'))
+  tempDirs.push(root)
+  const onDelivery = vi.fn()
+  const { assistant, client } = await createClient(root, {
+    workspace: root,
+    readNativeSkills: async () => [],
+    approveOverwrite: async () => false,
+    onDelivery
+  })
+  const { createXlsxBuffer } = await import('../assistantXlsx')
+  const workbook = {
+    sheets: [
+      {
+        name: 'Ledger',
+        rows: [
+          ['Name', 'Amount'],
+          ['A', 1200]
+        ]
+      },
+      {
+        name: 'Summary',
+        rows: [
+          ['Store', 'Total'],
+          ['A', 1200]
+        ]
+      }
+    ]
+  }
+  const file_path = 'report.xlsx'
+  const create = { file_path, format: 'xlsx', render_validation: 'skip', workbook }
+  const target = path.join(root, file_path)
+  try {
+    const tools = await client.listTools()
+    for (const name of ['create_file', 'validate_file', 'present_files']) {
+      expect(tools.tools.find((t) => t.name === name)?.inputSchema.properties?.static_details_only).toMatchObject({
+        type: 'boolean'
+      })
+      const args =
+        name === 'create_file'
+          ? create
+          : name === 'validate_file'
+            ? { file_path, render_validation: 'skip' }
+            : { file_paths: [file_path], final: true }
+      const blocked = await client.callTool({ name, arguments: args })
+      expect(blocked.isError).toBe(true)
+      expect(readAssistantToolFailure(blocked)).toMatchObject({
+        code: 'validation',
+        details: expect.stringContaining('SUMIFS')
+      })
+      expect(JSON.parse((blocked.content as { text: string }[])[0].text)).toMatchObject({
+        static_summary_without_formulas: true,
+        verified: false
+      })
+      if (name === 'create_file') {
+        await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' })
+        await fs.writeFile(target, createXlsxBuffer(workbook, [], 'Report'))
+      }
+    }
+    expect(onDelivery).not.toHaveBeenCalled()
+    const explicit = await client.callTool({
+      name: 'create_file',
+      arguments: {
+        ...create,
+        file_path: 'details.xlsx',
+        static_details_only: true,
+        workbook: {
+          sheets: [
+            { name: 'Day1', rows: [['Count'], [1]] },
+            { name: 'Day2', rows: [['Count'], [2]] }
+          ]
+        }
+      }
+    })
+    expect(explicit.isError).not.toBe(true)
+    expect(JSON.stringify(explicit.content)).toContain('static_summary_without_formulas')
+    expect(onDelivery).toHaveBeenCalledTimes(1)
+    const linked = await client.callTool({
+      name: 'create_file',
+      arguments: {
+        ...create,
+        file_path: 'linked.xlsx',
+        workbook: {
+          sheets: [
+            workbook.sheets[0],
+            {
+              name: 'Summary',
+              rows: [
+                ['Store', 'Total'],
+                ['A', { formula: 'SUM(Ledger!B2:B2)', result: 1200, style: 'currency' }]
+              ]
+            }
+          ]
+        }
+      }
+    })
+    expect(linked.isError).not.toBe(true)
+    expect(JSON.stringify(linked.content)).not.toContain('static_summary_without_formulas')
+    expect(onDelivery).toHaveBeenCalledTimes(2)
   } finally {
     await client.close()
     await assistant.mcpServer.close()

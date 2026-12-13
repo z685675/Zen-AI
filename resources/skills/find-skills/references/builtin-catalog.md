@@ -1,11 +1,15 @@
 # Built-In Skill Catalog
 
-Use this catalog before searching external marketplaces.
+Check the active skill list first. Older workspaces and optional specialist installations can differ from this catalog.
 
 | Skill | Use For | Bundled Support |
 | --- | --- | --- |
 | `pptx` | Create, polish, and validate real PPTX decks with mature slide layouts. | Deck templates, spec and OOXML validators, deterministic package repair, visual quality reference |
-| `presentation-planner` | Plan deck storyline, slide outline, visual direction, and speaker notes. | Outline-to-spec script, deck pattern reference |
+| `frontend-slides` | Animated HTML presentations only. | HTML themes and scripts |
+| `campaign-plan` | Plan marketing campaigns. | Campaign workflow |
+| `canvas-design` | Design original static graphics. | Local fonts |
+| `spatial-delivery` | Coordinate CAD, 3D, cost and presentation artifacts. | Geometry and consistency checks |
+| `presentation-planner` | Optional legacy helper only. Plan deck storyline, slide outline, visual direction, and speaker notes. | Outline-to-spec script, deck pattern reference |
 | `xlsx` | Create, clean, analyze, and normalize spreadsheets or tabular data. | Advanced multi-sheet generator, formulas, charts, workbook templates, OOXML validator |
 | `docx` | Create and polish Word documents, reports, proposals, plans, and memos. | Document templates, structure checker, field/link validator, safe repair |
 | `pdf` | Read, summarize, extract, check, and create PDF deliverables. | CJK-safe paginated generator, table layout, extraction checker, PDF safety validator |

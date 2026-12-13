@@ -14,6 +14,8 @@ vi.unmock('node:path')
 
 import { MAX_DELIVERY_VALIDATION_BYTES, verifyPresentedOutput } from '../assistantDeliveryValidation'
 import { createDocxBuffer } from '../assistantDocx'
+import * as office from '../assistantOfficeRender'
+import { verifyGeneratedOutput } from '../assistantOutputValidation'
 import { createXlsxBuffer } from '../assistantXlsx'
 
 const directories: string[] = []
@@ -91,6 +93,7 @@ describe('script-generated deliverable validation', () => {
     const result = await check('report.xlsx', buffer)
     expect(result.verification?.details).toMatchObject({ sheets: 2, formula_cells: 1, uncached_formula_cells: 0 })
     expect(result.verification?.details.sheet_names).toContain('收入')
+    expect(result.verification?.details.static_summary_without_formulas).toBeUndefined()
   })
 
   it('rejects missing workbook-to-sheet bindings', async () => {
@@ -251,4 +254,116 @@ describe('script-generated deliverable validation', () => {
     zip.addFile('word/oversized.xml', Buffer.alloc(65 * 1024 * 1024, 32))
     await expect(check('oversized.docx', zip.toBuffer())).rejects.toThrow('safety limits')
   })
+})
+
+function workbook(cell: string) {
+  const zip = new AdmZip(createXlsxBuffer(undefined, [['Value'], ['1']], 'Report'))
+  zip.updateFile(
+    'xl/worksheets/sheet1.xml',
+    Buffer.from(
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3"><c r="A3" t="inlineStr"><is><t>合计</t></is></c><c r="B3">' +
+        cell +
+        '</c></row></sheetData></worksheet>'
+    )
+  )
+  return zip.toBuffer()
+}
+it.each(['#VALUE!', '#REF!', '#NAME?', '#DIV/0!', '#N/A', '#NUM!'])(
+  'rejects stale error cache %s even without an error type',
+  async (error) => {
+    await expect(check('report.xlsx', workbook('<f>SUM(B1:B2)</f><v>' + error + '</v>'))).rejects.toMatchObject({
+      issues: [{ sheet: expect.any(String), cell: 'B3', formula: 'SUM(B1:B2)', error }]
+    })
+  }
+)
+it('detects a missing worksheet and a static total', async () => {
+  await expect(check('report.xlsx', workbook('<f>missing!B1+1</f><v>1</v>'))).rejects.toThrow('missing sheet')
+  const result = await check('report.xlsx', workbook('<v>10</v>'))
+  expect(result.warnings.join(' ')).toContain('Static total without a formula')
+  expect(result.verification?.details.formula_cells).toBe(0)
+})
+it('rereads a separately recalculated workbook, never trusting the input cache', async () => {
+  const buffer = workbook('<f>1+2</f><v>3</v>')
+  const recalc = vi
+    .spyOn(office, 'recalculateWorkbook')
+    .mockResolvedValueOnce({ status: 'rendered', workbook: workbook('<f>1+2</f><v>#VALUE!</v>') })
+    .mockResolvedValueOnce({ status: 'rendered', workbook: buffer })
+  await expect(verifyGeneratedOutput({ format: 'xlsx', buffer })).rejects.toThrow('#VALUE!')
+  const result = await verifyGeneratedOutput({ format: 'xlsx', buffer })
+  expect(result.details.recalculation).toBe('passed')
+  expect(result.details.formula_map).toContain('B3')
+  expect(recalc).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  {
+    name: '应收应退',
+    rows: [
+      ['店名', '金额'],
+      ['A', 0]
+    ],
+    flag: true
+  },
+  {
+    name: 'Records',
+    rows: [
+      ['Store', 'Budget'],
+      ['A', 100]
+    ],
+    flag: true
+  },
+  {
+    name: 'Records',
+    rows: [
+      ['Store', 'Amount'],
+      ['合计', 100]
+    ],
+    flag: true
+  },
+  {
+    name: 'Reconciliation',
+    rows: [
+      ['Store', 'Amount'],
+      ['A', 100]
+    ],
+    flag: true
+  },
+  {
+    name: 'Records',
+    rows: [
+      ['Store', 'Amount'],
+      ['A', 100]
+    ],
+    flag: false
+  },
+  {
+    name: 'Contacts',
+    rows: [
+      ['Name', 'Phone'],
+      ['A', '00001']
+    ],
+    flag: false
+  },
+  {
+    name: 'Summary',
+    rows: [
+      ['Name', 'Note'],
+      ['A', '100']
+    ],
+    flag: false
+  },
+  {
+    name: 'Summary',
+    rows: [
+      ['Store', 'Amount'],
+      ['A', 100],
+      ['Total', { formula: 'SUM(B2:B2)', result: 100 }]
+    ],
+    flag: false
+  }
+])('checks numeric summaries in $name without treating text as numbers', async ({ name, rows, flag }) => {
+  const buffer = createXlsxBuffer({ sheets: [{ name, rows }] }, [], 'Test')
+  const result = await verifyGeneratedOutput({ format: 'xlsx', buffer, renderValidation: 'skip' })
+  expect(Boolean(result.details.static_summary_without_formulas)).toBe(flag)
+  expect(result.warnings.some((w) => w.includes('static_summary_without_formulas'))).toBe(flag)
 })

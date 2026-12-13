@@ -1,6 +1,6 @@
 ---
 name: find-skills
-description: Helps users discover built-in or installable agent skills when they ask what skill can do a task, ask "how do I do X", "find a skill for X", "is there a skill for X", "有什么 skill", "有什么技能", or express interest in extending capabilities. Use this skill before answering skill-discovery questions.
+description: Discover installed or community skills and open-source MCP servers for unfamiliar domains, capability gaps or explicit discovery requests.
 ---
 
 # Find Skills
@@ -83,3 +83,7 @@ When no Skill fits:
 ```text
 目前内置 Skill 没覆盖这个细分场景。我可以直接处理，也可以帮你搜索外部 Skill；外部 Skill 安装前需要先看来源和确认权限风险。
 ```
+
+## Unfamiliar domains
+
+Check available skills first. If a gap remains, search the community catalog at skills.sh or an upstream repository for a complete Agent Skills directory, and the official MCP registry for open-source alternatives. Use public keywords only. Check the actual repository, required permissions, dependencies, authentication and maintenance history. Offer the source and a local-file alternative. Discovery never grants consent to install, run third-party code, send data or enable a connector.

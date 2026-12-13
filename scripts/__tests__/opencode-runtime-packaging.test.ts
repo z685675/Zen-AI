@@ -124,7 +124,8 @@ describe('OpenCode native installer resources', () => {
   })
   it('checks a slim installer without the old runtimes and rejects a missing offline plugin', () => {
     const platform = process.platform === 'darwin' ? 'windows' : 'mac'
-    const data = fixture(platform, 'arm64')
+    const arch = platform === 'windows' ? 'x64' : 'arm64'
+    const data = fixture(platform, arch)
     const resources = data.context.packager.getResourcesDir()
     copyOpenCodeRuntime(data.context, data.root)
     const searchBinary = path.join(resources, 'search', platform === 'windows' ? 'rg.exe' : 'rg')
@@ -145,9 +146,19 @@ describe('OpenCode native installer resources', () => {
       fs.writeFileSync(target, '{}')
     }
     const script = path.resolve('scripts/check-packaged-agent-runtimes.js')
-    const check = () => spawnSync(process.execPath, [script, resources, platform, 'arm64'], { encoding: 'utf8' })
-    expect(check().status).toBe(0)
+    // This slim fixture contains no Cua Driver. Exercise both policies independently of the invoking CI job.
+    const check = (requireDriver: boolean) =>
+      spawnSync(process.execPath, [script, resources, platform, arch], {
+        encoding: 'utf8',
+        env: { ...process.env, ZEN_REQUIRE_CUA_DRIVER: requireDriver ? '1' : '0' }
+      })
+    expect(check(false).status).toBe(0)
+    const strict = check(true)
+    expect(strict.status).not.toBe(0)
+    expect(strict.stderr).toContain('Missing Cua Driver runtime')
     fs.unlinkSync(path.join(resources, 'opencode-runtime/node_modules/@opencode/plugin/package.json'))
-    expect(check().status).not.toBe(0)
+    const missingPlugin = check(false)
+    expect(missingPlugin.status).not.toBe(0)
+    expect(missingPlugin.stderr).toContain('Missing OpenCode installer resource')
   })
 })

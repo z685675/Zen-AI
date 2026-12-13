@@ -358,8 +358,8 @@ export class SessionMessageService extends BaseService {
     options?: CreateMessageOptions
   ): Promise<SessionStreamResult> {
     abortController.signal.throwIfAborted()
-    assertAssistantExecutionAllowed(session.agent_id)
     if (session.agent_id === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
+    assertAssistantExecutionAllowed(session.agent_id)
     const release = acquireSessionActivity(session.id, 'run', getAgentTaskLimit(configManager.getEnableDeveloperMode()))
     try {
       session = await prepareAutomationSession(session)

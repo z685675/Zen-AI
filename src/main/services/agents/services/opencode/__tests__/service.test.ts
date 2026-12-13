@@ -32,7 +32,11 @@ vi.mock('../../../skills/SkillRepository', () => ({
   SkillRepository: { getInstance: () => ({ list: async () => [] }) }
 }))
 vi.mock('../../claudecode/tool-permissions', () => ({ promptForToolApproval: mocks.permission }))
-vi.mock('@main/utils', () => ({ getDataPath: () => '/nonexistent-open-code-test' }))
+vi.mock('@main/utils', () => ({
+  getDataPath: () => '/nonexistent-open-code-test',
+  getResourcePath: () => 'resources',
+  toAsarUnpackedPath: (value: string) => value
+}))
 
 import type { AgentStreamEvent } from '../../../interfaces/AgentStreamInterface'
 import { OpenCodeClient } from '../client'
@@ -1020,7 +1024,7 @@ const runtime = {
   setDiagnosticOperation: vi.fn(),
   setProgressListener:
     vi.fn<(listener: ((event: string, details: Record<string, unknown>) => void) | undefined) => void>(),
-  setPptxDeliveryListener: vi.fn(),
+  setDeliveryListener: vi.fn(),
   release: vi.fn(),
   flushDiagnostic: vi.fn(),
   finishTurn: vi.fn(),
@@ -1077,10 +1081,31 @@ afterEach(() => {
   vi.useRealTimers()
 })
 describe('OpenCode adapter turn lifecycle', () => {
+  it.each(['dxf', 'xlsx', 'png', 'html'])(
+    'bridges trusted nested %s delivery as a paired file tool event',
+    async (format) => {
+      const file = { path: '/workspace/result.' + format, format, size: 123, verified: format !== 'dxf' }
+      const final = format === 'dxf' ? { final: true } : {}
+      runtime.configureTurn.mockImplementationOnce(async () => {
+        runtime.setDeliveryListener.mock.calls.at(-1)?.[0]?.({ files: [file], ...final })
+      })
+      const events = await run()
+      const pair = events.flatMap((e: any) => (e.chunk?.toolName === 'mcp__assistant__present_files' ? [e.chunk] : []))
+      expect(pair).toHaveLength(2)
+      expect(pair[0]).toMatchObject({ type: 'tool-call', input: { file_paths: [file.path], ...final } })
+      expect(pair[1]).toMatchObject({
+        type: 'tool-result',
+        toolCallId: pair[0].toolCallId,
+        output: { status: 'ready', files: [file], ...final }
+      })
+      expect(runtime.setDeliveryListener).toHaveBeenLastCalledWith(undefined)
+    }
+  )
+
   it('publishes verified HTML export as an existing file card without nested Code Mode output', async () => {
     const file = { path: '/workspace/final.pptx', format: 'pptx', size: 42, verified: true }
     runtime.configureTurn.mockImplementationOnce(async () => {
-      runtime.setPptxDeliveryListener.mock.calls.at(-1)?.[0]?.(file)
+      runtime.setDeliveryListener.mock.calls.at(-1)?.[0]?.({ files: [file], htmlExport: true })
     })
     const result = await run()
     expect(result).toContainEqual(
@@ -1092,7 +1117,7 @@ describe('OpenCode adapter turn lifecycle', () => {
         })
       })
     )
-    expect(runtime.setPptxDeliveryListener).toHaveBeenLastCalledWith(undefined)
+    expect(runtime.setDeliveryListener).toHaveBeenLastCalledWith(undefined)
   })
 
   it.each(['success', 'disconnect'] as const)(
@@ -1542,6 +1567,9 @@ describe('OpenCode adapter turn lifecycle', () => {
     fixture.instructions = 'Custom user preference'
     expect((await run()).at(-1)?.type).toBe('complete')
     expect(selectedAgent).toBe(agent)
+    expect(runtime.setDeliveryListener.mock.calls.some(([listener]) => typeof listener === 'function')).toBe(
+      agent === 'build'
+    )
     expect(systemInstructions).toContain(`Current mode: ${label}`)
     expect(systemInstructions.indexOf('Custom user preference')).toBeLessThan(
       systemInstructions.indexOf(`Current mode: ${label}`)
@@ -1885,6 +1913,32 @@ describe('OpenCode adapter turn lifecycle', () => {
     expect(error.error.message).not.toContain('sk-private12345678')
     expect(error.error.message).toContain('[REDACTED]')
   })
+  it.each(['error', 'cancel', 'timeout', 'success'] as const)(
+    'indexes interrupted files outside the stream on %s',
+    async (reason) => {
+      const controller = new AbortController()
+      const finish = vi.fn().mockResolvedValue(['/workspace/finished.html'])
+      const notifyRecovered = vi.fn()
+      const recovery = await import('../recoveredOutputs')
+      const begin = vi.spyOn(recovery, 'beginRecovery').mockResolvedValue({ markRead: vi.fn(), finish })
+      mocks.getProcess.mockResolvedValueOnce({
+        ...runtime,
+        directory: '/workspace',
+        recoveryDirectory: () => '/private',
+        notifyRecovered
+      })
+      if (reason === 'error') mode = 'error'
+      if (reason === 'cancel' || reason === 'timeout')
+        runtime.configureTurn.mockImplementationOnce(async () => {
+          controller.abort(reason === 'cancel' ? 'stopped' : new Error('timeout'))
+        })
+      const events = await run(controller)
+      expect(begin).toHaveBeenCalledTimes(1)
+      expect(finish).toHaveBeenCalledTimes(reason === 'success' ? 0 : 1)
+      expect(notifyRecovered).toHaveBeenCalledTimes(reason === 'success' ? 0 : 1)
+      expect(events.at(-1)?.type).toBe(reason === 'success' ? 'complete' : reason === 'cancel' ? 'cancelled' : 'error')
+    }
+  )
   it('cancels before startup without launching the runtime', async () => {
     const controller = new AbortController()
     controller.abort('user cancelled')

@@ -1,3 +1,4 @@
+import { apiLogger } from '@main/apiServer/logging'
 import { IpcChannel } from '@shared/IpcChannel'
 import type {
   ApiServerConfig,
@@ -11,8 +12,7 @@ import { ipcMain } from 'electron'
 import { apiServer } from '../apiServer'
 import { config } from '../apiServer/config'
 import { bootstrapBuiltinAgents } from './agents/services/builtin/BuiltinAgentBootstrap'
-import { loggerService } from './LoggerService'
-const logger = loggerService.withContext('ApiServerService')
+const logger = apiLogger('ApiServerService')
 
 export class ApiServerService {
   private builtinBootstrapPromise: Promise<void> | null = null

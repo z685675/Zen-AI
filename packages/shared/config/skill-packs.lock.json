@@ -1,0 +1,119 @@
+[
+  {
+    "dependencies": [],
+    "local": true,
+    "name": "find-skills",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/skills/find-skills",
+    "tree": "0d754ada0e41a99c865e43960874d4c6a9f7a1a463d267346e831a32a35a3ac0"
+  },
+  {
+    "dependencies": [],
+    "local": true,
+    "name": "pptx",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/skills/pptx",
+    "tree": "a9dc23126e6b0f2b6dde4b763f00a99a4eefa6f9bc059f59e5bedca02cc42d88"
+  },
+  {
+    "dependencies": [],
+    "local": true,
+    "name": "xlsx",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/skills/xlsx",
+    "tree": "fa9fbb65be58bbd89cbdad3b74163aa67a01e81edfacc20dbb967824689dca21"
+  },
+  {
+    "dependencies": [],
+    "local": true,
+    "name": "docx",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/skills/docx",
+    "tree": "4afcd5b4e192802757b8f694fe7fecb99201d2d07ee8fefed1dfe197d54b5925"
+  },
+  {
+    "dependencies": [],
+    "local": true,
+    "name": "pdf",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/skills/pdf",
+    "tree": "8a089ea8762762f1451534f1a16a90587036bbdc633303255c5a668ff2001daf"
+  },
+  {
+    "dependencies": [],
+    "local": true,
+    "name": "markdown",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/skills/markdown",
+    "tree": "32a398177bf0084da731fcf8e7e0d83abb4bb421b509ba4078be3d407ff06ea6"
+  },
+  {
+    "dependencies": [],
+    "local": true,
+    "name": "research-report",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/skills/research-report",
+    "tree": "be532407c3760dcd801e1e2b09e5efd5cc559f632b345b3dd671ae386e21840c"
+  },
+  {
+    "dependencies": [],
+    "local": true,
+    "name": "content-writer-cn",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/skills/content-writer-cn",
+    "tree": "bca674cfc02628625109d32b9b49c49e91f9ab7f775f68bde63b7b758353aff5"
+  },
+  {
+    "dependencies": [],
+    "local": true,
+    "name": "meeting-notes",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/skills/meeting-notes",
+    "tree": "fb00fbad6ac217204292359e627a01015ee45b1052080950b2b3e2ec6bf931fe"
+  },
+  {
+    "dependencies": [],
+    "local": false,
+    "name": "campaign-plan",
+    "repo": "anthropics/knowledge-work-plugins",
+    "revision": "ac1fedc80c3113d3e2dee55b7c5a17ff887d0c25",
+    "source": "marketing/skills/campaign-plan",
+    "tree": "d1884a896c61fb5768b8f8158d4e0f4170b73ed8d866d014d89740e54697e145"
+  },
+  {
+    "dependencies": ["python-pptx"],
+    "local": false,
+    "name": "frontend-slides",
+    "repo": "zarazhangrui/frontend-slides",
+    "revision": "9906a34d640d2111f724544cbc50f7f130569ae1",
+    "source": "plugins/frontend-slides/skills/frontend-slides",
+    "tree": "29cc5539fa82c85c38bdf6292e87182545650a30cd1ff20484d9d657c8e6aed7"
+  },
+  {
+    "dependencies": [],
+    "local": false,
+    "name": "canvas-design",
+    "repo": "anthropics/skills",
+    "revision": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+    "source": "skills/canvas-design",
+    "tree": "1866477474e694f562261008bb6a817e53f027b6347b062fbd1e2ee2eb83f20d"
+  },
+  {
+    "dependencies": ["ezdxf", "shapely", "trimesh"],
+    "local": true,
+    "name": "spatial-delivery",
+    "repo": "z685675/Zen-AI",
+    "revision": null,
+    "source": "resources/office-skills/spatial-delivery",
+    "tree": "a9e84ff8e16755879f58c48ad5a35dcd7ad79fa7c8d19ccef4c94192962c1c19"
+  }
+]

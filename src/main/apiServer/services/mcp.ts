@@ -1,3 +1,4 @@
+import { apiLogger } from '@main/apiServer/logging'
 import mcpService from '@main/services/MCPService'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types'
@@ -7,10 +8,9 @@ import { randomUUID } from 'crypto'
 import type { Request, Response } from 'express'
 import type { IncomingMessage, ServerResponse } from 'http'
 
-import { loggerService } from '../../services/LoggerService'
 import { createMcpServerForTransport, getMCPServersFromRedux } from '../utils/mcp'
 
-const logger = loggerService.withContext('MCPApiService')
+const logger = apiLogger('MCPApiService')
 const MCP_IDLE_TIMEOUT_MS = 30 * 60_000
 const MAX_MCP_SESSIONS = 128
 

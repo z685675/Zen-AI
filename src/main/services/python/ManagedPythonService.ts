@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises'
 import { loggerService } from '@logger'
 import { getProxyEnvironment } from '@main/services/proxy/nodeProxy'
 import { findExecutableInEnv, getBinaryPath, isBinaryExists } from '@main/utils/process'
-import { app, net } from 'electron'
+import { app, net, session } from 'electron'
 
 import {
   MANAGED_PYTHON_PACKAGES,
@@ -17,6 +17,12 @@ import {
   MANAGED_PYTHON_VERSION,
   type ManagedPythonPackageId
 } from './ManagedPythonConfig'
+import {
+  packageArguments,
+  preparePythonPackages,
+  type PythonExecutionOptions,
+  USTC_PYPI_INDEX
+} from './ManagedPythonPackages'
 import {
   extractManagedPythonRuntimePackage,
   getManagedPythonRuntimeAssetName,
@@ -98,7 +104,6 @@ const RUNTIME_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000
 const OFFICIAL_RUNTIME_BASE_URL = 'https://download.925636.xyz/zen-ai/'
 const ALIYUN_PYTHON_INSTALL_MIRROR = 'https://mirrors.aliyun.com/github/releases/astral-sh/python-build-standalone'
 const USTC_PYTHON_INSTALL_MIRROR = 'https://mirrors.ustc.edu.cn/github-release/astral-sh/python-build-standalone/'
-const USTC_PYPI_INDEX = 'https://mirrors.ustc.edu.cn/pypi/simple'
 
 interface ManagedPythonRuntimeLocation {
   environmentDir: string
@@ -403,7 +408,7 @@ export class ManagedPythonService {
     return await this.installRuntimePackage(packagePath)
   }
 
-  async execute(code: string, options?: { cwd?: string; timeoutMs?: number }): Promise<ManagedPythonExecutionResult> {
+  async execute(code: string, options?: PythonExecutionOptions): Promise<ManagedPythonExecutionResult> {
     if (!code.trim()) throw new Error('Python code is required')
 
     return await this.executeArguments(['-I', '-X', 'utf8', '-c', code], options)
@@ -412,7 +417,7 @@ export class ManagedPythonService {
   async executeScript(
     scriptPath: string,
     args: string[] = [],
-    options?: { cwd?: string; timeoutMs?: number }
+    options?: PythonExecutionOptions
   ): Promise<ManagedPythonExecutionResult> {
     if (!scriptPath.trim()) throw new Error('Python script path is required')
     if (args.some((arg) => typeof arg !== 'string')) throw new Error('Python script arguments must be strings')
@@ -422,7 +427,7 @@ export class ManagedPythonService {
 
   private async executeArguments(
     pythonArgs: string[],
-    options?: { cwd?: string; timeoutMs?: number }
+    options?: PythonExecutionOptions
   ): Promise<ManagedPythonExecutionResult> {
     const status = await this.getStatus()
     if (!status.ready) {
@@ -439,10 +444,27 @@ export class ManagedPythonService {
     if (!stat?.isDirectory()) throw new Error(`Python working directory does not exist: ${cwd}`)
 
     const startedAt = Date.now()
+    const env = buildSanitizedExecutionEnv(runtime, paths.rootDir)
+    if (options?.packages !== undefined) {
+      const site = await preparePythonPackages(options, {
+        root: paths.rootDir,
+        python: runtime.executablePath,
+        profile: MANAGED_PYTHON_VERSION + '-' + MANAGED_PYTHON_PROFILE_VERSION,
+        env,
+        offline: net.isOnline?.() === false,
+        resolveUv: () => this.resolveUvPath(),
+        resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+        run: this.processRunner
+      })
+      pythonArgs = packageArguments(pythonArgs, site)
+    }
+    options?.signal?.throwIfAborted()
+    const timeoutMs = Math.min(clampTimeout(options?.timeoutMs), (options?.deadline ?? Infinity) - Date.now())
+    if (timeoutMs < 1000) throw new Error('Python execution deadline exceeded before script startup')
     const result = await this.processRunner(runtime.executablePath, pythonArgs, {
       cwd,
-      env: buildSanitizedExecutionEnv(runtime, paths.rootDir),
-      timeoutMs: clampTimeout(options?.timeoutMs)
+      env,
+      timeoutMs
     })
 
     return {

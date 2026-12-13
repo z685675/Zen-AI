@@ -1,0 +1,149 @@
+import fs from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+import sharp from 'sharp'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { callAssistantMediaTool } from '../assistantMediaTools'
+import type { AssistantProductOptions } from '../assistantProductTools'
+
+vi.unmock('node:fs')
+vi.unmock('node:fs/promises')
+vi.unmock('node:os')
+vi.unmock('node:path')
+vi.mock('@main/utils', () => ({
+  getResourcePath: () => path.resolve('resources'),
+  toAsarUnpackedPath: (s: string) => s
+}))
+let root: string, bytes: Buffer, product: AssistantProductOptions
+const models = ['gpt-image-2.6', 'grok-imagine-image-2.0']
+const id = 'a'.repeat(64)
+const json = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+const complete = () => json({ job: { state: 'succeeded' }, assets: [id] })
+let submitted: string[], uploads: number, reads: number, mode: string
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(tmpdir(), 'zen-media-'))
+  bytes = await sharp({ create: { width: 20, height: 15, channels: 4, background: 'blue' } })
+    .png()
+    .toBuffer()
+  submitted = []
+  uploads = 0
+  reads = 0
+  mode = 'ok'
+  product = {
+    workspace: root,
+    onDelivery: vi.fn(),
+    approveOverwrite: async () => false,
+    readNativeSkills: async () => [],
+    vision: true,
+    imageStudio: {
+      provider: { id: 'test', name: 'Test', apiHost: 'https://mock.invalid/v1', apiKey: 'fixture', models: [] },
+      session: 'one',
+      directory: path.join(root, '.state'),
+      request: async (url, init) => {
+        const endpoint = String(url)
+        if (endpoint.endsWith('/bootstrap'))
+          return json({
+            submission_lookup: mode !== 'legacy',
+            models: models.map((id) => ({ id, protocol: 'images', max_images: 1, max_references: 2, sizes: ['auto'] }))
+          })
+        if (endpoint.endsWith('/assets')) {
+          uploads++
+          return json({ id })
+        }
+        if (endpoint.endsWith('/jobs')) {
+          const key = new Headers(init?.headers).get('Idempotency-Key')!
+          const body = JSON.parse(String(init?.body))
+          submitted.push(body.model + ':' + key)
+          if (mode === 'lost') throw new Error('connection lost')
+          return complete()
+        }
+        if (endpoint.includes('/by-submission/')) {
+          reads++
+          if (mode === 'lost') return new Response('', { status: 404 })
+          return complete()
+        }
+        if (endpoint.endsWith('/assets/' + id))
+          return new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/png' } })
+        throw new Error('unexpected endpoint')
+      }
+    }
+  }
+})
+afterEach(async () => {
+  await fs.rm(root, { recursive: true, force: true })
+})
+async function call(name: string, args: Record<string, unknown>) {
+  const result = await callAssistantMediaTool(name, args, product, new AbortController().signal)
+  return { ...JSON.parse(String(result.content[0].text)), preview: result.content[1]?.type }
+}
+it('recovers a lost POST by submission only, including after reconnect and a changed filename', async () => {
+  mode = 'lost'
+  const first = await call('generate_image', { prompt: 'poster' })
+  expect(first.status).toBe('pending')
+  expect(product.onDelivery).not.toHaveBeenCalled()
+  expect(first.task_id).toBeTruthy()
+  expect(submitted).toEqual([models[1] + ':' + first.task_id])
+  mode = 'ok'
+  const saved = await call('generate_image', { task_id: first.task_id })
+  expect(saved).toMatchObject({ width: 20, height: 15, preview: 'image', status: 'completed' })
+  expect(product.onDelivery).toHaveBeenCalledExactlyOnceWith({
+    files: [{ path: saved.output_path, format: 'png', verified: true, size: (await fs.stat(saved.output_path)).size }]
+  })
+  await call('generate_image', { prompt: 'poster', output_path: 'second.png' })
+  expect(submitted).toHaveLength(1)
+  expect(reads).toBe(3)
+  product.imageStudio!.session = 'other'
+  await expect(call('generate_image', { task_id: first.task_id })).rejects.toThrow('Unknown task')
+})
+it('preserves input, supplies reference and mask, and only emits preview to vision models', async () => {
+  const source = path.join(root, 'base.png')
+  await fs.writeFile(source, bytes)
+  product.vision = false
+  const saved = await call('edit_image', {
+    prompt: 'red',
+    image_path: source,
+    mask_path: source,
+    output_path: source,
+    quality: 'high'
+  })
+  expect(saved.output_path).toBe(path.join(root, 'base-01.png'))
+  expect(saved.preview).toBeUndefined()
+  expect(product.onDelivery).toHaveBeenCalledExactlyOnceWith({
+    files: [{ path: saved.output_path, format: 'png', verified: true, size: (await fs.stat(saved.output_path)).size }]
+  })
+  expect(await fs.readFile(source)).toEqual(bytes)
+  expect(uploads).toBe(2)
+  expect(submitted).toEqual([models[0] + ':' + saved.task_id])
+})
+it('rejects escapes, unknown inputs and legacy synchronous gateways before submitting', async () => {
+  await expect(call('edit_image', { image_path: '../outside.png', prompt: 'edit' })).rejects.toThrow('outside')
+  await expect(call('generate_image', { prompt: 'art', output_path: '../x.png' })).rejects.toThrow('outside')
+  await expect(call('generate_image', { prompt: 'art', model: 'unknown' })).rejects.toThrow()
+  mode = 'legacy'
+  await expect(call('generate_image', { prompt: 'art' })).rejects.toThrow('upgrade_required')
+  expect(submitted).toHaveLength(0)
+  expect(product.onDelivery).not.toHaveBeenCalled()
+})
+it('inlines the packaged library into a new HTML only with an unambiguous marker', async () => {
+  const html = path.join(root, 'view.html')
+  await fs.writeFile(html, '<html><!--ZEN_THREE--></html>')
+  const saved = await call('inline_three', { html_path: html })
+  expect(await fs.readFile(saved.output_path, 'utf8')).toContain('OrbitControls')
+  await expect(call('inline_three', { html_path: saved.output_path })).rejects.toThrow('placeholder')
+  expect(product.onDelivery).toHaveBeenCalledExactlyOnceWith({
+    files: [{ path: saved.output_path, format: 'html', verified: true, size: (await fs.stat(saved.output_path)).size }]
+  })
+})
+
+it('reserves one billable job across concurrent submissions', async () => {
+  const [a, b] = await Promise.all(
+    ['first.png', 'other.png'].map((output_path) =>
+      call('generate_image', { prompt: 'test', model: models[0], output_path })
+    )
+  )
+  expect(a.task_id).toBe(b.task_id)
+  expect(submitted).toEqual([models[0] + ':' + a.task_id])
+  expect([a.status, b.status]).toContain('completed')
+})

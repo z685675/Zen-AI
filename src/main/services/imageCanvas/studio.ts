@@ -200,7 +200,8 @@ export async function generateStudioImages(
   request: ImageFetch,
   accepted: (remote: CanvasRemoteJob) => void,
   progress: ImageCanvasProgress = () => {},
-  studioAssets?: StudioAssets
+  studioAssets?: StudioAssets,
+  signal?: AbortSignal
 ): Promise<Buffer[]> {
   const root = endpoint(provider)
   const auth = headers(provider)
@@ -279,6 +280,7 @@ export async function generateStudioImages(
   const remote = { origin: new URL(root).origin, submissionId: input.id }
   // Persist the submission identity before POST. A lost response can only trigger
   // status lookup; it never triggers another billable generation request.
+  signal?.throwIfAborted()
   accepted(remote)
   progress('queued')
   const submissionHeaders = new Headers(auth)
@@ -308,7 +310,7 @@ export async function generateStudioImages(
       throw error
     // The server may already own this task. Look up the same submission key.
   }
-  return readStudioImages(provider, remote, request, initial, progress, studioAssets)
+  return readStudioImages(provider, remote, request, initial, progress, studioAssets, signal)
 }
 
 export async function readStudioImages(
@@ -317,7 +319,8 @@ export async function readStudioImages(
   request: ImageFetch,
   initial?: JobView,
   progress: ImageCanvasProgress = () => {},
-  studioAssets?: StudioAssets
+  studioAssets?: StudioAssets,
+  signal?: AbortSignal
 ): Promise<Buffer[]> {
   const root = endpoint(provider, remote)
   const auth = headers(provider)
@@ -326,6 +329,7 @@ export async function readStudioImages(
   let reportedRevision: string | undefined
   progress('queued')
   while (Date.now() < deadline) {
+    signal?.throwIfAborted()
     if (!view) {
       try {
         view = await json<JobView>(request, `${root}/jobs/by-submission/${remote.submissionId}`, auth, undefined, {
@@ -334,6 +338,7 @@ export async function readStudioImages(
         })
       } catch (error) {
         if (error instanceof Error && /^studio_http_4\d\d$/.test(error.message)) throw error
+        signal?.throwIfAborted()
         // Retry reads only. The generation POST above is never repeated.
         await new Promise((resolve) => setTimeout(resolve, 2000))
         continue

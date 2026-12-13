@@ -1,12 +1,12 @@
 import OpenAI from '@cherrystudio/openai'
 import type { ChatCompletionCreateParams, ChatCompletionCreateParamsStreaming } from '@cherrystudio/openai/resources'
+import { apiLogger } from '@main/apiServer/logging'
 import type { Provider } from '@types'
 
-import { loggerService } from '../../services/LoggerService'
 import type { ModelValidationError } from '../utils'
 import { validateModelId } from '../utils'
 
-const logger = loggerService.withContext('ChatCompletionService')
+const logger = apiLogger('ChatCompletionService')
 
 export interface ValidationResult {
   isValid: boolean
@@ -169,8 +169,7 @@ export class ChatCompletionService {
 
       logger.debug('Sending request to provider', {
         provider: provider.id,
-        model: modelId,
-        apiHost: provider.apiHost
+        model: modelId
       })
 
       const response = (await client.chat.completions.create(providerRequest)) as OpenAI.Chat.Completions.ChatCompletion
@@ -217,8 +216,7 @@ export class ChatCompletionService {
 
       logger.debug('Sending streaming request to provider', {
         provider: provider.id,
-        model: modelId,
-        apiHost: provider.apiHost
+        model: modelId
       })
 
       const streamRequest = providerRequest as ChatCompletionCreateParamsStreaming

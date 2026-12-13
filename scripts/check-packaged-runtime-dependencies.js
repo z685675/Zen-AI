@@ -26,6 +26,13 @@ for (const archive of archives) {
   const requireFromArchive = createRequire(path.join(archivePath, 'out', 'main', 'index.js'))
   const mainBundle = fs.readFileSync(path.join(archivePath, 'out', 'main', 'index.js'), 'utf8')
 
+  for (const experiment of ['lab', 'lab-base']) {
+    if (fs.existsSync(path.join(archivePath, 'out', experiment))) {
+      console.error(`[runtime-deps] Unexpected experiment bundle out/${experiment} in ${archivePath}`)
+      failed = true
+    }
+  }
+
   for (const packageName of packages) {
     const packageParts = packageName.split('/')
     const candidates = [

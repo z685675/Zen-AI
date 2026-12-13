@@ -40,9 +40,10 @@ import { prepareOpenCodeRuntime } from './prepare'
 import { type OpenCodeProcess } from './process'
 import { nativeError, type NativeForm, type NativePermission, type OpenCodeEvent, subagentJob } from './protocol'
 import { answerOpenCodeQuestion, questionCall } from './questions'
+import { beginRecovery } from './recoveredOutputs'
 import { OpenCodeSubagents } from './subagents'
 import { createTaskDeadline } from './taskDeadline'
-import { type NativeMessage, OpenCodeStreamState } from './transform'
+import { type NativeMessage, OpenCodeStreamState, toolStage } from './transform'
 import { newOpenCodeMessageId, OpenCodeTurnInput } from './turnInput'
 import { OpenCodeUsageTotals } from './usageObservation'
 
@@ -93,6 +94,7 @@ export default class OpenCodeService implements AgentServiceInterface {
     const signal = abortController.signal
     const eventController = new AbortController()
     const permissionSignal = AbortSignal.any([signal, eventController.signal])
+    let recovery: Awaited<ReturnType<typeof beginRecovery>>
     let runtime: OpenCodeProcess | undefined
     let turnInput: OpenCodeTurnInput | undefined
     let subagents: OpenCodeSubagents | undefined
@@ -203,6 +205,7 @@ export default class OpenCodeService implements AgentServiceInterface {
         ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.length > 0)
       )
         deadline.progress()
+      if (chunk.type === 'tool-call' && /(?:read|ocr_file)/.test(chunk.toolName)) recovery?.markRead(chunk.input)
       if (chunk.type === 'tool-call') unfinishedTools.add(chunk.toolCallId)
       else if (chunk.type === 'tool-result' || chunk.type === 'tool-error') unfinishedTools.delete(chunk.toolCallId)
       if (
@@ -239,6 +242,9 @@ export default class OpenCodeService implements AgentServiceInterface {
         elapsedMs: Math.round(performance.now() - startedAt)
       })
       emit({ type: 'raw', rawValue: { type: 'opencode_status', status: value, runtime_id: 'opencode' } })
+    }
+    const stage = (value: string) => {
+      if (!permissions && !activeQuestions && !compacting && !signal.aborted && !completed) status(value)
     }
     const cancel = () => {
       eventController.abort(signal.reason)
@@ -288,16 +294,33 @@ export default class OpenCodeService implements AgentServiceInterface {
       deadline.progress()
       runtime.setDiagnosticOperation(options?.diagnosticId, signal)
       const verifiedPptx = new Set<string>()
-      runtime.setPptxDeliveryListener?.((file) => {
-        verifiedPptx.add(file.path)
-        // Code Mode keeps nested calls' inputs, without the MCP result needed by the existing file card.
-        const toolCallId = 'pptx-delivery:' + randomUUID()
-        const toolName = 'mcp__assistant__present_files'
-        const input = { file_paths: [file.path] }
-        emit({ type: 'tool-call', toolCallId, toolName, input })
-        emit({ type: 'tool-result', toolCallId, toolName, input, output: { status: 'ready', files: [file] } })
-      })
+      const build =
+        !getAutomationProfile(session) && getOpenCodeAgentMode(session.configuration?.permission_mode) === 'build'
+      if (build)
+        runtime.setDeliveryListener?.(({ files, final, htmlExport }) => {
+          if (signal.aborted || !files.length) return
+          if (htmlExport)
+            for (const file of files) {
+              if (file.format === 'pptx' && file.verified) verifiedPptx.add(file.path)
+            }
+          // Only trusted MCP receipts reach here. Never inspect Code Mode stdout for paths.
+          const toolCallId = 'delivery:' + randomUUID()
+          const toolName = 'mcp__assistant__present_files'
+          const input = { file_paths: files.map((file) => file.path), ...(final ? { final: true } : {}) }
+          emit({ type: 'tool-call', toolCallId, toolName, input })
+          emit({
+            type: 'tool-result',
+            toolCallId,
+            toolName,
+            input,
+            output: { status: 'ready', files, ...(final ? { final: true } : {}) }
+          })
+        })
       runtime.setProgressListener((event, details) => {
+        if (event === 'product-stage' && typeof details.stage === 'string') {
+          stage(details.stage)
+          return
+        }
         if (event === 'usage-observed') usageTotals.observe(details as unknown as OpenCodeUsageObservation)
         timing.transport(event, details)
         if (event === 'tool-input-progress' && typeof details.characters === 'number' && details.characters > 0)
@@ -324,8 +347,11 @@ export default class OpenCodeService implements AgentServiceInterface {
         const { continueOpenCodeV1 } = await import('./upgrade')
         await continueOpenCodeV1(session, runtime!, id, usableInput, signal)
       })
-      const observeNested = (id: string, index: number, tool: string, input: unknown) =>
+      const observeNested = (id: string, index: number, tool: string, input: unknown) => {
         runtime?.observeNestedToolArguments?.(id, index, tool, input)
+        if (/(?:read|ocr_file)/.test(tool)) recovery?.markRead(input)
+        stage(toolStage(tool, input))
+      }
       subagents = new OpenCodeSubagents(
         runtime.client,
         nativeId,
@@ -347,7 +373,8 @@ export default class OpenCodeService implements AgentServiceInterface {
         session.id,
         new Set(existing.map((item) => item.info.id)),
         observeNested,
-        nativeSession.tokens
+        nativeSession.tokens,
+        stage
       )
 
       let iterator = runtime.client.events(AbortSignal.any([signal, eventController.signal]))
@@ -360,8 +387,7 @@ export default class OpenCodeService implements AgentServiceInterface {
         runtime.beginFileChanges?.(messageId, session.accessible_paths, signal)
       desktopTurn = beginDesktopMcpTurn(session.id, signal)
       emit({ type: 'raw', rawValue: { type: 'opencode_turn', user_message_id: messageId, session_id: nativeId } })
-      const build =
-        !getAutomationProfile(session) && getOpenCodeAgentMode(session.configuration?.permission_mode) === 'build'
+      if (build && runtime.directory) recovery = await beginRecovery(runtime.directory, prompt)
       let routing = getOpenCodeTurnRouting(build ? prompt : '', Boolean(desktopTurn))
       const system = getAutomationProfile(session)
         ? automationInstructions(getAutomationProfile(session)!)
@@ -390,6 +416,7 @@ export default class OpenCodeService implements AgentServiceInterface {
           ? SCREEN_QUERY_AGENT
           : getOpenCodeAgentMode(session.configuration?.permission_mode)
       await runtime.configureTurn(nativeId, agent, signal)
+      signal.throwIfAborted()
       await runtime.client.setInstructions(nativeId, 'zen-session', system, signal)
       status('submitting')
       const submission = runtime.client
@@ -960,6 +987,7 @@ export default class OpenCodeService implements AgentServiceInterface {
         }
       }
       await submission
+      signal.throwIfAborted()
       if (!completed || !state.hasVisibleOutput)
         throw admissionError || new Error('The new assistant completed without a visible result')
       for (const chunk of state.closeParts()) emit(chunk)
@@ -990,6 +1018,7 @@ export default class OpenCodeService implements AgentServiceInterface {
       }
       await runtime?.finishFileChanges?.()
       const quotaResult = await runtime?.finishTurn?.()
+      signal.throwIfAborted()
       if (quotaResult && shouldShowModelDailyQuotaNotice(quotaResult)) {
         emit({ type: 'raw', rawValue: { type: 'model_daily_quota', results: [quotaResult] } })
       }
@@ -1013,6 +1042,14 @@ export default class OpenCodeService implements AgentServiceInterface {
       runtime?.flushDiagnostic()
       runtime?.stop(signal.aborted ? 'task-aborted' : 'task-failed')
       await runtime?.finishFileChanges?.()
+      if (recovery && runtime) {
+        try {
+          const paths = await recovery.finish(runtime.recoveryDirectory(), session.id)
+          if (paths.length) await runtime.notifyRecovered()
+        } catch {
+          logger.warn('Could not index interrupted outputs')
+        }
+      }
       if (signal.aborted && !(signal.reason instanceof Error)) {
         const diagnostics = publishDiagnostics('cancelled')
         recordMainDiagnostic(options?.diagnosticId, 'runtime', 'complete', {
@@ -1061,7 +1098,7 @@ export default class OpenCodeService implements AgentServiceInterface {
       eventController.abort('turn finished')
       signal.removeEventListener('abort', cancel)
       runtime?.setProgressListener(undefined)
-      runtime?.setPptxDeliveryListener?.(undefined)
+      runtime?.setDeliveryListener?.(undefined)
       try {
         if (desktopTurn) await desktopTurn.finish().catch(() => logger.warn('Desktop MCP turn cleanup failed'))
         await runtime?.finishTurn?.()

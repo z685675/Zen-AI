@@ -1,6 +1,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 
+import { syncPacks } from './skill-packs'
 import { AGENTS_SKILLS_DIR, CLAUDE_SKILLS_DIR } from './skills-common'
 import {
   AGENTS_SKILLS_GITIGNORE,
@@ -104,4 +105,9 @@ function main() {
   }
 }
 
-main()
+if (process.argv.includes('--packs') || process.argv.includes('--update-packs')) {
+  void syncPacks(process.argv.includes('--update-packs')).catch((error) => {
+    console.error(error)
+    process.exitCode = 1
+  })
+} else main()

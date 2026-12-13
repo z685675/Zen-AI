@@ -74,6 +74,21 @@ function example(agent: boolean, error: Record<string, unknown>) {
 
 describe.each([false, true])('outer failure card (agent=%s)', (agent) => {
   it.each([
+    { message: 'Provider blocked the response' },
+    { name: 'provider.content-filter' },
+    { type: 'provider.content-filter' },
+    { rawFinishReason: 'refusal' },
+    { finishReason: 'content-filter' },
+    { statusCode: 400, message: 'content_policy' }
+  ])('explains a provider safety block without opening details (%j)', (error) => {
+    render(<ErrorBlock {...example(agent, error)} />)
+    expect(screen.getByText(zh.error.fallback.content_title)).toBeVisible()
+    expect(screen.getByText(zh.error.fallback.content_description)).toBeVisible()
+    if (agent) expect(screen.getByText(zh.error.fallback.check_results)).toBeVisible()
+    expect(mocks.dispatch).not.toHaveBeenCalled()
+  })
+
+  it.each([
     { statusCode: 403, message: 'No permission to access group gemini-poe' },
     { statusCode: 429, message: 'insufficient_quota' },
     { statusCode: 500, message: 'server unavailable' },

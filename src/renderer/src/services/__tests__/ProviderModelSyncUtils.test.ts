@@ -193,6 +193,17 @@ describe('ProviderModelSyncUtils', () => {
       expect(nextProvider.models.find((item) => item.id === model.id)?.endpoint_type).toBe('openai')
     })
 
+    it('keeps automatic Zen-API selection distinct from a chosen Chat endpoint across refreshes', () => {
+      const provider = createProvider()
+      const model = createModel('claude-opus-5-5', { supported_endpoint_types: ['openai'] })
+      const initial = mergeSyncedProviderModels(provider, [model])
+      const mixed = createModel(model.id, { supported_endpoint_types: ['openai', 'anthropic'] })
+      const refreshed = mergeSyncedProviderModels(initial, [mixed])
+      expect(refreshed.models[0].endpoint_type).toBeUndefined()
+      expect(refreshed.models[0].supported_endpoint_types).toEqual(['openai', 'anthropic'])
+      refreshed.models[0].endpoint_type = 'openai'
+      expect(mergeSyncedProviderModels(refreshed, [mixed]).models[0].endpoint_type).toBe('openai')
+    })
     it('preserves user-defined context capacity when provider metadata is refreshed', () => {
       const provider = createProvider({
         models: [

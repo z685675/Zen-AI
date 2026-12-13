@@ -11,7 +11,6 @@ import { SidebarSlotProvider } from './context/SidebarSlotProvider'
 import NavigationHandler from './handler/NavigationHandler'
 import { useOnboardingState } from './hooks/useOnboardingState'
 import AgentPage from './pages/agents/AgentPage'
-import DshPreviewPage from './pages/agents/DshPreviewPage'
 import AnnouncementsPage from './pages/announcements/AnnouncementsPage'
 import CodeToolsPage from './pages/code/CodeToolsPage'
 import FilesPage from './pages/files/FilesPage'
@@ -40,7 +39,6 @@ const Router: FC = () => {
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/agents" element={<Navigate to={LEGACY_CONVERSATIONS_PATH} replace />} />
-          <Route path="/internal-assistant" element={<DshPreviewPage />} />
           <Route
             path="/new-assistant"
             element={

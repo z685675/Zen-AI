@@ -1,12 +1,12 @@
+import { apiLogger } from '@main/apiServer/logging'
 import mcpService from '@main/services/MCPService'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { MCPServer } from '@types'
 
-import { loggerService } from '../../services/LoggerService'
 import { reduxService } from '../../services/ReduxService'
 
-const logger = loggerService.withContext('MCPApiService')
+const logger = apiLogger('MCPApiService')
 
 async function getActiveClient(id: string) {
   const server = (await getMCPServersFromRedux()).find((candidate) => candidate.id === id && candidate.isActive)

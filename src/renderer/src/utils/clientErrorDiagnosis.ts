@@ -9,6 +9,7 @@ import i18next from 'i18next'
 import { isAgentRuntimeStartupError } from './agentRuntimeError'
 import { getAgentTaskDeadlineKind, getAgentTaskDeadlineSeconds } from './agentTaskDeadline'
 import { connectionErrorText, getConnectionFailure } from './connectionFailure'
+import { isProviderContentFilter } from './providerContentFilter'
 
 type DiagnosisCategory =
   | 'account'
@@ -368,6 +369,21 @@ export function diagnoseClientError(error?: SerializedError, options: DiagnoseOp
       serviceReceived: hasStatus ? '是' : UNKNOWN,
       startedGenerating: UNKNOWN,
       suggestion: i18next.t('error.cancelled.suggestion')
+    }
+  }
+
+  if (isProviderContentFilter(error, msg)) {
+    return {
+      ...base,
+      category: 'content',
+      title: i18next.t('error.fallback.content_title'),
+      summary: i18next.t('error.fallback.content_description'),
+      stage: i18next.t('error.fallback.content_title'),
+      errorType: 'provider.content-filter',
+      serviceConnectivity: serviceConnectivityFromCheck(connectivityCheck, UNKNOWN),
+      serviceReceived: UNKNOWN,
+      startedGenerating: UNKNOWN,
+      suggestion: i18next.t('error.fallback.content_description')
     }
   }
 

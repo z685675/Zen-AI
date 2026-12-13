@@ -13,17 +13,28 @@ type ProtocolModel = {
 }
 
 const OPENAI_CHAT_PROVIDER_TYPES = new Set(['openai', 'ollama', 'mistral'])
-const OPENAI_GATEWAY_PROVIDER_TYPES = new Set(['new-api', 'gateway'])
+const OPENAI_GATEWAY_PROVIDER_TYPES = new Set(['gateway'])
 
 function declaredEndpoints(model: ProtocolModel | undefined): Set<string> {
   return new Set([model?.endpoint_type, ...(model?.supported_endpoint_types ?? [])].filter(Boolean) as string[])
 }
 
-export function modelDeclaresAnthropicProtocol(model: ProtocolModel | undefined): boolean {
-  if (model?.endpoint_type) {
-    return model.endpoint_type === 'anthropic'
-  }
+function gatewayEndpoint(model: ProtocolModel | undefined) {
+  if (model?.endpoint_type) return model.endpoint_type
+  const endpoints = declaredEndpoints(model)
+  const id = model?.id ?? ''
+  if (endpoints.has('anthropic') && /(?:^|[/:._-])claude(?:$|[\d/:._-])/i.test(id)) return 'anthropic'
+  if (endpoints.has('gemini') && /(?:^|[/:._-])gemini(?:$|[\d/:._-])/i.test(id)) return 'gemini'
+  if (endpoints.has('openai-response')) return 'openai-response'
+  if (endpoints.has('openai')) return 'openai'
+  if (endpoints.has('anthropic')) return 'anthropic'
+  if (endpoints.has('gemini')) return 'gemini'
+  return undefined
+}
 
+export function modelDeclaresAnthropicProtocol(model: ProtocolModel | undefined, provider?: ProtocolProvider): boolean {
+  if (provider?.type === 'new-api') return gatewayEndpoint(model) === 'anthropic'
+  if (model?.endpoint_type) return model.endpoint_type === 'anthropic'
   const endpoints = declaredEndpoints(model)
   return endpoints.size === 1 && endpoints.has('anthropic')
 }
@@ -32,12 +43,17 @@ export function getAgentProtocolBridgeTarget(
   provider: ProtocolProvider | undefined,
   model: ProtocolModel | undefined
 ): AgentProtocolBridgeTarget | undefined {
-  if (!provider || modelDeclaresAnthropicProtocol(model)) {
-    return undefined
+  if (!provider) return undefined
+
+  if (provider.type === 'new-api') {
+    const selected = gatewayEndpoint(model)
+    if (selected === 'anthropic') return undefined
+    if (selected === 'gemini') return 'gemini'
+    return selected === 'openai-response' ? 'openai-responses' : 'openai-chat'
   }
 
+  if (modelDeclaresAnthropicProtocol(model, provider)) return undefined
   const endpoints = declaredEndpoints(model)
-
   if (model?.endpoint_type === 'gemini') {
     return 'gemini'
   }

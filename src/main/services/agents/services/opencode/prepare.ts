@@ -7,6 +7,7 @@ import { configManager } from '@main/services/ConfigManager'
 import { modelCapacityService } from '@main/services/ModelCapacityService'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
 import { getOpenCodeAgentMode } from '@shared/agents/opencodeMode'
+import packs from '@shared/config/skill-packs.lock.json'
 import type { GetAgentSessionResponse, Provider } from '@types'
 
 import { SkillRepository } from '../../skills/SkillRepository'
@@ -40,6 +41,10 @@ export async function prepareOpenCodeRuntime(
   const skillPaths: string[] = []
   if (!automation) {
     const skills = await SkillRepository.getInstance().list()
+    const canonical = (id: string) => id.toLowerCase().replace(/^zen-/, '')
+    const installed = new Set(
+      skills.flatMap((skill) => [canonical(skill.folderName), canonical(skill.name || skill.folderName)])
+    )
     skillPaths.push(
       ...skills
         .filter((skill) => skill.isEnabled && skill.folderName !== 'desktop-control')
@@ -48,7 +53,12 @@ export async function prepareOpenCodeRuntime(
     const builtinRoot = path.join(session.accessible_paths[0], '.agents', 'skills')
     const builtinFolders = await fs.readdir(builtinRoot, { withFileTypes: true }).catch(() => [])
     for (const folder of builtinFolders) {
-      if (folder.isDirectory() && !folder.isSymbolicLink() && folder.name !== 'desktop-control')
+      if (
+        folder.isDirectory() &&
+        !folder.isSymbolicLink() &&
+        folder.name !== 'desktop-control' &&
+        !installed.has(canonical(folder.name))
+      )
         skillPaths.unshift(path.join(builtinRoot, folder.name))
     }
     // A legacy/custom workspace may not contain the new builtin skill mirror.
@@ -66,6 +76,7 @@ export async function prepareOpenCodeRuntime(
           typeof name !== 'string' ||
           name === 'desktop-control' ||
           !/^[a-zA-Z0-9_-]+$/.test(name) ||
+          installed.has(canonical(name)) ||
           mirrored.has(name)
         )
           continue
@@ -73,6 +84,19 @@ export async function prepareOpenCodeRuntime(
         if (!(await fs.stat(path.join(folder, 'SKILL.md')).catch(() => undefined))?.isFile())
           throw new Error('Bundled assistant skill is missing; reinstall or repair the app')
         skillPaths.unshift(folder)
+      }
+    }
+    if (build) {
+      const resources = toAsarUnpackedPath(getResourcePath())
+      for (const folder of skillPaths) installed.add(canonical(path.basename(folder)))
+      for (const pack of packs) {
+        if (installed.has(pack.name)) continue
+        const folder = pack.local
+          ? path.join(resources, pack.source.replace(/^resources\//, ''))
+          : path.join(resources, 'office-skills', pack.name)
+        if (!(await fs.stat(path.join(folder, 'SKILL.md')).catch(() => undefined))?.isFile())
+          throw new Error('Bundled assistant skill is missing: ' + pack.name)
+        skillPaths.push(folder)
       }
     }
   }

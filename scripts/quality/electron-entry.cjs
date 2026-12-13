@@ -58,4 +58,7 @@ void app.whenReady().then(() => {
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !local(details.url) }))
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
 })
-require(path.join(project, 'out/main/index.js'))
+const lab = process.env.ZEN_LAB_RUNTIME
+if (lab && !['codex', 'antigravity', 'dsh', 'opencode'].includes(lab)) throw new Error('Unknown experiment runtime')
+const bundle = lab === 'opencode' ? 'lab-base' : lab ? 'lab' : 'main'
+require(path.join(project, 'out', bundle, 'index.js'))

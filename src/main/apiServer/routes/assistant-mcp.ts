@@ -2,18 +2,18 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 
+import { apiLogger } from '@main/apiServer/logging'
 import AssistantServer from '@main/mcpServers/assistant'
 import { authorizeNativeFileChange } from '@main/mcpServers/assistantFileSafety'
 import type { AssistantProductOptions } from '@main/mcpServers/assistantProductTools'
 import type { AssistantFileChangeTurn } from '@main/services/agents/services/opencode/fileChanges'
-import { loggerService } from '@main/services/LoggerService'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types'
 import { isJSONRPCRequest, JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types'
 import type { Request, Response } from 'express'
 import express from 'express'
 
-const logger = loggerService.withContext('AssistantMCPRoute')
+const logger = apiLogger('AssistantMCPRoute')
 const CONTEXT_TTL_MS = 60 * 60 * 1000
 const SESSION_INIT_TIMEOUT_MS = 30_000
 
@@ -217,8 +217,6 @@ router.all(
       }
 
       logger.debug('Dispatching Assistant MCP POST request', {
-        contextId,
-        sessionId: entry.transport.sessionId ?? sessionId,
         messageCount: messages.length
       })
       await entry.transport.handleRequest(req as IncomingMessage, res as ServerResponse, messages)

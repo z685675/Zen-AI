@@ -1,4 +1,4 @@
-import { loggerService } from '@logger'
+import { apiLogger } from '@main/apiServer/logging'
 import { AgentModelValidationError, agentService, sessionService } from '@main/services/agents'
 import { channelManager } from '@main/services/agents/services/channels'
 import { schedulerService } from '@main/services/agents/services/SchedulerService'
@@ -13,7 +13,7 @@ import type { Request, Response } from 'express'
 
 import type { ValidationRequest } from '../validators/zodValidator'
 
-const logger = loggerService.withContext('ApiServerAgentsHandlers')
+const logger = apiLogger('ApiServerAgentsHandlers')
 
 const getCherryClawConfig = (agent: { configuration?: unknown }): CherryClawConfiguration =>
   (agent.configuration ?? {}) as CherryClawConfiguration
@@ -326,7 +326,6 @@ export const updateAgent = async (req: Request, res: Response): Promise<Response
   const { agentId } = req.params
   try {
     logger.debug('Updating agent', { agentId })
-    logger.debug('Replace payload', { body: req.body })
 
     const { validatedBody } = req as ValidationRequest
     const replacePayload = (validatedBody ?? {}) as ReplaceAgentRequest
@@ -482,7 +481,6 @@ export const patchAgent = async (req: Request, res: Response): Promise<Response>
   const { agentId } = req.params
   try {
     logger.debug('Partially updating agent', { agentId })
-    logger.debug('Patch payload', { body: req.body })
 
     const { validatedBody } = req as ValidationRequest
     const updatePayload = (validatedBody ?? {}) as UpdateAgentRequest

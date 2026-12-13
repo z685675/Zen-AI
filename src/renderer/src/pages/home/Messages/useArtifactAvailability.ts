@@ -23,7 +23,7 @@ export function useArtifactAvailability(artifacts: { path: string; registrationI
   // Recheck a newly registered output even when its path and file size did not change.
   const signature = JSON.stringify(artifacts.map((artifact) => [artifact.path, artifact.registrationId]))
   const generation = useRef(0)
-  const [checked, setChecked] = useState<{ signature: string; statuses: Record<string, FilePathStatus> }>({
+  const [checked, setChecked] = useState<{ signature: string; statuses: Record<string, FilePathCheck> }>({
     signature: '',
     statuses: {}
   })
@@ -35,7 +35,7 @@ export function useArtifactAvailability(artifacts: { path: string; registrationI
     if (request !== generation.current) return
     setChecked({
       signature,
-      statuses: Object.fromEntries(results.map((result) => [localArtifactKey(result.path), result.status]))
+      statuses: Object.fromEntries(results.map((result) => [localArtifactKey(result.path), result]))
     })
   }, [signature, enabled])
   const invalidate = useCallback(() => {
@@ -53,7 +53,7 @@ export function useArtifactAvailability(artifacts: { path: string; registrationI
   }, [refresh, enabled, invalidate])
 
   const status = (path: string): FilePathStatus | 'checking' =>
-    checked.signature === signature ? (checked.statuses[localArtifactKey(path)] ?? 'checking') : 'checking'
+    checked.signature === signature ? (checked.statuses[localArtifactKey(path)]?.status ?? 'checking') : 'checking'
 
   const open = async (path: string, reveal = false) => {
     const [result] = await checkPaths([path])
@@ -61,7 +61,7 @@ export function useArtifactAvailability(artifacts: { path: string; registrationI
       signature,
       statuses: {
         ...(previous.signature === signature ? previous.statuses : {}),
-        [localArtifactKey(path)]: result.status
+        [localArtifactKey(path)]: result
       }
     }))
     if (result.status !== 'available') {
@@ -81,5 +81,7 @@ export function useArtifactAvailability(artifacts: { path: string; registrationI
     }
   }
 
-  return { status, refresh, open }
+  const metadata = (path: string) =>
+    checked.signature === signature ? checked.statuses[localArtifactKey(path)] : undefined
+  return { status, refresh, open, metadata }
 }

@@ -28,6 +28,21 @@ describe('large native input material', () => {
     expect(await fs.readdir(root)).toEqual([])
   })
 
+  it('keeps a normal Chinese request inline under substantial system overhead', async () => {
+    const text = '核对每个客户的尾款。'.repeat(500)
+    for (const usableInput of [24_576, 98_304, 159_232]) {
+      expect(
+        await prepareOpenCodeInput({
+          text,
+          usableInput,
+          system: 's'.repeat(24_000),
+          directory: root,
+          signal: new AbortController().signal
+        })
+      ).toEqual({ text })
+    }
+    expect(await fs.readdir(root)).toEqual([])
+  })
   it('preserves a huge first submission exactly, including Unicode, long lines and the final instruction', async () => {
     const text =
       '请逐项检查以下资料。\r\n' +

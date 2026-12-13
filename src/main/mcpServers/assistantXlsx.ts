@@ -648,8 +648,13 @@ function normalizeChart(input: WorkbookChartInput, sheetName: string, index: num
   const rawSeries = Array.isArray(input.series) ? input.series : []
   if (!rawSeries.length) throw new Error(`${sheetName}: chart ${index + 1} needs at least one series.`)
   const series = rawSeries.slice(0, 6).map((item, seriesIndex) => {
-    const categories = (item.categories || []).map((value) => String(value))
-    const values = (item.values || []).map((value) => Number(value))
+    if (!item || typeof item !== 'object' || !Array.isArray(item.categories) || !Array.isArray(item.values)) {
+      throw new Error(
+        `${sheetName}: chart ${index + 1} series ${seriesIndex + 1}: 'categories' must be an array of label strings and 'values' must be an array of numbers. Put Excel cell ranges in 'category_range' and 'value_range'.`
+      )
+    }
+    const categories = item.categories.map((value) => String(value))
+    const values = item.values.map((value) => Number(value))
     if (!categories.length || categories.length !== values.length || values.some((value) => !Number.isFinite(value))) {
       throw new Error(`${sheetName}: chart ${index + 1} series ${seriesIndex + 1} has invalid cached data.`)
     }

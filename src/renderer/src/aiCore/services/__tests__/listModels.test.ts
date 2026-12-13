@@ -261,6 +261,24 @@ describe('listModels', () => {
     })
   })
 
+  it('keeps Zen-API declared endpoints separate from optional explicit selections', async () => {
+    mockGetFromApi.mockResolvedValue({
+      value: {
+        data: [
+          { id: 'claude-opus', supported_endpoint_types: ['anthropic', 'openai'] },
+          { id: 'gemini-4-hydrogen', endpoint_type: 'openai', supported_endpoint_types: ['openai', 'gemini'] },
+          { id: 'gpt-test', endpoint_type: 'unknown', supported_endpoint_types: ['openai-response', 'unknown'] }
+        ]
+      }
+    })
+    const models = await listModels(makeProvider({ id: 'panel', type: 'new-api' }))
+    expect(models[0].endpoint_type).toBeUndefined()
+    expect(models[0].supported_endpoint_types).toEqual(['anthropic', 'openai'])
+    expect(models[1].endpoint_type).toBe('openai')
+    expect(models[2].endpoint_type).toBeUndefined()
+    expect(models[2].supported_endpoint_types).toEqual(['openai-response'])
+  })
+
   describe('OpenAI-compatible (Groq)', () => {
     it('should convert real Groq response with owned_by', async () => {
       mockGetFromApi.mockResolvedValue({ value: REAL_GROQ })
