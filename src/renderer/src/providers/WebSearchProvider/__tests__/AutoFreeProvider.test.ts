@@ -2,6 +2,7 @@ import type { WebSearchState } from '@renderer/store/websearch'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import AutoFreeProvider, { extractWeatherLocation, runSearchStage } from '../AutoFreeProvider'
+import ExaMcpProvider from '../ExaMcpProvider'
 
 const webSearchState = {
   maxResults: 5
@@ -230,5 +231,51 @@ describe('AutoFreeProvider', () => {
 
     await rejection
     expect(operation).toHaveBeenCalledOnce()
+  })
+})
+
+describe('auto-free gateway stage', () => {
+  const auto = new AutoFreeProvider({ id: 'auto-free', name: 'Auto' })
+  const query = 'DeepSeek model comparison'
+  const gateway = vi.fn()
+  afterEach(() => {
+    vi.restoreAllMocks()
+    gateway.mockReset()
+  })
+  it('prefers structured answers, then the gateway with capped results and date', async () => {
+    const exa = vi.spyOn(ExaMcpProvider.prototype, 'search').mockRejectedValue(new Error('unexpected public lookup'))
+    await auto.search('现在北京时间是几点', webSearchState, undefined, gateway)
+    expect(gateway).not.toHaveBeenCalled()
+    gateway.mockResolvedValue({
+      status: 'ok',
+      sources: [{ title: 'release', url: 'https://news.example/', excerpt: 'summary', published: 'today' }]
+    })
+    expect(await auto.search(query, { ...webSearchState, maxResults: 12 }, undefined, gateway)).toEqual({
+      query,
+      results: [{ title: 'release', url: 'https://news.example/', content: 'summary\ntoday' }]
+    })
+    expect(gateway).toHaveBeenCalledWith(query, 8)
+    expect(exa).not.toHaveBeenCalled()
+  })
+  it('falls back without forwarding credentials or swallowing cancellation', async () => {
+    const response = { query, results: [{ title: 'public', url: 'https://example.org/', content: 'test' }] }
+    const exa = vi.spyOn(ExaMcpProvider.prototype, 'search').mockResolvedValue(response)
+    gateway
+      .mockResolvedValueOnce({ status: 'ok', sources: [] })
+      .mockResolvedValueOnce({ status: 'rate_limited' })
+      .mockRejectedValueOnce(new Error('IPC'))
+    for (const runner of [undefined, gateway, gateway, gateway])
+      expect(await auto.search(query, webSearchState, undefined, runner)).toEqual(response)
+    expect(exa).toHaveBeenCalledTimes(4)
+    expect(gateway).toHaveBeenCalledTimes(3)
+    const controller = new AbortController()
+    gateway.mockImplementationOnce(() => {
+      controller.abort()
+      return { status: 'unavailable' }
+    })
+    await expect(auto.search(query, webSearchState, { signal: controller.signal }, gateway)).rejects.toMatchObject({
+      name: 'AbortError'
+    })
+    expect(exa).toHaveBeenCalledTimes(4)
   })
 })

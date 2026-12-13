@@ -1,6 +1,7 @@
 import type { WebSearchState } from '@renderer/store/websearch'
 import type { WebSearchProvider, WebSearchProviderResponse } from '@renderer/types'
 import { APP_NAME, APP_WEBSITE_URL } from '@shared/config/constant'
+import type { ManagedSearchRunner } from '@shared/managedSearch'
 
 export default abstract class BaseWebSearchProvider {
   // @ts-ignore this
@@ -17,7 +18,8 @@ export default abstract class BaseWebSearchProvider {
   abstract search(
     query: string,
     websearch: WebSearchState,
-    httpOptions?: RequestInit
+    httpOptions?: RequestInit,
+    managedSearch?: ManagedSearchRunner
   ): Promise<WebSearchProviderResponse>
 
   public getApiHost() {

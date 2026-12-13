@@ -4,7 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import PQueue from 'p-queue'
 
-import { managedApiFetch } from '../services/modelTransport/apiFetch'
+import { boundedResponse, ManagedRateLimitError, type ManagedSearch, managedSearch } from '../services/managedWebSearch'
 
 export const SEARCH_ENDPOINT = 'https://mcp.exa.ai/mcp?tools=web_search_exa'
 // Network tool capacity is independent of the assistant conversation limit.
@@ -69,82 +69,7 @@ export function parseSearchSources(text: string) {
   return sources.slice(0, 8)
 }
 
-export type ManagedSearch = Readonly<{ baseURL: string; apiKey: string }>
-async function managedSearch(
-  config: ManagedSearch,
-  scope: string,
-  query: string,
-  count: number,
-  freshness: unknown,
-  caller?: AbortSignal
-) {
-  const timeout = AbortSignal.timeout(15_000)
-  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout
-  try {
-    const endpoint = new URL('/v1/web-search', config.baseURL)
-    if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || !config.apiKey)
-      throw new Error()
-    const response = await managedApiFetch(endpoint.href, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + config.apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, count, freshness }),
-      signal,
-      redirect: 'error',
-      credentials: 'omit'
-    })
-    if (response.status === 429) {
-      startCooldown(response, scope)
-      throw new SearchRateLimitError(scope)
-    }
-    if (response.status === 404) return
-    if (!response.body) throw new Error()
-    const result = await boundedResponse(response).json()
-    if (response.status === 503 && result?.error?.code === 'search_not_configured') return
-    if (
-      !response.ok ||
-      !Array.isArray(result?.sources) ||
-      !['bocha', 'tavily', 'exa', 'searxng'].includes(result.service)
-    )
-      throw new Error()
-    const sources: ReturnType<typeof parseSearchSources> = []
-    for (const item of result.sources) {
-      if (
-        typeof item?.url !== 'string' ||
-        item.url.length > 8192 ||
-        typeof item.title !== 'string' ||
-        !item.title.trim()
-      )
-        continue
-      try {
-        const url = new URL(item.url)
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue
-        sources.push({
-          title: item.title.slice(0, 300),
-          url: url.href,
-          published: typeof item.published === 'string' ? item.published.slice(0, 100) : null,
-          excerpt: typeof item.excerpt === 'string' ? item.excerpt.slice(0, 2000) : ''
-        })
-        if (sources.length === count) break
-      } catch {
-        continue
-      }
-    }
-    if (!sources.length) throw new Error()
-    const safe = {
-      service: String(result.service),
-      cached: result.cached === true,
-      searched_at: typeof result.searched_at === 'string' ? result.searched_at.slice(0, 50) : new Date().toISOString(),
-      sources,
-      evidence: 'Verify claims and dates on the original pages.'
-    }
-    if (JSON.stringify(safe).includes(config.apiKey)) throw new Error()
-    return safe
-  } catch (error) {
-    caller?.throwIfAborted()
-    if (error instanceof SearchRateLimitError) throw error
-    throw new Error('Managed web search unavailable. Use existing sources or try later.')
-  }
-}
+export type { ManagedSearch } from '../services/managedWebSearch'
 
 /** Lazy, bounded, no credential inheritance and no startup/network probe. */
 export async function searchAssistantWeb(
@@ -200,7 +125,10 @@ export async function searchAssistantWeb(
           const hit = cachedSearches.get(cacheKey)
           if (hit && hit.until > Date.now()) return { ...hit.result, cached: true }
           const gateway =
-            managed && (await managedSearch(managed, scope, query, Number(count ?? 5), freshness, callerSignal))
+            managed &&
+            (await managedSearch(managed, query, Number(count ?? 5), freshness, callerSignal, (response) => {
+              startCooldown(response, scope)
+            }))
           if (!gateway && remaining(publicScope)) return searchUnavailable(publicScope)
           const result = gateway ?? (await executeSearch(query, count, callerSignal))
           cachedSearches.delete(cacheKey)
@@ -209,6 +137,7 @@ export async function searchAssistantWeb(
           return result
         } catch (error) {
           callerSignal?.throwIfAborted()
+          if (error instanceof ManagedRateLimitError) return searchUnavailable(scope, true)
           if (error instanceof SearchRateLimitError) return searchUnavailable(error.scope, true)
           throw error
         }
@@ -303,22 +232,4 @@ function startCooldown(response: Response, scope: string) {
   )
   // Release the queued batch immediately; these queries were never sent.
   for (const [waiting, owner] of waitingSearches) if (owner === scope) waiting.abort(coolingDown)
-}
-function boundedResponse(response: Response) {
-  if (!response.body) return response
-  let bytes = 0
-  const bounded = response.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        bytes += chunk.byteLength
-        if (bytes > 2 * 1024 * 1024) throw new Error('Search response exceeded 2 MiB')
-        controller.enqueue(chunk)
-      }
-    })
-  )
-  return new Response(bounded, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers
-  })
 }

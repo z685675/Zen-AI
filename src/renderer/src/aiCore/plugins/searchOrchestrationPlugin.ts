@@ -19,9 +19,11 @@ import { SEARCH_SUMMARY_PROMPT_KNOWLEDGE_ONLY } from '@renderer/config/prompts'
 import { getDefaultModel, getProviderByModel } from '@renderer/services/AssistantService'
 import store from '@renderer/store'
 import { selectCurrentUserId, selectGlobalMemoryEnabled, selectMemoryConfig } from '@renderer/store/memory'
-import type { Assistant } from '@renderer/types'
+import type { Assistant, Message, Provider } from '@renderer/types'
 import type { ExtractResults } from '@renderer/utils/extract'
 import { extractInfoFromXML } from '@renderer/utils/extract'
+import { findFileBlocks, findImageBlocks, getMainTextContent } from '@renderer/utils/messageUtils/find'
+import { shouldSuppressAutoWebSearch } from '@shared/searchIntent'
 import type { LanguageModel, ModelMessage } from 'ai'
 import { generateText } from 'ai'
 import { isEmpty } from 'lodash'
@@ -41,6 +43,36 @@ export const getMessageContent = (message: ModelMessage) => {
     }
     return acc
   }, '')
+}
+
+// Prefer the authored text over compacted context, excerpts and tool annotations.
+function chatSearchInput(message?: ModelMessage, uiMessage?: Message) {
+  if (uiMessage?.blocks?.length) {
+    return {
+      query: getMainTextContent(uiMessage).trim(),
+      hasAttachment: findFileBlocks(uiMessage).length > 0 || findImageBlocks(uiMessage).length > 0
+    }
+  }
+  const parts = message?.content
+  const fileMarker = /^\[附件资料，|^file: .+\n\n/m
+  let hasAttachment = false
+  const texts: string[] = []
+  if (typeof parts === 'string') {
+    hasAttachment = fileMarker.test(parts)
+    texts.push(parts.split(fileMarker, 1)[0])
+  } else {
+    for (const part of parts ?? []) {
+      if (part.type === 'file' || part.type === 'image') hasAttachment = true
+      if (part.type !== 'text') continue
+      if (fileMarker.test(part.text)) hasAttachment = true
+      texts.push(part.text.split(fileMarker, 1)[0])
+    }
+  }
+  const content = texts.join('\n')
+  return {
+    query: content.split(/<(?:web-page-context|local-resource-context|current-time)>/, 1)[0].trim(),
+    hasAttachment: hasAttachment || /<local-resource-context>/.test(content)
+  }
 }
 
 // === Schema Definitions ===
@@ -201,7 +233,9 @@ async function storeConversationMemory(
  */
 export const searchOrchestrationPlugin = (
   assistant: Assistant,
-  topicId: string
+  topicId: string,
+  provider?: Provider,
+  uiMessage?: Message
 ): AiPlugin<StreamTextParams, StreamTextResult> => {
   // 存储意图分析结果
   const intentAnalysisResults: { [requestId: string]: ExtractResults } = {}
@@ -269,20 +303,21 @@ export const searchOrchestrationPlugin = (
         }
 
         // 🌐 网络搜索工具配置
-        if (assistant.webSearchProviderId) {
-          const userMessage = userMessages[context.requestId]
-          const query = userMessage
-            ? getMessageContent(userMessage)
-                .split(/<(?:web-page-context|local-resource-context|current-time)>/, 1)[0]
-                .trim()
-            : ''
+        delete params.tools.builtin_web_search
+        const { query, hasAttachment } = chatSearchInput(userMessages[context.requestId], uiMessage)
+        if (
+          assistant.webSearchProviderId &&
+          assistant.enableWebSearch !== false &&
+          !shouldSuppressAutoWebSearch(query, hasAttachment)
+        ) {
           params.tools.builtin_web_search = webSearchToolWithPreExtractedKeywords(
             assistant.webSearchProviderId,
-            { question: [query || 'search'] },
-            context.requestId
+            { question: [query] },
+            context.requestId,
+            provider
           )
           const guidance =
-            'Use builtin_web_search when the request depends on current information or asks for external sources. Cite the returned evidence, report any coverage gaps, and say when no usable sources were found.'
+            'Use builtin_web_search only for current information, external fact checking or explicit search requests. Extract one concise public query without private data or chat history. Answer common knowledge, reasoning, creative writing and coding directly when reliable. Cite sources with [1], [2] and state when results are missing or incomplete.'
           params.system =
             typeof params.system === 'string'
               ? `${params.system}\n\n${guidance}`.trim()

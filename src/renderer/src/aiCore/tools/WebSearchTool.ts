@@ -1,41 +1,57 @@
 import { REFERENCE_PROMPT } from '@renderer/config/prompts'
 import WebSearchService from '@renderer/services/WebSearchService'
-import type { WebSearchProvider, WebSearchProviderResponse } from '@renderer/types'
+import type { Provider, WebSearchProvider, WebSearchProviderResponse } from '@renderer/types'
 import type { ExtractResults } from '@renderer/utils/extract'
+import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { sanitizeWebSearchQuery } from '@shared/searchIntent'
 import { type InferToolInput, type InferToolOutput, tool } from 'ai'
 import * as z from 'zod'
 
-/**
- * 使用预提取关键词的网络搜索工具
- * 这个工具直接使用插件阶段分析的搜索意图，避免重复分析
- */
+function safeQuery(value: string) {
+  return Array.from(sanitizeWebSearchQuery(value)).slice(0, 300).join('')
+}
+
 export const webSearchToolWithPreExtractedKeywords = (
   webSearchProviderId: WebSearchProvider['id'],
   extractedKeywords: {
     question: string[]
     links?: string[]
   },
-  requestId: string
+  requestId: string,
+  provider?: Provider
 ) => {
   const webSearchProvider = WebSearchService.getWebSearchProvider(webSearchProviderId)
-  const preparedQueries = extractedKeywords.question.map(sanitizeWebSearchQuery)
+  const preparedQueries = extractedKeywords.question.map(safeQuery).filter(Boolean)
+  // Bind only the active request's rotated credential. Keep it out of traces and RequestInit.
+  const baseURL = provider?.apiHost?.trim()
+  const apiKey = provider?.apiKey?.trim()
+  const useGateway =
+    webSearchProviderId === 'auto-free' &&
+    provider?.enabled !== false &&
+    (provider?.type === 'new-api' || isZenManagedApiHost(baseURL)) &&
+    baseURL &&
+    apiKey &&
+    !/[\s,]/.test(apiKey)
 
   return tool({
     description:
-      'Search the web using the latest user request. Use this for timely information, external sources, or when the user requests a search.',
+      'Search for current facts, source verification or explicit requests only. Provide one concise public query without personal details.',
 
-    inputSchema: z.object({}),
+    inputSchema: z.object({
+      query: z.string().optional(),
+      freshness: z.enum(['day', 'week', 'month', 'year']).optional()
+    }),
 
-    execute: async () => {
-      const finalQueries = [...preparedQueries]
+    execute: async ({ query, freshness }) => {
+      const keyword = safeQuery(query ?? '')
+      const finalQueries = keyword ? [keyword] : preparedQueries
 
       let searchResults: WebSearchProviderResponse = {
         query: '',
         results: []
       }
       // 检查是否需要搜索
-      if (finalQueries[0] === 'not_needed') {
+      if (!webSearchProvider || !finalQueries.length || finalQueries[0] === 'not_needed') {
         return searchResults
       }
 
@@ -46,12 +62,20 @@ export const webSearchToolWithPreExtractedKeywords = (
           links: extractedKeywords.links
         }
       }
-      searchResults = await WebSearchService.processWebsearch(webSearchProvider!, extractResults, requestId)
+      searchResults = await WebSearchService.processWebsearch(
+        webSearchProvider,
+        extractResults,
+        requestId,
+        useGateway
+          ? (text, count) =>
+              window.api.searchService.searchManagedGateway({ baseURL, apiKey, query: text, count, freshness })
+          : undefined
+      )
 
       return searchResults
     },
     toModelOutput: ({ output: results }) => {
-      let summary = 'No search needed based on the query analysis.'
+      let summary = 'No usable sources were found. Disclose this limitation.'
       if (results.query && results.results.length > 0) {
         summary = `Found ${results.results.length} relevant sources. Use [number] format to cite specific information.`
       }

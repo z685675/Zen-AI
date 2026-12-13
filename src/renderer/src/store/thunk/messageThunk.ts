@@ -105,6 +105,7 @@ import {
   normalizeAgentSessionTitle
 } from '@renderer/utils/agentSessionTitle'
 import { createSSEReadableStream, withAbortStreamPart } from '@renderer/utils/agentStream'
+import { getTopicSearchSettings } from '@renderer/utils/conversationModel'
 import { isAbortError } from '@renderer/utils/error'
 import { isReadOnlyLegacySession } from '@renderer/utils/legacyMessageActions'
 import { resolveAgentRetryModelSelection, resolveRetryModelSelection } from '@renderer/utils/messageRetryModel'
@@ -1954,10 +1955,16 @@ const fetchAndProcessAssistantResponseImpl = async (
   origAssistant: Assistant,
   assistantMessage: Message // Pass the prepared assistant message (new or reset)
 ) => {
+  // A resend can originate from the stored assistant or wait in a queue.
+  // Re-read the topic switch without changing the model selected for this response.
+  const stored = getState().assistants.assistants.find((item) => item.id === origAssistant.id)
+  const currentTopic = stored?.topics.find((item) => item.id === topicId)
   const topic = origAssistant.topics.find((t) => t.id === topicId)
-  const assistant = topic?.prompt
-    ? { ...origAssistant, prompt: `${origAssistant.prompt}\n${topic.prompt}` }
-    : origAssistant
+  const assistant = {
+    ...origAssistant,
+    ...(currentTopic && stored && !isAgentSessionTopicId(topicId) ? getTopicSearchSettings(currentTopic, stored) : {}),
+    ...(topic?.prompt ? { prompt: `${origAssistant.prompt}\n${topic.prompt}` } : {})
+  }
   const assistantMsgId = assistantMessage.id
   const requestLifecycle = createRequestLifecycle(assistantMsgId, assistantMessage.askId ?? assistantMsgId)
   const diagnosticOperationId = beginDiagnostic(assistantMsgId, {

@@ -85,6 +85,8 @@ export function getDefaultAssistant(): Assistant {
     emoji: '😀',
     prompt: DEFAULT_AI_CHAT_SYSTEM_PROMPT,
     topics: [getDefaultTopic('default')],
+    enableWebSearch: true,
+    webSearchProviderId: 'auto-free',
     messages: [],
     type: 'assistant',
     regularPhrases: [], // Added regularPhrases
@@ -144,6 +146,7 @@ export function getDefaultTranslateAssistant(
     model,
     settings,
     prompt: '',
+    enableWebSearch: false,
     webSearchProviderId: undefined,
     targetLanguage,
     content
@@ -171,7 +174,7 @@ export function getDefaultTopic(assistantId: string, model?: Model): Topic {
     id: uuid(),
     assistantId,
     model,
-    enableWebSearch: false,
+    enableWebSearch: assistantId === 'default',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     name: i18n.t('chat.default.topic.name'),

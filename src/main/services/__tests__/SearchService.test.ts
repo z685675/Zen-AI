@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   isDestroyed: vi.fn(),
   loadURL: vi.fn(),
   netFetch: vi.fn(),
+  managed: vi.fn(),
+  log: vi.fn(),
   on: vi.fn(),
   show: vi.fn(),
   stop: vi.fn(),
@@ -16,10 +18,11 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 
+vi.mock('../modelTransport/apiFetch', () => ({ managedApiFetch: mocks.managed }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 vi.mock('@logger', () => ({
   loggerService: {
-    withContext: () => ({ debug: vi.fn() })
+    withContext: () => ({ debug: mocks.log, info: mocks.log, warn: mocks.log, error: mocks.log })
   }
 }))
 vi.mock('electron', () => ({
@@ -103,5 +106,88 @@ describe('SearchService', () => {
     expect(isAllowedSearchResourceUrl('https://example.com/private')).toBe(false)
     await expect(service.fetchSearchResource('https://example.com/private')).rejects.toThrow('not allowed')
     expect(mocks.netFetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('SearchService managed gateway', () => {
+  const input = {
+    baseURL: 'https://chat.example/v1',
+    apiKey: 'test-private-key',
+    query: 'model news',
+    count: 3,
+    freshness: 'week'
+  }
+  const search = (patch: Record<string, unknown> = {}) =>
+    SearchService.getInstance().searchManagedGateway({ ...input, ...patch })
+  beforeEach(() => {
+    mocks.managed.mockReset()
+    mocks.log.mockClear()
+  })
+  afterEach(() => expect(JSON.stringify(mocks.log.mock.calls)).not.toContain(input.apiKey))
+
+  it('uses the router and passes only bounded public fields to chat', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    mocks.managed.mockResolvedValue(
+      Response.json({
+        service: 'searxng',
+        sources: [
+          { title: 'x', url: 'javascript:void(0)' },
+          { title: 'x', url: 'https://a:b@example.org' },
+          { title: 5, url: 'https://example.org' },
+          {
+            title: 'valid',
+            url: 'https://example.org',
+            published: 'today',
+            excerpt: 'x'.repeat(5000),
+            secret: input.apiKey
+          }
+        ]
+      })
+    )
+    const result = await search()
+    expect(mocks.managed).toHaveBeenCalledWith('https://chat.example/v1/web-search', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + input.apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: input.query, count: 3, freshness: 'week' }),
+      signal: expect.any(AbortSignal),
+      redirect: 'error',
+      credentials: 'omit'
+    })
+    expect(timeout).toHaveBeenCalledWith(15000)
+    timeout.mockRestore()
+    expect(result).toEqual({
+      status: 'ok',
+      sources: [{ title: 'valid', url: 'https://example.org/', published: 'today', excerpt: 'x'.repeat(2000) }]
+    })
+  })
+  it.each([
+    'ftp://example.org',
+    'https://user:pass@example.org',
+    'file:///private',
+    'about:blank',
+    'https://@example.org'
+  ])('rejects %s before transport', async (baseURL) => {
+    expect(await search({ baseURL })).toEqual({ status: 'invalid' })
+    expect(mocks.managed).not.toHaveBeenCalled()
+  })
+  it.each([
+    [404, 'not_configured'],
+    [503, 'not_configured'],
+    [429, 'rate_limited'],
+    [500, 'unavailable']
+  ] as const)('maps %i without returning upstream errors', async (status, expected) => {
+    mocks.managed.mockResolvedValue(
+      Response.json({ error: { code: 'search_not_configured', message: input.apiKey } }, { status })
+    )
+    expect(await search()).toEqual({ status: expected })
+  })
+  it('masks timeouts, echoed secrets, malformed and oversized responses', async () => {
+    mocks.managed.mockRejectedValueOnce(new DOMException(input.apiKey, 'TimeoutError'))
+    for (const title of [input.apiKey, 'x'.repeat(2 * 1024 * 1024)])
+      mocks.managed.mockResolvedValueOnce(
+        Response.json({ service: 'exa', sources: [{ title, url: 'https://example.org' }] })
+      )
+    mocks.managed.mockResolvedValueOnce(new Response(input.apiKey))
+    for (let i = 0; i < 4; i++) expect(await search()).toEqual({ status: 'unavailable' })
   })
 })

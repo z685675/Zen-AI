@@ -2,6 +2,7 @@ import { withSpanResult } from '@renderer/services/SpanManagerService'
 import type { WebSearchState } from '@renderer/store/websearch'
 import type { WebSearchProvider, WebSearchProviderResponse } from '@renderer/types'
 import { filterResultWithBlacklist } from '@renderer/utils/blacklistMatchPattern'
+import type { ManagedSearchRunner } from '@shared/managedSearch'
 
 import type BaseWebSearchProvider from './BaseWebSearchProvider'
 import WebSearchProviderFactory from './WebSearchProviderFactory'
@@ -24,10 +25,11 @@ export default class WebSearchEngineProvider {
   public async search(
     query: string,
     websearch: WebSearchState,
-    httpOptions?: RequestInit
+    httpOptions?: RequestInit,
+    managedSearch?: ManagedSearchRunner
   ): Promise<WebSearchProviderResponse> {
-    const callSearch = async ({ query, websearch }) => {
-      return await this.sdk.search(query, websearch, httpOptions)
+    const callSearch = async ({ query }: { query: string }) => {
+      return await this.sdk.search(query, websearch, httpOptions, managedSearch)
     }
 
     const traceParams = {
@@ -38,7 +40,7 @@ export default class WebSearchEngineProvider {
       modelName: this.modelName
     }
 
-    const result = await withSpanResult(callSearch, traceParams, { query, websearch })
+    const result = await withSpanResult(callSearch, traceParams, { query })
 
     return await filterResultWithBlacklist(result, websearch)
   }

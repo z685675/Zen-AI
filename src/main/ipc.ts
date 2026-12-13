@@ -1107,6 +1107,10 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   ipcMain.handle(IpcChannel.SearchWindow_OpenUrl, async (_, uid: string, url: string) => {
     return await searchService.openUrlInSearchWindow(uid, url)
   })
+  ipcMain.handle(IpcChannel.SearchWindow_ManagedSearch, (event, input: unknown) => {
+    if (!isMainFrame(event, getMainWindow())) return { status: 'invalid' }
+    return searchService.searchManagedGateway(input)
+  })
   ipcMain.handle(IpcChannel.SearchWindow_FetchResource, async (_, url: string) => {
     return await searchService.fetchSearchResource(url)
   })

@@ -1910,18 +1910,18 @@
         "button": {
           "ok": "前往設定"
         },
-        "disabled": "連網搜尋下一則訊息",
+        "disabled": "本話題已關閉連網搜尋",
         "enable": "開啟網路搜尋",
         "enable_content": "需要先在設定中開啟網路搜尋",
-        "enabled": "下一則訊息將連網搜尋，傳送後自動關閉",
+        "enabled": "本話題已開啟按需連網搜尋",
         "label": "網路搜尋",
         "no_web_search": {
           "description": "關閉網路搜尋",
           "label": "關閉網路搜尋"
         },
         "settings": "網路搜尋設定",
-        "toast_disabled": "已取消本次連網搜尋",
-        "toast_enabled": "已開啟本次連網搜尋，僅下一則訊息生效，傳送後自動關閉"
+        "toast_disabled": "本話題已關閉連網搜尋",
+        "toast_enabled": "本話題已開啟按需連網搜尋"
       },
       "welcome": {
         "description": "[to be translated]:Type a question to use the default assistant, or choose a role below to start this conversation with a clear style."

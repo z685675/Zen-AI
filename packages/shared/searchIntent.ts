@@ -30,15 +30,15 @@ const GREETING_PATTERN =
 const SENSITIVE_CONTEXT_PATTERN =
   /(?:附件|本地文件|工作区|个人信息|隐私|私密|内部资料|账号|账户|银行卡|身份证|手机号|邮箱|密钥|令牌|密码|口令)|\b(?:attachment|local\s+file|workspace|personal\s+information|private|confidential|account|bank\s+card|identity\s+card|phone\s+number|email|api[-_ ]?key|access[-_ ]?token|password|secret)\b/i
 const SECRET_ASSIGNMENT_PATTERN =
-  /((?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|authorization|password|passwd|secret|密钥|令牌|密码|口令)\s*[:=：]\s*)(?:"[^"]+"|'[^']+'|[^\s,，;；]+)/gi
+  /((?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|authorization|token|password|passwd|secret|密钥|令牌|密码|口令)\s*[:=：]\s*)(?:(?:bearer|basic)\s+[^\s,，;；]+|"[^"]+"|'[^']+'|[^\s,，;；]+)/gi
 const BEARER_TOKEN_PATTERN = /\bbearer\s+[a-z0-9._~+/-]+=*/gi
 const COMMON_SECRET_PATTERN =
   /\b(?:sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|AIza[a-z0-9_-]{20,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})\b/gi
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
-const PHONE_PATTERN = /(?<!\d)1[3-9]\d{9}(?!\d)/g
+const PHONE_PATTERN = /(?<!\d)1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)/g
 const ID_CARD_PATTERN = /(?<!\d)\d{17}[\dXx](?!\d)/g
-const WINDOWS_LOCAL_PATH_PATTERN = /\b[A-Za-z]:\\[^\r\n,，;；]*/g
-const UNIX_LOCAL_PATH_PATTERN = /\/(?:Users|home)\/[^\s,，;；]*/g
+const WINDOWS_LOCAL_PATH_PATTERN = /(?:\b[A-Za-z]:[\\/]|\\\\)[^\r\n,，;；]*/g
+const UNIX_LOCAL_PATH_PATTERN = /(?:~|\/(?:Users|home|tmp|var|private|mnt|opt|etc))\/[^\r\n,，;；]*/g
 
 const patternMatches = (pattern: RegExp, input: string): boolean => {
   pattern.lastIndex = 0
@@ -137,4 +137,37 @@ export function classifyRealtimeSearchIntent(input: string): RealtimeSearchInten
   }
 
   return 'not_needed'
+}
+
+/** Chat privacy gate only. Unknown topics remain eligible for model tool calling. */
+export function shouldSuppressAutoWebSearch(input: string, hasAttachment = false): boolean {
+  const text = input.trim()
+  if (
+    !text ||
+    /(?:不要|不用|别|禁止|无需|不需要|不允许|不)(?:再|去)?(?:联网|上网|搜索|查网)|\b(?:do not|don't|never|without|no)\s+(?:use\s+)?(?:web\s+|online\s+)?(?:search|brows|internet|web access)/i.test(
+      text
+    )
+  )
+    return true
+  // Generic “check this” phrasing around a private file is not consent to publish it.
+  const sensitive = hasAttachment || containsSensitiveSearchContent(text)
+  if (
+    /(?:联网|上网)(?:搜|查|核实|检索)?|网上(?:搜|查|核实|检索)|在线(?:搜|查|核实)|检索网页|浏览网页|\b(?:web search|search (?:the web|online)|browse the web|check online|verify online)\b/i.test(
+      text
+    )
+  )
+    return false
+  if (sensitive)
+    return !/^(?:请|请帮我|帮我|麻烦)?(?:搜索|搜一下)(?!附件|本地|本文|文件|文档)|^(?:please )?search (?!this file|the attachment)/i.test(
+      text
+    )
+  if (EXPLICIT_SEARCH_PATTERN.test(text)) return false
+  return (
+    GREETING_PATTERN.test(text) ||
+    PERSONAL_CONVERSATION_PATTERN.test(text) ||
+    /^(?:我)?(?:好|很|有点|特别|真的)?(?:累|难过|伤心|焦虑|失落|孤单|烦|开心|郁闷|心情不好)/.test(text) ||
+    /(?:翻译|改写|润色|校对|排版|总结|归纳|概括|整理|提取)(?:一下|下)?(?:这段|这份|这篇|以下|下面|上面|原文|附件|文档|文件|图片|表格|内容|文字|[：:])|把.{0,160}(?:翻译成|改写成|润色成)|(?:把|对|根据)(?:这段|这份|这篇|以下|下面|上面).{0,100}(?:翻译|改写|润色|校对|排版|总结|整理)|^(?:请|麻烦)?(?:帮我)?(?:翻译|改写|润色|校对|排版)(?!软件|工具|模型)|\b(?:summari[sz]e|translate|rewrite|polish|proofread|format)\s*(?:this\b|the following\b|the above\b|:)/i.test(
+      text
+    )
+  )
 }

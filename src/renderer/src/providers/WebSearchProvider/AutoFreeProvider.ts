@@ -2,6 +2,7 @@ import { loggerService } from '@logger'
 import type { WebSearchState } from '@renderer/store/websearch'
 import type { WebSearchProviderResponse } from '@renderer/types'
 import { isAbortError } from '@renderer/utils/error'
+import type { ManagedSearchRunner } from '@shared/managedSearch'
 import { XMLParser } from 'fast-xml-parser'
 
 import BaseWebSearchProvider from './BaseWebSearchProvider'
@@ -662,7 +663,8 @@ export default class AutoFreeProvider extends BaseWebSearchProvider {
   public async search(
     query: string,
     websearch: WebSearchState,
-    httpOptions?: RequestInit
+    httpOptions?: RequestInit,
+    managedSearch?: ManagedSearchRunner
   ): Promise<WebSearchProviderResponse> {
     if (!query.trim()) {
       throw new Error('Search query cannot be empty')
@@ -686,6 +688,29 @@ export default class AutoFreeProvider extends BaseWebSearchProvider {
     } catch (error) {
       if (isAbortError(error)) throw error
       logger.warn('Structured free search failed; falling back to general search', error as Error)
+    }
+
+    if (managedSearch) {
+      httpOptions?.signal?.throwIfAborted()
+      try {
+        const count = Math.max(1, Math.min(8, Math.trunc(websearch.maxResults ?? 5)))
+        const result = await managedSearch(query, count)
+        httpOptions?.signal?.throwIfAborted()
+        if (result.status === 'ok') {
+          const response = {
+            query,
+            results: result.sources.slice(0, count).map(({ title, url, excerpt, published }) => ({
+              title,
+              url,
+              content: [excerpt, published].filter(Boolean).join('\n') || title
+            }))
+          }
+          if (response.results.length && hasCategoryRelevance(query, response)) return response
+        }
+      } catch {
+        // IPC errors may contain remote details. Never forward credentials or errors to public providers.
+        httpOptions?.signal?.throwIfAborted()
+      }
     }
 
     try {

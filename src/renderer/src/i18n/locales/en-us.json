@@ -1910,18 +1910,18 @@
         "button": {
           "ok": "Go to Settings"
         },
-        "disabled": "Search the web for the next message",
+        "disabled": "Web search is off for this topic",
         "enable": "Enable web search",
         "enable_content": "Need to check web search connectivity in settings first",
-        "enabled": "The next message will search the web, then turn off automatically",
+        "enabled": "On-demand web search is on for this topic",
         "label": "Web Search",
         "no_web_search": {
           "description": "Do not enable web search",
           "label": "Disable Web Search"
         },
         "settings": "Web Search Settings",
-        "toast_disabled": "Web search canceled for the next message",
-        "toast_enabled": "Web search is on for the next message and will turn off automatically after sending"
+        "toast_disabled": "Web search is off for this topic",
+        "toast_enabled": "On-demand web search is on for this topic"
       },
       "welcome": {
         "description": "Type a question to use the default assistant, or choose a role below to start this conversation with a clear style."

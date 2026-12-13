@@ -347,6 +347,7 @@ export enum IpcChannel {
   SearchWindow_Open = 'search-window:open',
   SearchWindow_Close = 'search-window:close',
   SearchWindow_OpenUrl = 'search-window:open-url',
+  SearchWindow_ManagedSearch = 'search-window:managed-search',
   SearchWindow_FetchResource = 'search-window:fetch-resource',
   WebPage_Read = 'web-page:read',
 

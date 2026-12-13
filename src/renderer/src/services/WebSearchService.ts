@@ -22,6 +22,7 @@ import type { ExtractResults } from '@renderer/utils/extract'
 import { fetchWebContents } from '@renderer/utils/fetch'
 import { consolidateReferencesByUrl, selectReferences } from '@renderer/utils/websearch'
 import { getEffectiveWebSearchCompression } from '@renderer/utils/webSearchCompression'
+import type { ManagedSearchRunner } from '@shared/managedSearch'
 import dayjs from 'dayjs'
 import { sliceByTokens } from 'tokenx'
 
@@ -144,7 +145,6 @@ class WebSearchService {
    */
   public getWebSearchProvider(providerId?: string): WebSearchProvider | undefined {
     const { providers } = this.getWebSearchState()
-    logger.debug('providers', providers)
     const provider = providers.find((provider) => provider.id === providerId)
 
     return provider
@@ -161,7 +161,8 @@ class WebSearchService {
     provider: WebSearchProvider,
     query: string,
     httpOptions?: RequestInit,
-    spanId?: string
+    spanId?: string,
+    managedSearch?: ManagedSearchRunner
   ): Promise<WebSearchProviderResponse> {
     const websearch = this.getWebSearchState()
     const webSearchEngine = new WebSearchEngineProvider(provider, spanId)
@@ -172,7 +173,13 @@ class WebSearchService {
       formattedQuery = `today is ${dayjs().format('YYYY-MM-DD')} \r\n ${query}`
     }
 
-    return await webSearchEngine.search(formattedQuery, websearch, httpOptions)
+    return await webSearchEngine.search(
+      formattedQuery,
+      websearch,
+      httpOptions,
+      // Keep legacy date prefixes out of the gateway cache key.
+      managedSearch ? (_, count) => managedSearch(query, count) : undefined
+    )
   }
 
   /**
@@ -417,7 +424,8 @@ class WebSearchService {
   public async processWebsearch(
     webSearchProvider: WebSearchProvider,
     extractResults: ExtractResults,
-    requestId: string
+    requestId: string,
+    managedSearch?: ManagedSearchRunner
   ): Promise<WebSearchProviderResponse> {
     // 重置状态
     await this.setWebSearchStatus(requestId, { phase: 'default' })
@@ -463,7 +471,7 @@ class WebSearchService {
     }
 
     const searchPromises = questions.map((q) =>
-      this.search(webSearchProvider, q, { signal }, span?.spanContext().spanId)
+      this.search(webSearchProvider, q, { signal }, span?.spanContext().spanId, managedSearch)
     )
     const searchResults = await Promise.allSettled(searchPromises)
 

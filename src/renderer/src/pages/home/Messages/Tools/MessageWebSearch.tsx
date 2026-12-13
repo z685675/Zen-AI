@@ -1,6 +1,7 @@
 import type { WebSearchToolInput, WebSearchToolOutput } from '@renderer/aiCore/tools/WebSearchTool'
 import Spinner from '@renderer/components/Spinner'
 import type { NormalToolResponse } from '@renderer/types'
+import { sanitizeWebSearchQuery } from '@shared/searchIntent'
 import { Typography } from 'antd'
 import { Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -18,7 +19,9 @@ export const MessageWebSearchToolTitle = ({ toolResponse }: { toolResponse: Norm
       text={
         <PrepareToolWrapper>
           {t('message.searching')}
-          <span>{toolInput?.additionalContext ?? ''}</span>
+          <span>
+            {typeof toolInput?.query === 'string' ? sanitizeWebSearchQuery(toolInput.query).slice(0, 300) : ''}
+          </span>
         </PrepareToolWrapper>
       }
     />

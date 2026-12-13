@@ -68,6 +68,7 @@ import { DEFAULT_TOOL_ORDER, DEFAULT_TOOL_ORDER_BY_SCOPE } from './inputTools'
 import { initialState as llmInitialState, moveProvider } from './llm'
 import { mcpSlice } from './mcp'
 import { resetDefaultAssistantRequestOverrides } from './migrations/defaultAssistantRequestOverrides'
+import { enableDefaultChatSearch } from './migrations/defaultChatSearch'
 import { initialState as notesInitialState } from './note'
 import { defaultActionItems } from './selectionStore'
 import { initialState as settingsInitialState } from './settings'
@@ -3716,8 +3717,7 @@ const migrateConfig = {
           'Use web search only when search is enabled and the user explicitly requests online verification'
         )
 
-      state.assistants.defaultAssistant.webSearchProviderId = undefined
-      state.assistants.defaultAssistant.enableWebSearch = false
+      // Preserve third-party providers and topic choices on direct upgrades to 229.
       if (shouldRefreshDefaultPrompt(state.assistants.defaultAssistant.prompt)) {
         state.assistants.defaultAssistant.prompt = DEFAULT_AI_CHAT_SYSTEM_PROMPT
       }
@@ -3725,15 +3725,9 @@ const migrateConfig = {
         ...assistant,
         ...(assistant.id === 'default'
           ? {
-              webSearchProviderId: undefined,
-              enableWebSearch: false,
               prompt: shouldRefreshDefaultPrompt(assistant.prompt) ? DEFAULT_AI_CHAT_SYSTEM_PROMPT : assistant.prompt
             }
-          : {}),
-        topics: (assistant.topics ?? []).map((topic) => ({
-          ...topic,
-          enableWebSearch: false
-        }))
+          : {})
       }))
 
       logger.info('migrate 221 success')
@@ -3755,11 +3749,7 @@ const migrateConfig = {
         ...assistant,
         ...(assistant.id === 'default' && shouldRefreshDefaultPrompt(assistant.prompt)
           ? { prompt: DEFAULT_AI_CHAT_SYSTEM_PROMPT }
-          : {}),
-        topics: (assistant.topics ?? []).map((topic) => ({
-          ...topic,
-          enableWebSearch: false
-        }))
+          : {})
       }))
 
       logger.info('migrate 222 success')
@@ -3849,7 +3839,8 @@ const migrateConfig = {
       logger.error('migrate 228 error', error as Error)
       return state
     }
-  }
+  },
+  '229': (state: RootState) => enableDefaultChatSearch(state)
 }
 
 // 注意：添加新迁移时，记得同时更新 persistReducer

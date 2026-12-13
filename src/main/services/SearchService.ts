@@ -2,6 +2,8 @@ import { is } from '@electron-toolkit/utils'
 import { loggerService } from '@logger'
 import { BrowserWindow, net } from 'electron'
 
+import { searchManagedGateway } from './managedWebSearch'
+
 const logger = loggerService.withContext('SearchService')
 
 export const SEARCH_PAGE_LOAD_TIMEOUT_MS = 7000
@@ -136,6 +138,10 @@ export class SearchService {
       SEARCH_PAGE_EXTRACT_TIMEOUT_MS,
       'Search page extraction'
     )
+  }
+
+  public async searchManagedGateway(input: unknown) {
+    return searchManagedGateway(input)
   }
 
   public async fetchSearchResource(url: string): Promise<SearchResourceResponse> {

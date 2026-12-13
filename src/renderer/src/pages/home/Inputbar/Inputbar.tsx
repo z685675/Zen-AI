@@ -384,9 +384,6 @@ const InputbarInner: FC<InputbarInnerProps> = ({
       message.traceId = parent?.spanContext().traceId
 
       void dispatch(_sendMessage(message, blocks, effectiveAssistant, topic.id))
-      if (effectiveTopic.enableWebSearch) {
-        updateConversationTopic({ ...effectiveTopic, enableWebSearch: false })
-      }
 
       setText('')
       setFiles([])

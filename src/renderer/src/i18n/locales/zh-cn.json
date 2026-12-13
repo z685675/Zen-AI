@@ -1910,18 +1910,18 @@
         "button": {
           "ok": "去设置"
         },
-        "disabled": "联网搜索下一条消息",
+        "disabled": "本话题已关闭联网搜索",
         "enable": "开启网络搜索",
         "enable_content": "需要先在设置中检查网络搜索连通性",
-        "enabled": "下一条消息将联网搜索，发送后自动关闭",
+        "enabled": "本话题已开启按需联网搜索",
         "label": "网络搜索",
         "no_web_search": {
           "description": "不启用网络搜索功能",
           "label": "不使用网络"
         },
         "settings": "网络搜索设置",
-        "toast_disabled": "已取消本次联网搜索",
-        "toast_enabled": "已开启本次联网搜索，仅下一条消息生效，发送后自动关闭"
+        "toast_disabled": "本话题已关闭联网搜索",
+        "toast_enabled": "本话题已开启按需联网搜索"
       },
       "welcome": {
         "description": "直接输入问题会使用默认助手。也可以先在下面选一个角色，让这一轮对话从一开始就带着明确风格。"

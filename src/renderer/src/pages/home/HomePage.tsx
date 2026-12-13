@@ -440,7 +440,6 @@ const HomePage: FC = () => {
       const topic = {
         ...reusableTopic,
         assistantId: defaultConversationAssistant.id,
-        enableWebSearch: false,
         updatedAt: new Date(latestTopicTimestamp + 1).toISOString()
       }
       dispatch(updateTopicAction({ assistantId: defaultConversationAssistant.id, topic }))

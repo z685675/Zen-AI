@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { classifyRealtimeSearchIntent, sanitizeWebSearchQuery } from './searchIntent'
+import { classifyRealtimeSearchIntent, sanitizeWebSearchQuery, shouldSuppressAutoWebSearch } from './searchIntent'
 
 describe('classifyRealtimeSearchIntent', () => {
   it.each([
@@ -58,4 +58,28 @@ describe('classifyRealtimeSearchIntent', () => {
       '请搜索账号 [REDACTED_EMAIL]，手机号 [REDACTED_PHONE]，API Key: [REDACTED] 和文件 [LOCAL_PATH]'
     )
   })
+})
+
+describe('optional chat web search', () => {
+  it('redacts auth schemes, spaced phone numbers, local paths and identifiers before truncation', () => {
+    const text =
+      'Authorization: Bearer opaque-test-value，138 1234 5678，/Users/guest/private dir，C:/work/file，11010519491231002X'
+    expect(sanitizeWebSearchQuery(text)).toBe(
+      'Authorization: [REDACTED]，[REDACTED_PHONE]，[LOCAL_PATH]，[LOCAL_PATH]，[REDACTED_ID]'
+    )
+  })
+  it.each([
+    '把“今日微博热点”翻译成英文',
+    '不联网，直接回答',
+    '谢谢！',
+    '帮我查一下本地文件',
+    '请校对以下内容',
+    'I am feeling sad'
+  ])('suppresses %s', (text) => expect(shouldSuppressAutoWebSearch(text)).toBe(true))
+  it.each([
+    '请搜索账号 user@example.com 的公开资料',
+    'DeepSeek 新模型口碑怎么样',
+    '某品牌新款参数对比',
+    '联网核实附件里的政策'
+  ])('allows %s', (text) => expect(shouldSuppressAutoWebSearch(text)).toBe(false))
 })

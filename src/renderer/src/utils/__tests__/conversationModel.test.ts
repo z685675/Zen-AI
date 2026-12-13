@@ -104,6 +104,17 @@ describe('conversation model policy', () => {
     )
 
     expect(assistant.webSearchProviderId).toBe('auto-free')
-    expect(assistant.enableWebSearch).toBe(false)
+    expect(assistant.enableWebSearch).toBe(true)
+  })
+
+  it('respects explicit topic opt-out and preserves the chosen search engine', () => {
+    const original = createAssistant({ enableWebSearch: true, webSearchProviderId: 'tavily' })
+    expect(getTopicConversationAssistant({ ...createTopic(), enableWebSearch: false }, original)).toMatchObject({
+      enableWebSearch: false,
+      webSearchProviderId: undefined
+    })
+    expect(
+      getTopicConversationAssistant({ ...createTopic(), enableWebSearch: true }, original).webSearchProviderId
+    ).toBe('tavily')
   })
 })

@@ -38,11 +38,19 @@ export function getTopicConversationModel(topic: Topic, assistant: Assistant, de
   return topic.model ?? getAssistantConversationModel(assistant, defaultModel)
 }
 
+export function getTopicSearchSettings(topic: Topic, assistant: Assistant) {
+  return {
+    enableWebSearch: topic.enableWebSearch === true,
+    webSearchProviderId: topic.enableWebSearch
+      ? (assistant.webSearchProviderId ?? TOPIC_WEB_SEARCH_PROVIDER_ID)
+      : undefined
+  }
+}
+
 export function getTopicConversationAssistant(topic: Topic, assistant: Assistant, defaultModel?: Model): Assistant {
   return {
     ...assistant,
     model: getTopicConversationModel(topic, assistant, defaultModel),
-    enableWebSearch: false,
-    webSearchProviderId: topic.enableWebSearch ? TOPIC_WEB_SEARCH_PROVIDER_ID : undefined
+    ...getTopicSearchSettings(topic, assistant)
   }
 }

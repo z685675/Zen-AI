@@ -53,6 +53,7 @@ import type { ExternalAppInfo } from '@shared/externalApp/types'
 import type { FilePathCheck } from '@shared/filePathStatus'
 import { HOTPATCH_IPC, type HotpatchStatus } from '@shared/hotpatch'
 import { IpcChannel } from '@shared/IpcChannel'
+import type { ManagedSearchRequest, ManagedSearchResponse } from '@shared/managedSearch'
 import { MODEL_CAPACITY_IPC, type ModelCapacityCatalog } from '@shared/modelCapacity'
 import { MODEL_TRANSPORT_IPC, type ModelTransportBridge } from '@shared/modelTransport'
 import type { ReleaseHistorySnapshot } from '@shared/releaseHistory'
@@ -686,6 +687,8 @@ const api = {
       ipcRenderer.invoke(IpcChannel.Nutstore_GetDirectoryContents, token, path)
   },
   searchService: {
+    searchManagedGateway: (input: ManagedSearchRequest): Promise<ManagedSearchResponse> =>
+      ipcRenderer.invoke(IpcChannel.SearchWindow_ManagedSearch, input),
     openSearchWindow: (uid: string, show?: boolean) => ipcRenderer.invoke(IpcChannel.SearchWindow_Open, uid, show),
     closeSearchWindow: (uid: string) => ipcRenderer.invoke(IpcChannel.SearchWindow_Close, uid),
     openUrlInSearchWindow: (uid: string, url: string) => ipcRenderer.invoke(IpcChannel.SearchWindow_OpenUrl, uid, url),
