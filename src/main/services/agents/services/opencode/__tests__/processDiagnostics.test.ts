@@ -307,6 +307,28 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     expect(() => runtime.observeToolArguments('session:call-b', 'read', {})).not.toThrow()
     runtime.release()
   })
+  it('binds cache identity and search credentials to the selected new-api provider before rewriting loopback', async () => {
+    const { registerAssistantMcpContext } = await import('@main/apiServer/routes/assistant-mcp')
+    const { getOpenCodeProcess } = await import('../process')
+    const runtime = await getOpenCodeProcess(
+      'managed',
+      '/workspace',
+      config(),
+      ['/workspace'],
+      new AbortController().signal,
+      undefined,
+      'turn-1',
+      'mock'
+    )
+    expect(mocks.gateway).toHaveBeenCalledWith('http://localhost/v1', expect.any(Function), 'mock', {
+      sessionId: 'managed',
+      modelId: 'mock'
+    })
+    const product = vi.mocked(registerAssistantMcpContext).mock.calls.at(-1)![2]!
+    expect(product.managedSearch).toEqual(config().providers['zen-selected'].settings)
+    expect(product.enablePreferences).toBe(true)
+    runtime.release()
+  })
   it('uses the same workspace temporary directory for native tools and product tools without expanding roots', async () => {
     const { registerAssistantMcpContext } = await import('@main/apiServer/routes/assistant-mcp')
     const runtime = await start()
@@ -343,7 +365,7 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     expect(registerAssistantMcpContext).toHaveBeenCalledWith(
       'plan-session',
       ['/workspace'],
-      expect.objectContaining({ readOnly: true }),
+      expect.objectContaining({ readOnly: true, enablePreferences: false }),
       expect.any(Function),
       [],
       undefined

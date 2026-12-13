@@ -4,6 +4,7 @@ import path from 'node:path'
 import { config as apiConfigService } from '@main/apiServer/config'
 import { validateModelId } from '@main/apiServer/utils'
 import { configManager } from '@main/services/ConfigManager'
+import { readProfile } from '@main/services/memory/UserProfileMemory'
 import { modelCapacityService } from '@main/services/ModelCapacityService'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
 import { getOpenCodeAgentMode } from '@shared/agents/opencodeMode'
@@ -17,6 +18,8 @@ import { buildOpenCodeConfig, OPENCODE_DATA_DIRECTORY } from './config'
 import { getOpenCodeProcess } from './process'
 import { getOpenCodeInputDirectory } from './workspace'
 
+// Keep a session prefix stable even across idle process recycling and model switches.
+const profiles = new Map<string, string>()
 export async function prepareOpenCodeRuntime(
   session: GetAgentSessionResponse,
   signal: AbortSignal,
@@ -124,7 +127,7 @@ export async function prepareOpenCodeRuntime(
   })
   const limits = config.providers['zen-selected'].models[model.modelId].limit
   options?.onInputBudget?.(limits.input - config.compaction.buffer)
-  return getOpenCodeProcess(
+  const runtime = await getOpenCodeProcess(
     session.id,
     session.accessible_paths[0],
     config,
@@ -135,4 +138,12 @@ export async function prepareOpenCodeRuntime(
     model.provider.type === 'new-api' ? model.modelId : undefined,
     integrationIds
   )
+  if (!automation && runtime.profileSnapshot === undefined) {
+    const snapshot = profiles.get(session.id) ?? (await readProfile().catch(() => ''))
+    profiles.delete(session.id)
+    profiles.set(session.id, snapshot)
+    if (profiles.size > 256) profiles.delete(profiles.keys().next().value!)
+    runtime.profileSnapshot = snapshot
+  }
+  return runtime
 }

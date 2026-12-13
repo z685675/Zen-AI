@@ -33,26 +33,81 @@ export async function confirmAssistantFileOverwrite(file: string, taskSignal: Ab
   }
 }
 
-export async function confirmPythonPackages(packages: string[], offline: boolean, taskSignal: AbortSignal) {
+async function confirmInstallation(message: string, detail: string, allow: string, taskSignal: AbortSignal) {
   const parent = windowService.getMainWindow()
   if (taskSignal.aborted || !parent || parent.isDestroyed()) return false
-  const signal = AbortSignal.any([taskSignal, AbortSignal.timeout(90000)])
+  const timeout = new AbortController()
+  const timer = setTimeout(() => timeout.abort(), 90_000)
+  timer.unref()
+  const signal = AbortSignal.any([taskSignal, timeout.signal])
+  let cancel = () => {}
   try {
-    const { response } = await dialog.showMessageBox(parent, {
-      type: 'question',
-      message: t('assistantFileSafety.installQuestion'),
-      detail:
-        (offline ? t('assistantFileSafety.installOffline') : t('assistantFileSafety.installOnline')) +
-        '\n\n' +
-        packages.join(', '),
-      buttons: [t('assistantFileSafety.installCancel'), t('assistantFileSafety.installAllow')],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-      signal
+    const denied = new Promise<boolean>((resolve) => {
+      cancel = () => resolve(false)
+      signal.addEventListener('abort', cancel, { once: true })
     })
-    return !signal.aborted && response === 1
+    const approval = dialog
+      .showMessageBox(parent, {
+        type: 'question',
+        message,
+        detail,
+        buttons: [t('assistantFileSafety.installCancel'), allow],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        signal
+      })
+      .then(({ response }) => response === 1 && !signal.aborted && !parent.isDestroyed())
+    return await Promise.race([approval, denied])
   } catch {
     return false
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', cancel)
   }
+}
+
+export function confirmPythonPackages(
+  curated: string[],
+  community: string[],
+  offline: boolean,
+  taskSignal: AbortSignal
+) {
+  return confirmInstallation(
+    t('assistantFileSafety.installQuestion'),
+    [
+      offline ? t('assistantFileSafety.installOffline') : t('assistantFileSafety.installOnline'),
+      curated.length && t('assistantFileSafety.curatedPackages') + '\n' + curated.join(', '),
+      community.length && t('assistantFileSafety.communityPackages') + '\n' + community.join(', ')
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+    t('assistantFileSafety.installAllow'),
+    taskSignal
+  )
+}
+
+export function confirmSkillInstall(
+  source: { tier: 'official' | 'curated' | 'community'; id: string; url: string },
+  reason: string | undefined,
+  taskSignal: AbortSignal
+) {
+  const label =
+    source.tier === 'official'
+      ? t('assistantFileSafety.skillOfficial')
+      : source.tier === 'curated'
+        ? t('assistantFileSafety.skillCurated')
+        : t('assistantFileSafety.skillCommunity')
+  return confirmInstallation(
+    reason ? t('assistantFileSafety.skillQuestion') : t('assistantFileSafety.marketplaceQuestion'),
+    [
+      label,
+      source.id,
+      source.url,
+      ...(reason ? [t('assistantFileSafety.skillReason') + '\n' + reason] : []),
+      t('assistantFileSafety.skillWarning')
+    ].join('\n\n'),
+    reason ? t('assistantFileSafety.skillAllow') : t('assistantFileSafety.installAllow'),
+    taskSignal
+  )
 }

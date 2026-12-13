@@ -7,8 +7,8 @@
  * forwards unknown provider options as-is, so it must receive the snake_case
  * field directly.
  */
-
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
+import { stableHash } from '@shared/utils/stableHash'
 import type { JSONValue } from 'ai'
 
 import { getErrorStatusCode, getErrorText } from '../services/chatKeyFailover'
@@ -59,16 +59,7 @@ export function buildPromptCacheKey(
   return `${baseKey}:svc-${stableHash(serviceScope)}`
 }
 
-export function stableHash(value: string): string {
-  // FNV-1a keeps the cache key short while remaining deterministic across
-  // desktop sessions and runtimes.
-  let hash = 2166136261
-  for (const char of value) {
-    hash ^= char.charCodeAt(0)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0')
-}
+export { stableHash }
 
 export function supportsExtendedPromptCacheRetention(modelId: string, endpointType?: string): boolean {
   if (endpointType && endpointType !== 'openai' && endpointType !== 'openai-response') return false

@@ -149,6 +149,7 @@ export function buildOpenCodeConfig(input: {
     ...(lightweight
       ? LIGHTWEIGHT_TOOLS.map((tool) => rule(`mcp__assistant__${tool}`, 'allow'))
       : [
+          ...(readOnly ? [rule('mcp__assistant__search_skills', 'allow')] : []),
           ...[...readTools, 'question'].map((tool) => rule(tool, 'allow')),
           ...protectedReads,
           ...(build
@@ -197,7 +198,7 @@ export function buildOpenCodeConfig(input: {
         codemode: build && route !== 'desktop',
         timeout: {
           execution:
-            route === 'browser' ? 15 * 60_000 : route === 'desktop' ? 180_000 : integrationId ? 12_000 : 120_000
+            route === 'browser' ? 15 * 60_000 : route === 'desktop' ? 180_000 : integrationId ? 12_000 : 210_000
         }
       }
     ] as const
@@ -302,11 +303,11 @@ export function buildOpenCodeConfig(input: {
         permissions: [denyAll]
       }
     },
-    mcp: readOnly
+    mcp: !input.api.apiKey
       ? undefined
       : {
           servers: Object.fromEntries(
-            lightweight
+            lightweight || readOnly
               ? [mcp('mcp__assistant_', 'assistant')]
               : build
                 ? [

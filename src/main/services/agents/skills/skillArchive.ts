@@ -10,7 +10,15 @@ export function assertSafeSkillArchiveEntry(entryName: string): void {
     normalized.length === 0 ||
     normalized.startsWith('/') ||
     /^[a-zA-Z]:\//.test(normalized) ||
-    normalized.split('/').some((segment) => segment === '..')
+    normalized
+      .replace(/\/$/, '')
+      .split('/')
+      .some(
+        (segment) =>
+          !segment ||
+          /[. ]$|[:<>"|?*]|\p{Cc}/u.test(segment) ||
+          /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(segment)
+      )
   ) {
     throw new Error(`Unsafe ZIP entry path: ${entryName}`)
   }

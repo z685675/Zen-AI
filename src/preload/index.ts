@@ -474,6 +474,11 @@ const api = {
     ) => tracedInvoke(IpcChannel.KnowledgeBase_Rerank, context, { search, base, results })
   },
   memory: {
+    getUserProfile: (): Promise<string> => ipcRenderer.invoke(IpcChannel.Memory_GetUserProfile),
+    setUserProfile: (content: string, expected?: string): Promise<void> =>
+      ipcRenderer.invoke(IpcChannel.Memory_SetUserProfile, content, expected),
+    clearUserProfile: (expected?: string): Promise<void> =>
+      ipcRenderer.invoke(IpcChannel.Memory_ClearUserProfile, expected),
     add: (messages: string | AssistantMessage[], options?: AddMemoryOptions) =>
       ipcRenderer.invoke(IpcChannel.Memory_Add, messages, options),
     search: (query: string, options: MemorySearchOptions) =>

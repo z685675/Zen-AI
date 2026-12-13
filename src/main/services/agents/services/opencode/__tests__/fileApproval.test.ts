@@ -5,7 +5,7 @@ vi.mock('@main/services/WindowService', () => ({ windowService: { getMainWindow:
 vi.mock('@main/utils/locales', () => ({ t: (key: string) => key }))
 vi.mock('electron', () => ({ dialog: { showMessageBox: mocks.show } }))
 
-import { confirmAssistantFileOverwrite, confirmPythonPackages } from '../fileApproval'
+import { confirmAssistantFileOverwrite, confirmPythonPackages, confirmSkillInstall } from '../fileApproval'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -57,13 +57,41 @@ describe('visible file overwrite confirmation', () => {
 
 it('defaults package installation to cancel, displays pinned requirements and fails closed', async () => {
   const signal = new AbortController().signal
-  expect(await confirmPythonPackages(['ezdxf==1.4.2'], true, signal)).toBe(true)
+  expect(await confirmPythonPackages(['ezdxf==1.4.2'], [], true, signal)).toBe(true)
   expect(mocks.show).toHaveBeenCalledWith(
     mocks.window(),
-    expect.objectContaining({ detail: 'assistantFileSafety.installOffline\n\nezdxf==1.4.2', cancelId: 0, defaultId: 0 })
+    expect.objectContaining({
+      detail: 'assistantFileSafety.installOffline\n\nassistantFileSafety.curatedPackages\nezdxf==1.4.2',
+      cancelId: 0,
+      defaultId: 0
+    })
   )
   mocks.show.mockResolvedValue({ response: 0 })
-  expect(await confirmPythonPackages(['ezdxf==1.4.2'], false, signal)).toBe(false)
+  expect(await confirmPythonPackages(['ezdxf==1.4.2'], [], false, signal)).toBe(false)
   mocks.window.mockReturnValue(undefined)
-  expect(await confirmPythonPackages(['ezdxf==1.4.2'], false, signal)).toBe(false)
+  expect(await confirmPythonPackages(['ezdxf==1.4.2'], [], false, signal)).toBe(false)
+})
+
+it('shows community risks and both package tiers', async () => {
+  expect(await confirmPythonPackages(['numpy==2.2.6'], ['qrcode'], false, new AbortController().signal)).toBe(true)
+  const options = mocks.show.mock.calls[0][1]
+  expect(options.detail).toContain('communityPackages\nqrcode')
+  expect(options.detail).toContain('curatedPackages\nnumpy')
+  expect(options.defaultId).toBe(0)
+})
+it('labels origin and cancels pending approvals after 90 seconds', async () => {
+  vi.useFakeTimers()
+  mocks.show.mockReturnValueOnce(new Promise(() => {}))
+  const decision = confirmSkillInstall(
+    { tier: 'official', id: 'official:openai/plugins/plugins/test', url: 'https://github.com/openai/plugins' },
+    'layout',
+    new AbortController().signal
+  )
+  expect(mocks.show.mock.calls[0][1]).toMatchObject({
+    defaultId: 0,
+    cancelId: 0,
+    detail: expect.stringMatching(/skillOfficial[\s\S]*github.com[\s\S]*layout/)
+  })
+  await vi.advanceTimersByTimeAsync(90000)
+  expect(await decision).toBe(false)
 })

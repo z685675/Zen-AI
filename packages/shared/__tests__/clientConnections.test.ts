@@ -46,6 +46,7 @@ describe('client connection trust boundaries', () => {
       '/api/image-studio/jobs',
       '/api/image-studio/jobs/by-submission/123-abc',
       '/api/usage/token/model-daily/turn/state',
+      '/v1/web-search',
       '/v1/videos',
       '/v1/videos/vid_123',
       '/v1/videos/vid_123/content'
@@ -54,5 +55,7 @@ describe('client connection trust boundaries', () => {
     expect(isRoutableApiRequest('https://zenai.925636.xyz.evil.com/v1/models')).toBe(false)
     expect(isRoutableApiRequest('https://download.925636.xyz/v1/models')).toBe(false)
     expect(isRoutableApiRequest('https://zenai.925636.xyz/api/option/')).toBe(false)
+    expect(isRoutableApiRequest('https://zenai.925636.xyz/v1/web-search', 'GET')).toBe(false)
+    expect(isRoutableApiRequest('https://example.org/v1/web-search', 'POST')).toBe(false)
   })
 })

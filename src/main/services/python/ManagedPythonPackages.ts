@@ -20,7 +20,33 @@ const versions = {
   reportlab: '4.4.4'
 }
 export const optionalPythonPackages = Object.keys(versions)
-export type PackageApproval = (requirements: string[], offline: boolean) => Promise<boolean>
+export const packagePattern = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?(?:==\d+(?:\.\d+){0,3})?$/i
+export type PackageApproval = (curated: string[], community: string[], offline: boolean) => Promise<boolean>
+
+function resolvePackages(input: unknown) {
+  const invalid = () =>
+    new Error('Unsupported package. Use 1-8 PyPI names with optional numeric ==version. Keep curated versions pinned.')
+  if (!Array.isArray(input) || !input.length || input.length > 8) throw invalid()
+  const specs = new Map<string, string>()
+  const curated: string[] = [],
+    community: string[] = []
+  for (const raw of input) {
+    if (typeof raw !== 'string' || raw.length > 128 || !packagePattern.test(raw)) throw invalid()
+    const [id, version] = raw.toLowerCase().split('==')
+    const name = id.replace(/[-_.]+/g, '-')
+    const pin = Object.hasOwn(versions, name) ? versions[name as keyof typeof versions] : undefined
+    if (pin && version && version !== pin) throw invalid()
+    const spec = pin || version ? name + '==' + (pin || version) : name
+    if (specs.has(name)) {
+      if (specs.get(name) !== spec) throw invalid()
+      continue
+    }
+    specs.set(name, spec)
+    if (pin) curated.push(spec)
+    else community.push(spec)
+  }
+  return { curated: curated.sort(), community: community.sort(), requirements: [...specs.values()].sort() }
+}
 export type PythonExecutionOptions = {
   cwd?: string
   timeoutMs?: number
@@ -72,15 +98,7 @@ async function installerProxy(host: Installation, index: string) {
 }
 
 export async function preparePythonPackages(options: PythonExecutionOptions, host: Installation) {
-  const names = options.packages
-  if (
-    !Array.isArray(names) ||
-    !names.length ||
-    names.length > 8 ||
-    names.some((n) => typeof n !== 'string' || !Object.hasOwn(versions, n))
-  )
-    throw new Error('Use only supported Python package names: ' + optionalPythonPackages.join(', '))
-  const requirements = [...new Set(names)].sort().map((n) => n + '==' + versions[n as keyof typeof versions])
+  const { curated, community, requirements } = resolvePackages(options.packages)
   const key = createHash('sha256')
     .update(JSON.stringify([host.python, host.profile, process.platform, process.arch, requirements]))
     .digest('hex')
@@ -96,7 +114,7 @@ export async function preparePythonPackages(options: PythonExecutionOptions, hos
     [process.env.UV_OFFLINE, process.env.PIP_NO_INDEX, process.env.UV_NO_INDEX].some(
       (v) => v && !/^(false|0|no)$/i.test(v)
     )
-  if (!(await options.approvePackages?.(requirements, offline)))
+  if (!(await options.approvePackages?.(curated, community, offline)))
     throw new Error('Package installation requires user approval. Use bundled packages instead.')
   options.signal?.throwIfAborted()
   await fs.mkdir(root, { recursive: true })

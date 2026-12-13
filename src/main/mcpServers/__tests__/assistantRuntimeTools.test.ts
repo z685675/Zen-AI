@@ -400,6 +400,52 @@ describe('AssistantServer runtime tools', () => {
     }
   })
 
+  it('denies direct preference writes in automation and without explicit interactive Build scope', async () => {
+    for (const flags of [{}, { enablePreferences: true, allowedTools: ['remember_preference'] }]) {
+      const { assistant, client } = await createClient(process.cwd(), {
+        workspace: process.cwd(),
+        readNativeSkills: async () => [],
+        approveOverwrite: async () => false,
+        ...flags
+      })
+      try {
+        expect((await client.listTools()).tools.map((t) => t.name)).not.toContain('remember_preference')
+        const result = await client.callTool({
+          name: 'remember_preference',
+          arguments: { section: 'style', content: 'test' }
+        })
+        expect(result.isError).toBe(true)
+      } finally {
+        await client.close()
+        await assistant.mcpServer.close()
+      }
+    }
+  })
+  it('limits installation and bundled reads to authorized interactive Build even on direct calls', async () => {
+    for (const profile of [
+      { readOnly: true, allowedTools: ['search_skills'] },
+      { allowedTools: ['create_file'] },
+      { skillAccess: new Map<string, Set<string>>() }
+    ]) {
+      const { assistant, client } = await createClient(process.cwd(), {
+        workspace: process.cwd(),
+        readNativeSkills: async () => [],
+        approveOverwrite: async () => false,
+        ...profile
+      })
+      try {
+        const names = (await client.listTools()).tools.map((item) => item.name)
+        expect(names.includes('search_skills')).toBe(!profile.allowedTools || profile.readOnly === true)
+        for (const name of ['install_skill', 'read_skill_file']) {
+          expect(names.includes(name)).toBe(Boolean(profile.skillAccess))
+          if (!profile.skillAccess) expect((await client.callTool({ name, arguments: {} })).isError).toBe(true)
+        }
+      } finally {
+        await client.close()
+        await assistant.mcpServer.close()
+      }
+    }
+  })
   it('exposes new product tools only in the new assistant, without outbound search on discovery', async () => {
     const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-product-tools-'))
     tempDirs.push(root)
@@ -407,6 +453,7 @@ describe('AssistantServer runtime tools', () => {
       { name: 'xlsx', location: '/native/winner/SKILL.md', content: 'private body' }
     ])
     const product: AssistantProductOptions = {
+      enablePreferences: true,
       workspace: root,
       temporaryDirectory: path.join(root, '.agents', '.tmp', 'session'),
       readNativeSkills,
@@ -416,7 +463,14 @@ describe('AssistantServer runtime tools', () => {
       const { assistant, client } = await createClient(root, options)
       try {
         const names = (await client.listTools()).tools.map((tool) => tool.name)
-        for (const name of ['generate_image', 'edit_image', 'inline_three', 'web_search'])
+        for (const name of [
+          'generate_image',
+          'edit_image',
+          'inline_three',
+          'web_search',
+          'remember_preference',
+          'forget_preference'
+        ])
           expect(names.includes(name)).toBe(Boolean(options))
         expect(names.includes('prepare_file_copy')).toBe(Boolean(options))
         expect(readNativeSkills).not.toHaveBeenCalled()
@@ -541,7 +595,8 @@ describe('AssistantServer runtime tools', () => {
         arguments: { file_path: 'no.txt', format: 'txt', content: 'No' }
       })
       expect(result.isError).toBe(true)
-      for (const name of ['generate_image', 'edit_image', 'inline_three']) {
+      for (const name of ['generate_image', 'edit_image', 'inline_three', 'remember_preference', 'forget_preference']) {
+        expect((await client.listTools()).tools.map((tool) => tool.name)).not.toContain(name)
         expect((await client.callTool({ name, arguments: {} })).isError).toBe(true)
       }
       const copied = await client.callTool({ name: 'prepare_file_copy', arguments: { file_path: 'no.txt' } })

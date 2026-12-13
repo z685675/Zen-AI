@@ -195,3 +195,74 @@ describe('lazy public search', () => {
     expect(mocks.call).toHaveBeenCalledOnce()
   })
 })
+
+const managedFetch = vi.hoisted(() => vi.fn())
+vi.mock('../../services/modelTransport/apiFetch', () => ({ managedApiFetch: managedFetch }))
+describe('managed search', () => {
+  const managed = { baseURL: 'https://gateway.test/v1beta', apiKey: 'private-test-only' }
+  it('prefers the gateway and filters malformed results without public traffic', async () => {
+    const { searchAssistantWeb } = await import('../assistantWebSearch')
+    managedFetch.mockResolvedValueOnce(
+      Response.json({
+        service: 'searxng',
+        sources: [
+          { title: 'bad', url: 'https://u:p@site.test' },
+          { title: 'Good', url: 'https://site.test' }
+        ]
+      })
+    )
+    const result = await searchAssistantWeb('weather', 2, undefined, managed, 'day')
+    expect(result).toMatchObject({ service: 'searxng', sources: [{ title: 'Good' }] })
+    expect(managedFetch).toHaveBeenCalledWith(
+      'https://gateway.test/v1/web-search',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer ' + managed.apiKey }),
+        redirect: 'error',
+        body: JSON.stringify({ query: 'weather', count: 2, freshness: 'day' })
+      })
+    )
+    expect(await searchAssistantWeb('weather', 2, undefined, managed, 'day')).toMatchObject({ cached: true })
+    expect(managedFetch).toHaveBeenCalledOnce()
+    expect(mocks.connect).not.toHaveBeenCalled()
+  })
+  it('keeps a managed 429 local to its gateway credentials and never uses public search to evade it', async () => {
+    vi.useFakeTimers()
+    const { searchAssistantWeb } = await import('../assistantWebSearch')
+    managedFetch
+      .mockResolvedValueOnce(new Response('limited', { status: 429 }))
+      .mockResolvedValueOnce(
+        Response.json({ service: 'tavily', sources: [{ title: 'Result', url: 'https://example.test' }] })
+      )
+    expect(await searchAssistantWeb('a', 1, undefined, managed)).toMatchObject({
+      service: 'Zen API',
+      upstream_http_status: 429
+    })
+    expect(await searchAssistantWeb('b', 1, undefined, managed)).toMatchObject({ network_attempted: false })
+    const other = searchAssistantWeb('c', 1, undefined, { ...managed, apiKey: 'second-test-key' })
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(await other).toMatchObject({ service: 'tavily' })
+    expect(mocks.connect).not.toHaveBeenCalled()
+  })
+  it.each([404, 503])('falls back without forwarding credentials on %s', async (status) => {
+    const { searchAssistantWeb } = await import('../assistantWebSearch')
+    managedFetch.mockResolvedValueOnce(Response.json({ error: { code: 'search_not_configured' } }, { status }))
+    const send = vi.fn(async () => new Response('ok'))
+    vi.stubGlobal('fetch', send)
+    mocks.connect.mockImplementationOnce(async () => {
+      const item = mocks.transports.at(-1)
+      await item.options.fetch(item.url, {})
+    })
+    expect(await searchAssistantWeb('weather', 1, undefined, managed)).toMatchObject({ service: 'Exa public MCP' })
+    expect(send).toHaveBeenCalledOnce()
+    expect(JSON.stringify([send.mock.calls, mocks.call.mock.calls])).not.toContain(managed.apiKey)
+    expect(new Headers((send.mock.calls as unknown as [URL, RequestInit][])[0][1].headers).has('Authorization')).toBe(
+      false
+    )
+  })
+  it.each([401, 503])('keeps other gateway failures private on %s', async (status) => {
+    const { searchAssistantWeb } = await import('../assistantWebSearch')
+    managedFetch.mockResolvedValueOnce(Response.json({ error: { code: managed.apiKey } }, { status }))
+    await expect(searchAssistantWeb('query', 1, undefined, managed)).rejects.toThrow('Managed web search unavailable')
+    expect(mocks.connect).not.toHaveBeenCalled()
+  })
+})

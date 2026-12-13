@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   read: vi.fn(),
   stat: vi.fn(),
   list: vi.fn(),
+  profile: vi.fn(),
   process: vi.fn(),
   desktop: vi.fn()
 }))
@@ -27,6 +28,7 @@ vi.mock('@main/apiServer/utils', () => ({
   })
 }))
 vi.mock('../../../skills/SkillRepository', () => ({ SkillRepository: { getInstance: () => ({ list: mocks.list }) } }))
+vi.mock('@main/services/memory/UserProfileMemory', () => ({ readProfile: mocks.profile }))
 vi.mock('../process', () => ({ getOpenCodeProcess: mocks.process }))
 vi.mock('@main/services/ModelCapacityService', () => ({ modelCapacityService: { getSnapshot: vi.fn() } }))
 
@@ -35,6 +37,8 @@ import { prepareOpenCodeRuntime } from '../prepare'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.process.mockImplementation(async () => ({}))
+  mocks.profile.mockResolvedValue('')
   mocks.directories.mockResolvedValue([])
   mocks.desktop.mockReturnValue(false)
   mocks.list.mockResolvedValue([
@@ -157,4 +161,14 @@ it('respects disabled and mirrored skill IDs in existing workspaces without refr
   expect(paths.some((p) => path.basename(p) === 'pptx')).toBe(false)
   expect(paths).toContain(path.join('/workspace', '.agents', 'skills', 'custom'))
   expect(mocks.read).not.toHaveBeenCalled()
+})
+
+it('keeps the preference snapshot on a recycled session and refreshes only for new sessions', async () => {
+  const session = { id: 'profile-a', model: 'p:chat', accessible_paths: ['/user-work'], configuration: {} } as any
+  const signal = new AbortController().signal
+  mocks.profile.mockResolvedValueOnce('previous').mockResolvedValue('new')
+  expect((await prepareOpenCodeRuntime(session, signal)).profileSnapshot).toBe('previous')
+  expect((await prepareOpenCodeRuntime(session, signal)).profileSnapshot).toBe('previous')
+  expect((await prepareOpenCodeRuntime({ ...session, id: 'profile-b' }, signal)).profileSnapshot).toBe('new')
+  expect(mocks.profile).toHaveBeenCalledTimes(2)
 })

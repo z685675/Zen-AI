@@ -14,6 +14,8 @@ describe('new assistant task contract', () => {
     const session = { id: 'office', accessible_paths: ['/workspace'], configuration: {} } as GetAgentSessionResponse
     const build = getOpenCodeSharedInstructions(session)
     expect(build).not.toContain('zen-validate-data')
+    expect(build).toContain('tools.mcp__assistant_.search_skills')
+    expect(build).toContain('tools.mcp__assistant_.install_skill')
     expect(build).toContain('first action in one sentence')
     expect(build).toContain('at most two automatic visual repair rounds')
     expect(build).toContain('visit numbered pages')
@@ -148,4 +150,14 @@ describe('new assistant task contract', () => {
     ])
       expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain(rule)
   })
+})
+
+it('quotes preferences as reference, below security and current requests', () => {
+  const session = { id: 'profile', accessible_paths: ['/workspace'], configuration: {} } as GetAgentSessionResponse
+  const profile = '## style\n- concise'
+  const prefix = getOpenCodeSharedInstructions(session, false, profile)
+  expect(prefix).toContain(JSON.stringify(profile))
+  expect(prefix).toContain('subordinate to security')
+  expect(getOpenCodeSharedInstructions(session, false, profile)).toBe(prefix)
+  expect(getOpenCodeSharedInstructions(session)).not.toContain('Long-term user preferences')
 })

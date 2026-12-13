@@ -391,7 +391,9 @@ export default class OpenCodeService implements AgentServiceInterface {
       let routing = getOpenCodeTurnRouting(build ? prompt : '', Boolean(desktopTurn))
       const system = getAutomationProfile(session)
         ? automationInstructions(getAutomationProfile(session)!)
-        : [getOpenCodeSharedInstructions(session, Boolean(desktopTurn)), routing.hint].filter(Boolean).join('\n\n')
+        : [getOpenCodeSharedInstructions(session, Boolean(desktopTurn), runtime.profileSnapshot), routing.hint]
+            .filter(Boolean)
+            .join('\n\n')
       const prepareText = async (text: string) => {
         // Lightweight automation intentionally has no native read tool.
         if (getAutomationProfile(session)) return text

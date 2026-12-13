@@ -66,7 +66,9 @@ import {
 import {
   ASSISTANT_PRODUCT_TOOLS,
   type AssistantProductOptions,
-  callAssistantProductTool
+  callAssistantProductTool,
+  INSTALL_SKILL_TOOLS,
+  PREFERENCE_TOOLS
 } from './assistantProductTools'
 import { READ_DOCUMENT_TOOL, readAssistantDocument } from './assistantReadDocument'
 import {
@@ -225,7 +227,13 @@ class AssistantServer {
               }
             }
           : OCR_FILE_TOOL,
-        ...(this.product && !this.product.readOnly && !this.product.allowedTools ? assistantMediaTools : []),
+        ...(this.product && !this.product.readOnly && !this.product.allowedTools
+          ? [
+              ...assistantMediaTools,
+              ...(this.product.skillAccess ? INSTALL_SKILL_TOOLS : []),
+              ...(this.product.enablePreferences ? PREFERENCE_TOOLS : [])
+            ]
+          : []),
         ...(this.product ? [READ_DOCUMENT_TOOL, ...ASSISTANT_PRODUCT_TOOLS] : [])
       ]
         .filter((tool) => !this.product?.allowedTools || this.product.allowedTools.includes(tool.name))
@@ -282,7 +290,12 @@ class AssistantServer {
           this.product.onStage?.(toolName, args)
           return await callAssistantMediaTool(toolName, args, this.product, extra.signal)
         }
-        if (this.product && ASSISTANT_PRODUCT_TOOLS.some((tool) => tool.name === toolName)) {
+        if (
+          this.product &&
+          [...ASSISTANT_PRODUCT_TOOLS, ...PREFERENCE_TOOLS, ...INSTALL_SKILL_TOOLS].some(
+            (tool) => tool.name === toolName
+          )
+        ) {
           const result = await callAssistantProductTool(toolName, args, this.allowedRoots, this.product, extra.signal)
           return { content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }] }
         }

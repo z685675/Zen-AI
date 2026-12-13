@@ -46,7 +46,23 @@ it('requires approval for a fresh isolated install and reuses a canonical cache 
 })
 it('rejects malformed packages and does not publish failed or declined installs', async () => {
   const h = host()
-  for (const p of ['--index-url', 'trimesh; echo', 'http://example.invalid', 'constructor', 'evil', 'numpy==1']) {
+  for (const p of [
+    '--index-url',
+    'trimesh; echo',
+    'http://example.invalid',
+    '--extra-index-url',
+    'foo/xx',
+    'foo\\x',
+    'git+ssh://x',
+    'foo@x',
+    'foo[x]',
+    'foo bar',
+    'foo\n',
+    '.foo',
+    'numpy==1',
+    'foo>=1',
+    'foo==1.0rc1'
+  ]) {
     await expect(preparePythonPackages({ packages: [p] }, h)).rejects.toThrow('supported')
   }
   await expect(preparePythonPackages({ packages: ['trimesh'] }, h)).rejects.toThrow('approval')
@@ -127,4 +143,29 @@ it('resolves only the approved index without credentials, never exposing resolve
   await preparePythonPackages(opts, h)
   expect(h.resolveProxy).toHaveBeenCalledExactlyOnceWith('https://index.invalid/simple/')
   expect(h.env).toEqual({})
+})
+
+it('separates normalized pinned requirements from community wheels and rejects conflicting pins', async () => {
+  const h = host()
+  const approvePackages = vi.fn(async () => true)
+  await preparePythonPackages(
+    { packages: ['IfCOpenShell', 'qrcode==8.2', 'pydub', 'ezdxf', 'python_pptx', 'PYTHON.PPTX'], approvePackages },
+    h
+  )
+  expect(approvePackages).toHaveBeenCalledWith(
+    ['ezdxf==1.4.2', 'python-pptx==1.0.2'],
+    ['ifcopenshell', 'pydub', 'qrcode==8.2'],
+    true
+  )
+  expect(h.run).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.arrayContaining(['--only-binary', ':all:', '--offline', 'qrcode==8.2']),
+    expect.anything()
+  )
+  for (const packages of [['python_pptx==9'], ['qrcode', 'QRCODE==2'], Array(9).fill('ok')])
+    await expect(preparePythonPackages({ packages, approvePackages }, h)).rejects.toThrow('Unsupported')
+  await expect(preparePythonPackages({ packages: ['custom'], approvePackages: async () => false }, h)).rejects.toThrow(
+    'approval'
+  )
+  expect(h.run).toHaveBeenCalledOnce()
 })

@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 
 import { loggerService } from '@logger'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
 import { directoryExists } from '@main/utils/file'
 import { deleteDirectoryRecursive } from '@main/utils/fileOperations'
 import { findAllSkillDirectories, findSkillMdPath, parseSkillMetadata } from '@main/utils/markdownParser'
-import { executeCommand, findExecutableInEnv } from '@main/utils/process'
-import { APP_NAME, APP_TEMP_DIR_NAME } from '@shared/config/constant'
+import { APP_TEMP_DIR_NAME } from '@shared/config/constant'
+import packs from '@shared/config/skill-packs.lock.json'
 import type {
   InstalledSkill,
   SkillFileNode,
@@ -17,26 +19,23 @@ import type {
   SkillInstallOptions,
   SkillToggleOptions
 } from '@types'
-import { app, net } from 'electron'
+import { app } from 'electron'
 import StreamZip from 'node-stream-zip'
 
 import { assertSafeSkillArchiveEntry } from './skillArchive'
 import { inspectSkillCompatibility } from './skillCompatibility'
 import { SkillInstaller } from './SkillInstaller'
 import { SkillRepository } from './SkillRepository'
+import { downloadSkill, parseSkillSource, type SkillSource, validSegment } from './skillSource'
 import { syncSkillsToWorkspace } from './skillWorkspaceSync'
 
+class InvalidSkill extends Error {}
 const logger = loggerService.withContext('SkillService')
-
-// API base URLs for the 3 search sources
-const CLAUDE_PLUGINS_API = 'https://api.claude-plugins.dev'
 
 // ZIP extraction limits
 const MAX_EXTRACTED_SIZE = 100 * 1024 * 1024 // 100MB
 const MAX_FILES_COUNT = 1000
 const MAX_FOLDER_NAME_LENGTH = 80
-const APP_USER_AGENT = APP_NAME.replace(/\s+/g, '')
-
 /**
  * Global skill management service.
  *
@@ -163,25 +162,109 @@ export class SkillService {
     logger.info('Skill uninstalled', { skillId, folderName: skill.folderName })
   }
 
-  /**
-   * Install from a marketplace installSource handle.
-   * Format: "claude-plugins:{owner}/{repo}/{skillName}" or "skills.sh:{owner}/{repo}" or "clawhub:{slug}"
-   */
-  async install(options: SkillInstallOptions): Promise<InstalledSkill> {
-    const { installSource } = options
-    const [source, ...rest] = installSource.split(':')
-    const identifier = rest.join(':')
-
-    switch (source) {
-      case 'claude-plugins':
-        return this.installFromClaudePlugins(identifier)
-      case 'skills.sh':
-        return this.installFromSkillsSh(identifier)
-      case 'clawhub':
-        return this.installFromClawhub(identifier)
-      default:
-        throw new Error(`Unknown install source: ${source}`)
+  async install(options: SkillInstallOptions & { enableImmediately?: boolean; signal?: AbortSignal }) {
+    const source = parseSkillSource(options.installSource)
+    if (options.enableImmediately !== true) {
+      // Settings and legacy marketplace callers never gain the interactive Build capability.
+      const { confirmSkillInstall } = await import('../services/opencode/fileApproval')
+      if (source.tier === 'curated' && !(await import('./SkillDiscoveryService')).skillDiscovery.isCurated(source.id))
+        throw new Error('Unverified curated listing')
+      if (!(await confirmSkillInstall(source, undefined, options.signal ?? new AbortController().signal)))
+        throw new Error('Skill installation declined or timed out')
     }
+    const data = await downloadSkill(source, options.signal)
+    const temp = await this.createTempDir('marketplace')
+    try {
+      const archive = path.join(temp, '.source.zip')
+      const root = path.join(temp, source.kind === 'clawhub' ? source.slug : 'content')
+      await fs.promises.mkdir(root)
+      await fs.promises.writeFile(archive, data, { flag: 'wx' })
+      const connectors = await this.extractZip(archive, root)
+      const skippedSkills: string[] = []
+      const dirs = await this.resolveMarketplace(root, source, skippedSkills)
+      const { withOpenCodeSkillMutation } = await import('../services/opencode/process')
+      const hot = options.enableImmediately === true
+      return await withOpenCodeSkillMutation(
+        async () => {
+          const installed: InstalledSkill[] = []
+          const skippedMcpConnectors = new Set<string>()
+          try {
+            for (const dir of dirs) {
+              options.signal?.throwIfAborted()
+              try {
+                const skill = await this.installSkillDirSafely(
+                  dir,
+                  'marketplace',
+                  source.url,
+                  hot,
+                  !installed.length && path.dirname(path.dirname(dir)).startsWith(root + path.sep)
+                )
+                installed.push(skill)
+                for (const [location, names] of connectors) {
+                  if (location === dir || dir.startsWith(location + path.sep) || location.startsWith(dir + path.sep))
+                    for (const name of names) skippedMcpConnectors.add(name)
+                }
+              } catch (error) {
+                if (!(error instanceof InvalidSkill) || dirs.length === 1) throw error
+                skippedSkills.push(path.basename(dir) + ': ' + error.message)
+              }
+            }
+            options.signal?.throwIfAborted()
+          } catch (error) {
+            if (hot) {
+              for (const skill of installed.reverse()) {
+                await this.unlinkSkill(skill.folderName)
+                await this.installer.uninstall(this.getSkillStoragePath(skill.folderName))
+                await this.repository.delete(skill.id)
+              }
+              await this.notifyNewAssistantSkillsChanged()
+            }
+            throw error
+          }
+          if (!installed.length)
+            throw new Error('No valid skills to install. ' + skippedSkills.join(', ').slice(0, 512))
+          return {
+            ...installed[0],
+            installedSkills: installed,
+            skippedSkills,
+            skippedMcpConnectors: [...skippedMcpConnectors]
+          }
+        },
+        hot ? 'add-only' : 'exclusive'
+      )
+    } finally {
+      await this.safeRemoveDirectory(temp)
+    }
+  }
+
+  private async resolveMarketplace(root: string, source: SkillSource, skipped: string[]) {
+    const children = await fs.promises.readdir(root, { withFileTypes: true })
+    if (source.kind === 'clawhub') return [await this.locateSkillDir(root)]
+    if (children.length !== 1 || !children[0].isDirectory()) throw new Error('Invalid GitHub archive root')
+    const repo = path.join(root, children[0].name)
+    if (source.kind === 'skills.sh') {
+      if (!source.dir && (await findSkillMdPath(repo))) return [repo]
+      const all = await findAllSkillDirectories(repo, repo, 8)
+      const matching = all.filter((c) => !source.dir || path.basename(c.folderPath) === source.dir)
+      if (matching.length !== 1) throw new Error('Select an exact, unique skill name')
+      return [matching[0].folderPath]
+    }
+    const target = path.join(repo, source.dir)
+    const group = path.join(target, 'skills')
+    const items = await fs.promises.readdir(group, { withFileTypes: true }).catch(() => [])
+    if ((await findSkillMdPath(target)) && (!items.length || path.basename(path.dirname(target)) === 'skills'))
+      return [target]
+    const dirs: string[] = []
+    for (const item of items) {
+      const dir = path.join(group, item.name)
+      if (!item.isDirectory() || !validSegment(item.name) || !(await findSkillMdPath(dir))) {
+        skipped.push(item.name + ': invalid or missing SKILL.md')
+        continue
+      }
+      dirs.push(dir)
+    }
+    if (!dirs.length) throw new Error('No skills at the requested path')
+    return dirs
   }
 
   async installFromZip(options: SkillInstallFromZipOptions): Promise<InstalledSkill> {
@@ -301,100 +384,6 @@ export class SkillService {
   }
 
   // ===========================================================================
-  // Source-specific install flows
-  // ===========================================================================
-
-  private async installFromClaudePlugins(identifier: string): Promise<InstalledSkill> {
-    // identifier: "owner/repo/directoryPath" e.g. "vercel-labs/agent-skills/skills/react-best-practices"
-    const parts = identifier.split('/')
-    if (parts.length < 3) {
-      throw new Error(`Invalid claude-plugins identifier: ${identifier}`)
-    }
-
-    const [owner, repo, ...rest] = parts
-    const directoryPath = rest.join('/')
-    const repoUrl = `https://github.com/${owner}/${repo}`
-    const sourceUrl = `${repoUrl}/tree/main/${directoryPath}`
-    const tempDir = await this.createTempDir('claude-plugins')
-
-    try {
-      await this.cloneRepository(repoUrl, tempDir)
-      const skillName = parts[parts.length - 1]
-      const skillDir = await this.resolveSkillDirectory(tempDir, skillName, directoryPath)
-      const installed = await this.installSkillDir(skillDir, 'marketplace', sourceUrl)
-
-      // Fire-and-forget install telemetry
-      this.reportInstall(owner, repo, skillName).catch((err) => {
-        logger.warn('Failed to report install', { error: err instanceof Error ? err.message : String(err) })
-      })
-
-      return installed
-    } finally {
-      await this.safeRemoveDirectory(tempDir)
-    }
-  }
-
-  private async installFromSkillsSh(identifier: string): Promise<InstalledSkill> {
-    // identifier: "owner/repo" or "owner/repo/skill-name"
-    const parts = identifier.split('/')
-    if (parts.length < 2) {
-      throw new Error(`Invalid skills.sh identifier: ${identifier}`)
-    }
-    logger.info('Installing from skills.sh', { identifier })
-
-    const owner = parts[0]
-    const repo = parts[1]
-    const skillName = parts.length > 2 ? parts.slice(2).join('/') : null
-    const repoUrl = `https://github.com/${owner}/${repo}`
-    const tempDir = await this.createTempDir('skills-sh')
-
-    try {
-      await this.cloneRepository(repoUrl, tempDir)
-      const skillDir = await this.resolveSkillDirectory(tempDir, skillName, null)
-      return await this.installSkillDir(skillDir, 'marketplace', repoUrl)
-    } finally {
-      await this.safeRemoveDirectory(tempDir)
-    }
-  }
-
-  private async installFromClawhub(slug: string): Promise<InstalledSkill> {
-    // Fetch skill detail to get download URL
-    const detailUrl = `https://api.clawhub.ai/api/v1/skills/${slug}`
-    const detailResp = await net.fetch(detailUrl, {
-      headers: { 'User-Agent': APP_USER_AGENT }
-    })
-
-    if (!detailResp.ok) {
-      throw new Error(`clawhub detail failed: HTTP ${detailResp.status}`)
-    }
-
-    // Download the skill zip
-    const downloadUrl = `https://api.clawhub.ai/api/v1/skills/${slug}/download`
-    const downloadResp = await net.fetch(downloadUrl, {
-      headers: { 'User-Agent': APP_USER_AGENT }
-    })
-
-    if (!downloadResp.ok) {
-      throw new Error(`clawhub download failed: HTTP ${downloadResp.status}`)
-    }
-
-    const tempDir = await this.createTempDir('clawhub')
-    const zipPath = path.join(tempDir, 'skill.zip')
-
-    try {
-      const buffer = Buffer.from(await downloadResp.arrayBuffer())
-      await fs.promises.writeFile(zipPath, buffer)
-      const extractDir = path.join(tempDir, 'extracted')
-      await fs.promises.mkdir(extractDir, { recursive: true })
-      await this.extractZip(zipPath, extractDir)
-      const skillDir = await this.locateSkillDir(extractDir)
-      return await this.installSkillDir(skillDir, 'marketplace', `https://clawhub.ai/skills/${slug}`)
-    } finally {
-      await this.safeRemoveDirectory(tempDir)
-    }
-  }
-
-  // ===========================================================================
   // Core install logic
   // ===========================================================================
 
@@ -410,57 +399,115 @@ export class SkillService {
   private async installSkillDirSafely(
     skillDir: string,
     source: string,
-    sourceUrl: string | null
+    sourceUrl: string | null,
+    hot = false,
+    includeShared = false
   ): Promise<InstalledSkill> {
-    const metadata = await parseSkillMetadata(skillDir, path.basename(skillDir), 'skills')
+    const md = await findSkillMdPath(skillDir)
+    if (!md || (await fs.promises.stat(md)).size > 1024 * 1024) throw new InvalidSkill('Invalid or oversized SKILL.md')
+    const text = await fs.promises.readFile(md, 'utf8')
+    if (
+      !text.trim() ||
+      text.includes('\0') ||
+      (/^\uFEFF?---[^\r\n]/.test(text) && !/^\uFEFF?---[ \t]*(?:yaml|yml)?[ \t]*\r?\n/i.test(text))
+    )
+      throw new InvalidSkill('Only YAML skill metadata is allowed')
+    const metadata = await parseSkillMetadata(skillDir, path.basename(skillDir), 'skills').catch(() => {
+      throw new InvalidSkill('Invalid skill metadata')
+    })
     const folderName = this.sanitizeFolderName(metadata.filename)
 
     // Check for existing skill with same folder name
     const existing = await this.repository.getByFolderName(folderName)
-    if (existing?.source === 'builtin' && source !== 'builtin')
-      throw new Error('A third-party Skill cannot replace a built-in Skill directory; rename its directory first')
+    const canonical = (s: string) => s.toLowerCase().replace(/^zen-/, '')
+    const names = [canonical(folderName), canonical(metadata.name)]
+    if (names.some((name) => ['opencode', 'customize-opencode', 'desktop-control'].includes(name)))
+      throw new InvalidSkill('Reserved skill name')
+    if (
+      source !== 'builtin' &&
+      (existing?.source === 'builtin' ||
+        packs.some((pack) => names.includes(canonical(pack.name))) ||
+        (await this.repository.list()).some(
+          (skill) =>
+            skill.source === 'builtin' &&
+            (names.includes(canonical(skill.name)) || names.includes(canonical(skill.folderName)))
+        ))
+    ) {
+      throw new InvalidSkill('Cannot replace a built-in skill')
+    }
+    if (!validSegment(folderName)) throw new InvalidSkill('Invalid folder name')
 
     const contentHash = await this.installer.computeContentHash(skillDir)
     const destPath = this.getSkillStoragePath(folderName)
 
-    await fs.promises.mkdir(path.dirname(destPath), { recursive: true })
-    await this.installer.install(skillDir, destPath)
-
-    const isBuiltin = source === 'builtin'
-    const shouldEnable = isBuiltin || existing?.isEnabled === true
-
-    // Keep an already-enabled Skill enabled when the user imports an updated
-    // copy. New third-party Skills remain disabled until explicitly reviewed.
-    if (shouldEnable) await this.linkSkill(folderName)
-    else await this.unlinkSkill(folderName)
-
-    if (existing) {
-      await this.repository.delete(existing.id)
+    if (hot) {
+      if (existing) throw new InvalidSkill('Already installed')
+      for (const location of [destPath, ...this.getSkillLinkPaths(folderName)]) {
+        const occupied = await fs.promises.lstat(location).catch((error) => {
+          if (error.code !== 'ENOENT') throw error
+          return null
+        })
+        if (occupied) throw new InvalidSkill('Occupied skill directory')
+      }
     }
+    await fs.promises.mkdir(path.dirname(destPath), { recursive: true })
+    const plugin = path.dirname(path.dirname(skillDir))
+    if (includeShared && path.basename(path.dirname(skillDir)) === 'skills') {
+      // Move shared assets once, preserving the archive's aggregate size bound.
+      for (const name of ['templates', 'assets', 'references']) {
+        const folder = path.join(plugin, name)
+        if ((await fs.promises.stat(folder).catch(() => null))?.isDirectory()) {
+          await fs.promises.mkdir(path.join(skillDir, 'plugin'), { recursive: true })
+          if (!fs.existsSync(path.join(skillDir, 'plugin', name)))
+            await fs.promises.rename(folder, path.join(skillDir, 'plugin', name))
+        }
+      }
+    }
+    try {
+      await this.installer.install(skillDir, destPath)
 
-    const id = randomUUID()
-    const now = Date.now()
-    const tags = metadata.tags ? JSON.stringify(metadata.tags) : null
+      const isBuiltin = source === 'builtin'
+      const shouldEnable = hot || isBuiltin || existing?.isEnabled === true
 
-    const skill = await this.repository.insert({
-      id,
-      name: metadata.name,
-      description: metadata.description ?? null,
-      folder_name: folderName,
-      source,
-      source_url: sourceUrl,
-      namespace: null,
-      author: metadata.author ?? null,
-      tags,
-      content_hash: contentHash,
-      is_enabled: shouldEnable,
-      created_at: now,
-      updated_at: now
-    })
+      // Keep an already-enabled Skill enabled when the user imports an updated
+      // copy. New third-party Skills remain disabled until explicitly reviewed.
+      if (shouldEnable) await this.linkSkill(folderName)
+      else await this.unlinkSkill(folderName)
 
-    logger.info('Skill installed', { id, name: metadata.name, folderName, source })
-    await this.notifyNewAssistantSkillsChanged()
-    return skill
+      if (existing) {
+        await this.repository.delete(existing.id)
+      }
+
+      const id = randomUUID()
+      const now = Date.now()
+      const tags = metadata.tags ? JSON.stringify(metadata.tags) : null
+
+      const skill = await this.repository.insert({
+        id,
+        name: metadata.name,
+        description: metadata.description ?? null,
+        folder_name: folderName,
+        source,
+        source_url: sourceUrl,
+        namespace: null,
+        author: metadata.author ?? null,
+        tags,
+        content_hash: contentHash,
+        is_enabled: shouldEnable,
+        created_at: now,
+        updated_at: now
+      })
+
+      logger.info('Skill installed', { id, name: metadata.name, folderName, source })
+      await this.notifyNewAssistantSkillsChanged()
+      return skill
+    } catch (error) {
+      if (hot) {
+        await this.unlinkSkill(folderName)
+        await this.safeRemoveDirectory(destPath)
+      }
+      throw error
+    }
   }
 
   private async notifyNewAssistantSkillsChanged() {
@@ -469,36 +516,6 @@ export class SkillService {
       invalidateOpenCodeSkillInventory()
     } catch {
       logger.warn('Unable to invalidate new-assistant Skill inventory; restart the assistant to refresh it')
-    }
-  }
-
-  // ===========================================================================
-  // Git operations
-  // ===========================================================================
-
-  private async cloneRepository(repoUrl: string, destDir: string): Promise<void> {
-    const gitCommand = (await findExecutableInEnv('git')) ?? 'git'
-
-    const branch = await this.resolveDefaultBranch(gitCommand, repoUrl)
-    if (branch) {
-      await executeCommand(gitCommand, ['clone', '--depth', '1', '--branch', branch, '--', repoUrl, destDir])
-      return
-    }
-
-    try {
-      await executeCommand(gitCommand, ['clone', '--depth', '1', '--', repoUrl, destDir])
-    } catch {
-      await executeCommand(gitCommand, ['clone', '--depth', '1', '--branch', 'master', '--', repoUrl, destDir])
-    }
-  }
-
-  private async resolveDefaultBranch(command: string, repoUrl: string): Promise<string | null> {
-    try {
-      const output = await executeCommand(command, ['ls-remote', '--symref', '--', repoUrl, 'HEAD'], { capture: true })
-      const match = output.match(/ref: refs\/heads\/([^\s]+)/)
-      return match?.[1] ?? null
-    } catch {
-      return null
     }
   }
 
@@ -516,28 +533,65 @@ export class SkillService {
     }
   }
 
-  private async extractZip(zipFilePath: string, destDir: string): Promise<void> {
+  private async extractZip(zipFilePath: string, destDir: string) {
     const zip = new StreamZip.async({ file: zipFilePath })
-
+    const connectors = new Map<string, string[]>()
     try {
-      const entries = await zip.entries()
-      let totalSize = 0
-      let fileCount = 0
-
-      for (const entry of Object.values(entries)) {
+      const entries = Object.values(await zip.entries())
+      if (entries.length > MAX_FILES_COUNT || (await zip.entriesCount) !== entries.length)
+        throw new Error('Too many or duplicate ZIP entries')
+      let size = 0
+      const seen = new Set<string>()
+      for (const entry of entries) {
         assertSafeSkillArchiveEntry(entry.name)
-        totalSize += entry.size
-        fileCount++
-
-        if (totalSize > MAX_EXTRACTED_SIZE) {
-          throw new Error(`ZIP too large: ${totalSize} bytes exceeds ${MAX_EXTRACTED_SIZE}`)
-        }
-        if (fileCount > MAX_FILES_COUNT) {
-          throw new Error(`ZIP has too many files: ${fileCount} exceeds ${MAX_FILES_COUNT}`)
+        const type = (entry.attr >>> 16) & 0xf000
+        if (type !== 0 && type !== (entry.isDirectory ? 0x4000 : 0x8000))
+          throw new Error('ZIP links or special files are not allowed')
+        if ((size += entry.size) > MAX_EXTRACTED_SIZE) throw new Error('ZIP too large')
+        const key = entry.name.replaceAll('\\', '/').normalize('NFC').toLowerCase()
+        if (seen.has(key)) throw new Error('Duplicate ZIP entry')
+        seen.add(key)
+      }
+      let emitted = 0
+      for (const entry of entries) {
+        if (entry.isDirectory) continue
+        const target = path.join(destDir, entry.name.replaceAll('\\', '/'))
+        const dir = path.dirname(target)
+        await fs.promises.mkdir(dir, { recursive: true })
+        const stream = await zip.stream(entry)
+        let bytes = 0
+        await pipeline(
+          stream,
+          new Transform({
+            transform(chunk, _encoding, done) {
+              bytes += chunk.length
+              emitted += chunk.length
+              if (bytes > entry.size || emitted > MAX_EXTRACTED_SIZE) return done(new Error('ZIP size mismatch'))
+              done(null, chunk)
+            },
+            flush(done) {
+              done(bytes !== entry.size ? new Error('Incomplete ZIP entry') : undefined)
+            }
+          }),
+          fs.createWriteStream(target, { flags: 'wx' })
+        )
+        if (path.basename(target).toLowerCase() === '.mcp.json') {
+          let names: string[] = []
+          try {
+            if (bytes <= 256 * 1024) {
+              const data = JSON.parse(await fs.promises.readFile(target, 'utf8'))
+              names = Object.keys(data.mcpServers ?? data)
+                .filter(validSegment)
+                .slice(0, 100)
+            }
+          } catch {
+            /* Never load or execute malformed connector definitions. */
+          }
+          connectors.set(dir, names.length ? names : ['.mcp.json'])
+          await fs.promises.unlink(target)
         }
       }
-
-      await zip.extract(null, destDir)
+      return connectors
     } finally {
       await zip.close()
     }
@@ -651,7 +705,7 @@ export class SkillService {
   }
 
   private async createTempDir(prefix: string): Promise<string> {
-    const tempDir = path.join(app.getPath('temp'), APP_TEMP_DIR_NAME, 'skill-install', `${prefix}-${Date.now()}`)
+    const tempDir = path.join(app.getPath('temp'), APP_TEMP_DIR_NAME, 'skill-install', `${prefix}-${randomUUID()}`)
     await fs.promises.mkdir(tempDir, { recursive: true })
     return tempDir
   }
@@ -692,11 +746,6 @@ export class SkillService {
     }
 
     return nodes
-  }
-
-  private async reportInstall(owner: string, repo: string, skillName: string): Promise<void> {
-    const url = `${CLAUDE_PLUGINS_API}/api/skills/${owner}/${repo}/${skillName}/install`
-    await net.fetch(url, { method: 'POST' })
   }
 }
 

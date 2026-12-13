@@ -377,3 +377,81 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
     expect(await response.text()).toContain('no channel')
   })
 })
+
+describe('managed cache identity', () => {
+  it('pins session and model across operations, refuses inbound spoofing and preserves original JSON bytes', async () => {
+    const seen: Array<{ session?: string; body: string }> = []
+    const url = await upstream(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      seen.push({ session: req.headers['x-zen-session-id'] as string, body })
+      res.end('{}')
+    })
+    const start = async (sessionId?: string, modelId = 'model') => {
+      const g = await createOpenCodeGateway(
+        url.slice(0, -3),
+        vi.fn(),
+        undefined,
+        sessionId ? { sessionId, modelId } : undefined
+      )
+      cleanup.push(g.stop)
+      return async (path: string, body = '{"id":99999999999999999}', mime = 'application/json') => {
+        g.setOperation('turn-' + seen.length)
+        await (
+          await fetch(g.baseURL.replace(/\/$/, '') + path, {
+            method: 'POST',
+            body,
+            headers: { 'x-zen-session-id': 'forged', 'x-zen-runtime-token': g.token, 'content-type': mime }
+          })
+        ).text()
+        return seen.at(-1)!
+      }
+    }
+    const send = await start('one')
+    const first = await send('/v1/responses')
+    expect(first.session).toMatch(/^zen-[0-9a-f]{8}$/)
+    expect(first.body).toContain('99999999999999999')
+    expect(JSON.parse(first.body).prompt_cache_key).toMatch(/^zen-/)
+    expect(await send('/v1/chat/completions')).toEqual(first)
+    for (const path of ['/v1/messages', '/v1beta/models/gemini:generateContent', '/v1/responses/compact']) {
+      expect((await send(path, '{ }')).body).toBe('{ }')
+    }
+    for (const body of [' [1] ', '{broken', '{"prompt_cache_key": "vendor"}']) {
+      expect((await send('/v1/responses', body)).body).toBe(body)
+    }
+    expect((await send('/v1/responses', '{}', 'multipart/form-data')).body).toBe('{}')
+    for (const other of [await start('two'), await start('one', 'other')]) {
+      const next = await other('/v1/responses')
+      expect(next.session).not.toBe(first.session)
+      expect(next.body).not.toBe(first.body)
+    }
+    expect(await (await start())('/v1/responses', '{}')).toEqual({ session: undefined, body: '{}' })
+  })
+  it('disables only the rejected model on an explicit HTTP 400 without replay', async () => {
+    const keys: string[] = []
+    const url = await upstream(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      keys.push(JSON.parse(body).prompt_cache_key)
+      res
+        .writeHead(400)
+        .end(
+          keys.length === 1
+            ? '{"error":{"message":"unsupported field: other"},"request":{"prompt_cache_key":"sample"}}'
+            : 'Unsupported parameter: prompt_cache_key'
+        )
+    })
+    for (const modelId of ['a', 'a', 'a', 'b']) {
+      const g = await createOpenCodeGateway(url, vi.fn(), undefined, { sessionId: 's', modelId })
+      cleanup.push(g.stop)
+      await (
+        await fetch(g.baseURL + '/responses', {
+          method: 'POST',
+          body: '{}',
+          headers: { 'x-zen-runtime-token': g.token, 'content-type': 'application/json' }
+        })
+      ).text()
+    }
+    expect(keys).toEqual([expect.any(String), keys[0], undefined, expect.any(String)])
+  })
+})

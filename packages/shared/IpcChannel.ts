@@ -381,6 +381,9 @@ export enum IpcChannel {
   Selection_GetLinuxEnvInfo = 'selection:get-linux-env-info',
 
   // Memory
+  Memory_GetUserProfile = 'memory:get-user-profile',
+  Memory_SetUserProfile = 'memory:set-user-profile',
+  Memory_ClearUserProfile = 'memory:clear-user-profile',
   Memory_Add = 'memory:add',
   Memory_Search = 'memory:search',
   Memory_List = 'memory:list',

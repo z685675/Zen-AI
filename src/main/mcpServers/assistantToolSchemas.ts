@@ -1,4 +1,4 @@
-import { optionalPythonPackages } from '@main/services/python/ManagedPythonPackages'
+import { optionalPythonPackages, packagePattern } from '@main/services/python/ManagedPythonPackages'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 
 import { DOCUMENT_STYLE_MODES, DOCUMENT_TYPE_SUGGESTIONS, VISUAL_STYLE_IDS } from './assistantDocumentStyles'
@@ -371,8 +371,10 @@ The working directory must be inside an allowed workspace/user folder. Omit work
         minItems: 1,
         maxItems: 8,
         uniqueItems: true,
-        items: { type: 'string', enum: optionalPythonPackages },
-        description: 'Optional isolated packages. New installations require explicit user approval.'
+        items: { type: 'string', pattern: packagePattern.source.replaceAll('a-z', 'a-zA-Z'), maxLength: 128 },
+        description:
+          'Optional PyPI wheels by name or exact numeric ==version. Requires approval. Use names only for pinned packages: ' +
+          optionalPythonPackages.join(', ')
       },
       code: {
         type: 'string',

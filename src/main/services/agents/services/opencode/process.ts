@@ -92,6 +92,7 @@ async function waitForRetirement(key: string, signal?: AbortSignal): Promise<voi
 }
 
 export class OpenCodeProcess {
+  profileSnapshot?: string
   client!: OpenCodeClient
   private child?: ChildProcess
   private childExited = false
@@ -305,12 +306,16 @@ export class OpenCodeProcess {
     const getTurnSignal = () => this.turnSignal
     const fileChangeToken = randomBytes(32).toString('hex')
     const selected = runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.settings
+    const managed =
+      selected?.apiKey && (dailyModel || isZenManagedApiHost(selected.baseURL))
+        ? { baseURL: selected.baseURL, apiKey: selected.apiKey }
+        : undefined
     const imageStudio =
-      !lightweight && !readOnly && selected?.apiKey && (dailyModel || isZenManagedApiHost(selected.baseURL))
+      !lightweight && !readOnly && managed
         ? {
             directory: getDataPath('AssistantImageJobs'),
             session: this.key,
-            provider: { id: 'zen', name: 'Zen API', apiHost: selected.baseURL, apiKey: selected.apiKey, models: [] }
+            provider: { id: 'zen', name: 'Zen API', apiHost: managed.baseURL, apiKey: managed.apiKey, models: [] }
           }
         : undefined
     registerAssistantMcpContext(
@@ -323,11 +328,14 @@ export class OpenCodeProcess {
           return getTurnSignal()
         },
         readOnly,
+        managedSearch: managed,
+        enablePreferences: runtimeConfig.default_agent === 'build',
+        skillAccess: runtimeConfig.default_agent === 'build' ? new Map() : undefined,
         imageStudio,
-        approvePackages: async (packages, offline) => {
+        approvePackages: async (curated, community, offline) => {
           if (readOnly || lightweight) return false
           const { confirmPythonPackages } = await import('./fileApproval')
-          return confirmPythonPackages(packages, offline, this.turnSignal ?? signal)
+          return confirmPythonPackages(curated, community, offline, this.turnSignal ?? signal)
         },
         vision:
           runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.models?.[
@@ -339,9 +347,11 @@ export class OpenCodeProcess {
         },
         onFileBackup: async (file, backup) => this.fileChangeTurn?.backedUp(file, backup),
         onFilesPresented: async (files) => this.fileChangeTurn?.presented(files),
-        allowedTools: lightweight
-          ? ['create_file', 'read_document', 'present_files', 'ocr_file', 'web_search']
-          : undefined,
+        allowedTools: readOnly
+          ? ['search_skills']
+          : lightweight
+            ? ['create_file', 'read_document', 'present_files', 'ocr_file', 'web_search']
+            : undefined,
         readNativeSkills: (requestSignal) => this.client.skills(requestSignal),
         approveOverwrite: async (file) => {
           if (readOnly || lightweight) return false
@@ -405,6 +415,7 @@ export class OpenCodeProcess {
     const provider = expected.providers[OPENCODE_PROVIDER_ID]
     const providerOptions = provider.settings
     const providerHost = providerOptions.baseURL
+    const managedModel = dailyModel ?? (isZenManagedApiHost(providerHost) ? expected.model.model : undefined)
     this.stage('local-gateway')
     const gateway = await createOpenCodeGateway(
       providerOptions.baseURL,
@@ -427,7 +438,8 @@ export class OpenCodeProcess {
         // Status callbacks are scoped to the active turn and cannot alter bytes.
         if (id === this.diagnosticId) this.progressListener?.(event, details)
       },
-      dailyModel ?? (isZenManagedApiHost(providerHost) ? expected.model.model : undefined)
+      managedModel,
+      managedModel ? { sessionId: this.key, modelId: managedModel } : undefined
     )
     if (signal.aborted) {
       gateway.stop()
@@ -787,7 +799,7 @@ export async function getOpenCodeProcess(
   reservations.add(key)
   try {
     signal.throwIfAborted()
-    const configHash = hash(JSON.stringify(config))
+    const configHash = hash(JSON.stringify([config, dailyModel]))
     let runtime = processes.get(key)
     if (
       runtime &&
@@ -897,9 +909,12 @@ export async function inspectOpenCodeSkills(key: string) {
   }
 }
 
-export async function withOpenCodeSkillMutation<T>(work: () => Promise<T>): Promise<T> {
+export async function withOpenCodeSkillMutation<T>(
+  work: () => Promise<T>,
+  mode: 'exclusive' | 'add-only' = 'exclusive'
+): Promise<T> {
   assertAssistantDataAvailable()
-  if (skillMutation || hasActiveOpenCodeTask())
+  if (skillMutation || (mode === 'exclusive' && hasActiveOpenCodeTask()))
     throw new Error('Stop active new-assistant tasks before updating Skill files')
   skillMutation = true
   try {

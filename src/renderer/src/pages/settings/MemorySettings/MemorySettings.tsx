@@ -35,6 +35,7 @@ import {
 } from '../index'
 import { DEFAULT_USER_ID } from './constants'
 import MemorySettingsModal from './MemorySettingsModal'
+import UserProfileCard from './UserProfileCard'
 import UserSelector from './UserSelector'
 
 const logger = loggerService.withContext('MemorySettings')
@@ -589,6 +590,9 @@ const MemorySettings = () => {
 
   return (
     <SettingContainer theme={theme}>
+      <SettingGroup theme={theme}>
+        <UserProfileCard />
+      </SettingGroup>
       {/* Memory Settings */}
       <SettingGroup style={{ justifyContent: 'space-between', alignItems: 'center' }} theme={theme}>
         <HStack style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -622,7 +626,9 @@ const MemorySettings = () => {
       </SettingGroup>
 
       {/* Memory List */}
-      <SettingGroup theme={theme} style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <SettingGroup
+        theme={theme}
+        style={{ flex: 1, minHeight: 320, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <SettingTitle>{t('memory.title')}</SettingTitle>
           <Space>

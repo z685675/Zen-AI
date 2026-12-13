@@ -1,7 +1,8 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type IncomingMessage } from 'node:http'
 import { Readable } from 'node:stream'
+import { buffer } from 'node:stream/consumers'
 
 import { isRoutableApiRequest } from '@shared/clientConnections'
 import { listenOnLoopback } from '@shared/utils/loopbackServer'
@@ -10,6 +11,7 @@ import {
   MODEL_DAILY_TURN_INLINE_MODE,
   MODEL_DAILY_TURN_MODE_HEADER
 } from '@shared/utils/modelDailyQuotaTurn'
+import { stableHash } from '@shared/utils/stableHash'
 
 import { managedApiFetch } from '../../../modelTransport/apiFetch'
 import { modelApiTransport } from '../../../modelTransport/transport'
@@ -20,15 +22,66 @@ import { OpenCodeUsageObserver } from './usageObservation'
 
 export type TransportEvent = (operationId: string | undefined, event: string, details: Record<string, unknown>) => void
 
-/** Byte-transparent local forwarding: native SDK keeps its protocol/Agent loop.
+type CacheSession = { sessionId: string; modelId: string }
+const unsupportedKeys = new Set<string>()
+
+function withPromptCacheKey(body: Buffer, key: string) {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body)
+    const json: unknown = JSON.parse(text)
+    if (!json || typeof json !== 'object' || Array.isArray(json) || Object.hasOwn(json, 'prompt_cache_key')) return body
+    // Splice only the new field. Reserializing would change large integers and escape sequences.
+    const end = body.lastIndexOf('}')
+    const field = `${Object.keys(json).length ? ',' : ''}"prompt_cache_key":"${key}"`
+    return Buffer.concat([body.subarray(0, end), Buffer.from(field), body.subarray(end)])
+  } catch {
+    return body
+  }
+}
+
+function rememberUnsupportedKey(scope: string, error: string) {
+  // Inspect the error only. A diagnostic echo of the request is not a rejection of the key.
+  let detail = error
+  try {
+    const parsed = JSON.parse(error)
+    detail = JSON.stringify(parsed?.error ?? parsed?.detail ?? parsed?.message ?? '')
+  } catch {
+    // Some upstreams return plain text.
+  }
+  if (
+    !/\bprompt_cache_key\b/i.test(detail) ||
+    !/(?:unknown|unrecognized|unsupported|unexpected|not (?:supported|allowed|permitted)|extra_forbidden|does not support)/i.test(
+      detail
+    )
+  )
+    return
+  if (unsupportedKeys.size >= 512) unsupportedKeys.delete(unsupportedKeys.values().next().value!)
+  unsupportedKeys.add(scope)
+}
+
+/** Local forwarding: native SDK keeps its protocol/Agent loop.
  * Reuses Zen's proxy-aware fetch and attaches per-turn diagnostics without
  * restarting OpenCode or writing provider credentials into project files.
  */
-export async function createOpenCodeGateway(baseURL: string, record: TransportEvent, dailyModel?: string) {
+export async function createOpenCodeGateway(
+  baseURL: string,
+  record: TransportEvent,
+  dailyModel?: string,
+  session?: CacheSession
+) {
   const target = new URL(baseURL)
   if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password)
     throw new Error('Unsupported new assistant Provider address')
   const token = randomBytes(32).toString('hex')
+  const affinity = session ? 'zen-' + stableHash(session.sessionId + '|' + session.modelId) : undefined
+  const scope = session ? JSON.stringify([target.origin, session.modelId]) : undefined
+  const key = session
+    ? 'zen-' +
+      createHash('sha256')
+        .update(JSON.stringify([session.sessionId, session.modelId, target.origin]))
+        .digest('hex')
+        .slice(0, 32)
+    : undefined
   const active = new Set<AbortController>()
   const quota = dailyModel
     ? new OpenCodeDailyQuota(baseURL, dailyModel, (input, init) => {
@@ -98,6 +151,7 @@ export async function createOpenCodeGateway(baseURL: string, record: TransportEv
             'x-zen-model-turn',
             'x-zen-model-turn-mode',
             'x-zen-task-id',
+            'x-zen-session-id',
             'x-zen-diagnostic-operation'
           ].includes(name) ||
           value === undefined
@@ -105,6 +159,7 @@ export async function createOpenCodeGateway(baseURL: string, record: TransportEv
           continue
         headers.set(name, Array.isArray(value) ? value.join(', ') : value)
       }
+      if (affinity) headers.set('X-Zen-Session-Id', affinity)
       if (id) headers.set('X-Zen-Diagnostic-Operation', id)
       headers.set('X-Zen-Task-Id', requestTaskId)
       const permit = await quota?.getPermit(headers, controller.signal)
@@ -114,14 +169,29 @@ export async function createOpenCodeGateway(baseURL: string, record: TransportEv
       }
       started = Date.now()
       transport('request-started', { runtime: 'opencode', url: upstream.href, method: req.method })
+      let body = req.method === 'GET' || req.method === 'HEAD' ? undefined : boundedBody(req, toolAudit)
+      let injected = false
+      if (
+        key &&
+        scope &&
+        !unsupportedKeys.has(scope) &&
+        body &&
+        req.method === 'POST' &&
+        /^\/v1\/(?:responses|chat\/completions)\/?$/.test(upstream.pathname) &&
+        headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json' &&
+        !headers.has('content-encoding')
+      ) {
+        const original = await buffer(body)
+        const payload = withPromptCacheKey(original, key)
+        injected = payload !== original
+        body = Readable.from([payload])
+      }
       const response = await modelApiTransport.fetch(
         upstream,
         {
           method: req.method,
           headers,
-          ...(req.method === 'GET' || req.method === 'HEAD'
-            ? {}
-            : { body: Readable.toWeb(boundedBody(req, toolAudit)), duplex: 'half' as const }),
+          ...(!body ? {} : { body: Readable.toWeb(body), duplex: 'half' as const }),
           signal: controller.signal,
           redirect: 'manual'
         } as RequestInit,
@@ -162,8 +232,11 @@ export async function createOpenCodeGateway(baseURL: string, record: TransportEv
       })
       res.flushHeaders()
       if (response.body) {
+        let rejection = ''
         let firstBytes = true
         for await (const chunk of Readable.fromWeb(response.body as any)) {
+          if (injected && response.status === 400 && rejection.length < 16384)
+            rejection += chunk.subarray(0, 16384 - rejection.length).toString('utf8')
           receivedBytes += chunk.length
           lastDataAt = new Date().toISOString()
           if (firstBytes) {
@@ -181,6 +254,7 @@ export async function createOpenCodeGateway(baseURL: string, record: TransportEv
           // throttles persisted observations; bytes alone never reset a deadline.
           transport('body-progress', { runtime: 'opencode', requestId, ...activity() })
         }
+        if (scope && rejection) rememberUnsupportedKey(scope, rejection)
       }
       res.end()
       bodyComplete = true

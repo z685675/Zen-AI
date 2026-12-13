@@ -906,6 +906,17 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   ipcMain.handle(IpcChannel.KnowledgeBase_Rerank, KnowledgeService.rerank.bind(KnowledgeService))
 
   // memory
+  const userProfile = (event: Electron.IpcMainInvokeEvent) => {
+    if (!isMainFrame(event, getMainWindow())) throw new Error('Invalid profile sender')
+    return import('./services/memory/UserProfileMemory')
+  }
+  ipcMain.handle(IpcChannel.Memory_GetUserProfile, async (event) => (await userProfile(event)).readProfile())
+  ipcMain.handle(IpcChannel.Memory_SetUserProfile, async (event, content: string, expected?: string) =>
+    (await userProfile(event)).writeProfile(content, expected)
+  )
+  ipcMain.handle(IpcChannel.Memory_ClearUserProfile, async (event, expected?: string) =>
+    (await userProfile(event)).clearProfile(expected)
+  )
   ipcMain.handle(IpcChannel.Memory_Add, (_, messages, config) => memoryService.add(messages, config))
   ipcMain.handle(IpcChannel.Memory_Search, (_, query, config) => memoryService.search(query, config))
   ipcMain.handle(IpcChannel.Memory_List, (_, config) => memoryService.list(config))
@@ -1270,7 +1281,7 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
 
   ipcMain.handle(IpcChannel.Skill_Install, async (_, options) => {
     try {
-      const data = await skillService.install(options)
+      const data = await skillService.install({ installSource: options.installSource })
       return { success: true, data }
     } catch (error) {
       logger.error('Failed to install skill', { options, error })

@@ -416,7 +416,9 @@ describe('OpenCode isolated model config', () => {
       api: { host: '127.0.0.1', port: 1, apiKey: 'placeholder' }
     })
     expect(result.permissions[0]).toEqual({ action: '*', resource: '*', effect: 'deny' })
-    expect(result.mcp).toBeUndefined()
+    expect(Object.keys(result.mcp!.servers)).toEqual(['mcp__assistant_'])
+    expect(evaluate(result.permissions, 'mcp__assistant__search_skills')).toBe('allow')
+    expect(evaluate(result.permissions, 'mcp__assistant__install_skill')).toBe('deny')
     for (const tool of ['edit', 'shell', 'execute', 'mcp__assistant__web_search', 'mcp__assistant__read_paper'])
       expect(evaluate(result.permissions, tool)).toBe('deny')
     for (const tool of ['read', 'glob', 'grep', 'question']) expect(evaluate(result.permissions, tool)).toBe('allow')

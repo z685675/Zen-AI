@@ -111,7 +111,7 @@ describe('OpenCode owned process leases', () => {
     const start = vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
     const first = await mod.getOpenCodeProcess('skills-session', '/workspace', {}, [], new AbortController().signal)
     expect(mod.hasActiveOpenCodeTask()).toBe(true)
-    mod.invalidateOpenCodeSkillInventory()
+    await mod.withOpenCodeSkillMutation(async () => mod.invalidateOpenCodeSkillInventory(), 'add-only')
     expect(first.active).toBe(true)
     expect(first.skillsStale).toBe(true)
     first.release()
