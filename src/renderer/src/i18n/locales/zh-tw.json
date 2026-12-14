@@ -1035,6 +1035,23 @@
     "skillWarning": "外掛可能包含多項技能。使用時，指令和腳本可能存取檔案或網路。僅允許可信任的來源，將略過外部連接器。",
     "title": "Zen AI 請求更新現有檔案"
   },
+  "assistantHandoff": {
+    "attachmentNotice": "已保留附件路徑作為參考。若智慧助理需要開啟檔案，請重新上傳附件。",
+    "attachments": "附件參考（需要時請重新上傳）",
+    "context": "近期對話",
+    "dismiss": "關閉這則推薦",
+    "edit": "帶內容去編輯",
+    "empty": "目前沒有可交接的對話內容。",
+    "execute": "交給智慧助理執行",
+    "failed": "無法為這次交接開啟智慧助理對話。",
+    "manual": "轉交智慧助理",
+    "omission": "[部分內容因長度限制已省略。]",
+    "prompt": "請執行下方的本輪需求並交付所需成品。AI 回覆和近期對話僅供參考。附件路徑僅供參考，如果需要讀取但無法存取，請讓我重新上傳。",
+    "reply": "本輪 AI 回覆",
+    "request": "本輪使用者需求",
+    "sendFailed": "工作未能啟動，交接內容已儲存為草稿。",
+    "suggestion": "可以把這輪內容交給智慧助理，直接產生成品。"
+  },
   "assistantMcpIntegrations": {
     "connected": "連線正常",
     "curated": "可在 MCP 伺服器設定中設定內建的 Dify 知識庫。",

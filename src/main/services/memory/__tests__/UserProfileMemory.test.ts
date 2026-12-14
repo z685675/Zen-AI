@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { callAssistantProductTool } from '../../../mcpServers/assistantProductTools'
 import { clearProfile, forgetPreference, readProfile, rememberPreference, writeProfile } from '../UserProfileMemory'
 
 vi.unmock('node:fs/promises')
@@ -69,4 +70,37 @@ it('removes only matching clauses from compound preference lines while preservin
   expect(await readProfile()).toBe('## style\n- 用中文分点输出\n')
   expect(await forgetPreference('中文分点')).toBe(1)
   expect(await readProfile()).toBe('')
+})
+
+it('lists the current profile from disk, including surviving compound preferences', async () => {
+  const options = {
+    workspace: root,
+    enablePreferences: true,
+    readNativeSkills: async () => [],
+    approveOverwrite: async () => false
+  }
+  const list = () => callAssistantProductTool('list_preferences', {}, [root], options)
+  await expect(list()).resolves.toEqual({ has_preferences: false, content: '', entries: [] })
+  expect(await fs.readdir(root)).toEqual([])
+  await rememberPreference('role', 'Finance')
+  await rememberPreference('style', '结论先行、用中文分点输出')
+  await rememberPreference('rules', 'Use USD')
+  await expect(list()).resolves.toMatchObject({
+    has_preferences: true,
+    entries: [
+      { section: 'role', text: 'Finance' },
+      { section: 'style', text: '结论先行、用中文分点输出' },
+      { section: 'rules', text: 'Use USD' }
+    ]
+  })
+  await callAssistantProductTool('forget_preference', { keyword: '结论先行' }, [root], options)
+  const before = await readProfile()
+  await expect(list()).resolves.toMatchObject({
+    content: before,
+    entries: expect.arrayContaining([{ section: 'style', text: '用中文分点输出' }])
+  })
+  expect(await readProfile()).toBe(before)
+  await expect(
+    callAssistantProductTool('list_preferences', {}, [root], { ...options, enablePreferences: false })
+  ).rejects.toThrow('interactive Build mode')
 })

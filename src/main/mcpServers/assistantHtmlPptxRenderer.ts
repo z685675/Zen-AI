@@ -147,6 +147,29 @@ function inspectSlideDom(selector: string, width: number, height: number) {
 
 type SlideBounds = ReturnType<typeof inspectSlideDom>[number]
 
+// Serialized for Chromium. PowerPoint tables only store fills on cells.
+export function normalizePptxTableFills(slides: Element[]) {
+  const transparent = /^(?:|transparent|rgba\(.+,\s*0\))$/u
+
+  for (const slide of slides) {
+    const view = slide.ownerDocument.defaultView
+    if (!view) continue
+    for (const cell of slide.querySelectorAll<HTMLTableCellElement>('th, td')) {
+      const own = view.getComputedStyle(cell)
+      if (!transparent.test(own.backgroundColor) || (own.backgroundImage && own.backgroundImage !== 'none')) continue
+      for (let layer = cell.parentElement; layer && layer !== slide; layer = layer.parentElement) {
+        if (!['TR', 'THEAD', 'TBODY', 'TFOOT'].includes(layer.tagName)) break
+        const style = view.getComputedStyle(layer)
+        if (style.backgroundImage && style.backgroundImage !== 'none') break
+        if (!transparent.test(style.backgroundColor)) {
+          cell.style.setProperty('background-color', style.backgroundColor, 'important')
+          break
+        }
+      }
+    }
+  }
+}
+
 function renderSlides<T>(
   options: RenderOptions,
   work: (win: BrowserWindow, selector: string, slides: SlideBounds[], signal: AbortSignal) => Promise<T>
@@ -374,6 +397,9 @@ export function exportHtmlToPptxBuffer(
         'const slides = Array.from(document.querySelectorAll(' +
         JSON.stringify(selector) +
         '));' +
+        '(' +
+        normalizePptxTableFills.toString() +
+        ')(slides);' +
         // The bundle reads descendant notes; support the slide attribute used by authored decks.
         'for (const slide of slides) {' +
         'const notes = slide.getAttribute("data-pptx-notes");' +

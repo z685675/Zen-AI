@@ -12,12 +12,13 @@ import {
 describe('new assistant task contract', () => {
   it('previews the first action for Build only and defers to the native skill schema', () => {
     const session = { id: 'office', accessible_paths: ['/workspace'], configuration: {} } as GetAgentSessionResponse
-    const build = getOpenCodeSharedInstructions(session)
+    const build = getOpenCodeSharedInstructions(session, false, '', true)
     expect(build).not.toContain('zen-validate-data')
     expect(build).toContain('tools.mcp__assistant_.search_skills')
     expect(build).toContain('tools.mcp__assistant_.install_skill')
     expect(build).toContain('tools.mcp__assistant_.remember_preference')
     expect(build).toContain('tools.mcp__assistant_.forget_preference')
+    expect(build).toContain('tools.mcp__assistant_.list_preferences')
     expect(build).toContain('first action in one sentence')
     expect(build).toContain('at most two automatic visual repair rounds')
     expect(build).toContain('visit numbered pages')
@@ -27,6 +28,10 @@ describe('new assistant task contract', () => {
     expect(build).toContain('until a tool confirms it exists in the workspace')
     expect(build).toContain('say it was not created')
     expect(build).toContain('execute to call tools.mcp__assistant_.generate_image or tools.mcp__assistant_.edit_image')
+    expect(getOpenCodeSharedInstructions(session)).not.toMatch(/generate_image|edit_image/)
+    expect(
+      getOpenCodeSharedInstructions({ ...session, configuration: { permission_mode: 'plan' } }, false, '', true)
+    ).not.toMatch(/generate_image|edit_image|list_preferences/)
     expect(build).toContain('register the final file with tools.mcp__assistant_.present_files')
     expect(build).toContain('execute with tools.mcp__assistant_.python_execute (request dependencies with packages)')
     expect(build).toContain('never via shell using python, python3 or fc-list')

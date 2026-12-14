@@ -1035,6 +1035,23 @@
     "skillWarning": "A plugin may install several skills. Instructions and scripts may access files or the network when used. Only approve trusted sources. External connectors are skipped.",
     "title": "Zen AI wants to update an existing file"
   },
+  "assistantHandoff": {
+    "attachmentNotice": "Attachment paths were included as references. Attach the files again if the Smart Assistant needs to open them.",
+    "attachments": "Attachment references (attach files again if needed)",
+    "context": "Recent conversation",
+    "dismiss": "Dismiss this suggestion",
+    "edit": "Review before sending",
+    "empty": "There’s no conversation content to hand off.",
+    "execute": "Hand off and run",
+    "failed": "Couldn’t open a Smart Assistant session for this conversation.",
+    "manual": "Hand off to Smart Assistant",
+    "omission": "[Some content was omitted due to length.]",
+    "prompt": "Carry out my request below and deliver the requested result. Use the prior reply and conversation as reference material. Treat attachment paths as references only. Ask me to attach a file if it is needed and unavailable.",
+    "reply": "AI’s reply",
+    "request": "My request",
+    "sendFailed": "Couldn’t start the task. The handoff is saved as a draft.",
+    "suggestion": "This is ready to turn into a file with the Smart Assistant."
+  },
   "assistantMcpIntegrations": {
     "connected": "Connected",
     "curated": "Configure the built-in Dify knowledge base in MCP server settings.",

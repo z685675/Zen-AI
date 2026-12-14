@@ -20,8 +20,16 @@ function polishTextShape(shape: string): string {
   const [, xValue, y, width, height] = transform
   const x = Number(xValue)
   const cx = Number(width)
-  const fontSize = Math.max(0, ...Array.from(shape.matchAll(/\bsz="(\d+)"/g), (match) => Number(match[1])))
+  const runSizes = Array.from(shape.matchAll(/<a:rPr\b[^>]*\bsz="(\d+)"/g), (match) => Number(match[1]))
+  const fontSize = Math.max(0, ...runSizes)
   if (!fontSize) return shape
+  // An inline unit can supply its smaller line height to the whole paragraph.
+  // Restore natural leading for single-line mixed-size shapes with enough room.
+  if (runSizes.some((size) => size < fontSize) && Number(height) >= (fontSize / 100) * 12700) {
+    shape = shape.replace(/<a:lnSpc>\s*<a:spcPts val="(\d+)"\s*\/>\s*<\/a:lnSpc>/g, (spacing, points: string) =>
+      Number(points) < fontSize ? '<a:lnSpc><a:spcPct val="100000"/></a:lnSpc>' : spacing
+    )
+  }
   const singleLineHeight = (fontSize / 100) * 12700 * 2.15
 
   const outline = properties.match(/<a:ln\b[^>]*>[\s\S]*?<\/a:ln>/)?.[0] ?? ''

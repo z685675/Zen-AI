@@ -67,6 +67,7 @@ import {
   Menu,
   NotebookPen,
   Save,
+  Sparkles,
   Split,
   ThumbsUp,
   Upload
@@ -98,6 +99,8 @@ interface Props {
   messageContainerRef: React.RefObject<HTMLDivElement>
   setModel: (model: Model) => void
   onUpdateUseful?: (msgId: string) => void
+  onHandoff?: () => void
+  handoffBusy?: boolean
 }
 
 const logger = loggerService.withContext('MessageMenubar')
@@ -702,6 +705,19 @@ const MessageMenubar: FC<Props> = (props) => {
           }
           return <Fragment key={buttonId}>{element}</Fragment>
         })}
+        {props.onHandoff && (
+          <Tooltip title={t('assistantHandoff.manual')} mouseEnterDelay={0.8}>
+            <HandoffActionButton
+              type="button"
+              className="message-action-button"
+              aria-label={t('assistantHandoff.manual')}
+              disabled={props.handoffBusy}
+              $softHoverBg={isBubbleStyle}
+              onClick={props.onHandoff}>
+              <Sparkles size={15} />
+            </HandoffActionButton>
+          </Tooltip>
+        )}
       </MenusBar>
     </>
   )
@@ -746,6 +762,17 @@ const ActionButton = styled.div<{ $softHoverBg?: boolean }>`
   }
   .icon-at {
     font-size: 16px;
+  }
+`
+
+const HandoffActionButton = styled(ActionButton).attrs({ as: 'button' })`
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--color-icon);
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
   }
 `
 

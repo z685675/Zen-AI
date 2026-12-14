@@ -35,6 +35,12 @@ export type AssistantProductOptions = {
 
 export const PREFERENCE_TOOLS: Tool[] = [
   {
+    name: 'list_preferences',
+    description: 'Read the current saved preferences, including after forgetting an entry.',
+    annotations: { readOnlyHint: true },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
     name: 'remember_preference',
     description:
       'Only when the user explicitly states a lasting preference or asks to remember it. Never save task details, private data, passwords or keys. Takes effect in new sessions.',
@@ -182,7 +188,22 @@ export async function callAssistantProductTool(
   if (PREFERENCE_TOOLS.some((tool) => tool.name === name)) {
     if (!options.enablePreferences || options.readOnly || options.allowedTools)
       throw new Error('Preferences require interactive Build mode')
-    const { rememberPreference, forgetPreference } = await import('../services/memory/UserProfileMemory')
+    const { rememberPreference, forgetPreference, readProfile } = await import('../services/memory/UserProfileMemory')
+    if (name === 'list_preferences') {
+      const content = await readProfile()
+      const entries: Array<{ section: string; text: string }> = []
+      let section = ''
+      for (const line of content.split(/\r?\n/)) {
+        const heading = /^\s*#{1,6}\s+(.+)/u.exec(line)
+        if (heading) {
+          section = heading[1].trim()
+          continue
+        }
+        const text = line.trim().replace(/^(?:[-*+]|\d+[.)])\s+/u, '')
+        if (text) entries.push({ section, text })
+      }
+      return { has_preferences: entries.length > 0, content, entries }
+    }
     return name === 'remember_preference'
       ? { added: await rememberPreference(args.section, args.content) }
       : { removed: await forgetPreference(args.keyword) }

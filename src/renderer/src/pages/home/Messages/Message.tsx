@@ -4,6 +4,7 @@ import Scrollbar from '@renderer/components/Scrollbar'
 import { useAgentWorkspace } from '@renderer/context/AgentWorkspaceProvider'
 import { useMessageEditing } from '@renderer/context/MessageEditingContext'
 import { useAssistant } from '@renderer/hooks/useAssistant'
+import { useChatAssistantHandoff } from '@renderer/hooks/useChatAssistantHandoff'
 import { useChatContext } from '@renderer/hooks/useChatContext'
 import { selectNewTopicLoading, useMessageOperations } from '@renderer/hooks/useMessageOperations'
 import { useModel } from '@renderer/hooks/useModel'
@@ -32,6 +33,7 @@ import styled from 'styled-components'
 import ActiveTurnDiagnostics from './ActiveTurnDiagnostics'
 import AgentMessageSyncStatus from './AgentMessageSyncStatus'
 import AgentTaskProgress from './AgentTaskProgress'
+import AssistantHandoffBar from './AssistantHandoffBar'
 import MessageArtifacts from './MessageArtifacts'
 import MessageContent from './MessageContent'
 import MessageEditor from './MessageEditor'
@@ -86,6 +88,7 @@ const MessageItem: FC<Props> = ({
   const assistant = sessionAssistant ?? fallbackAssistant
   const { isMultiSelectMode } = useChatContext(topic)
   const model = useModel(getMessageModelId(message), message.model?.provider) || message.model
+  const handoff = useChatAssistantHandoff(message, topic, assistant, model)
   const { messageFont, conversationFontSize, messageStyle, showMessageOutline } = useSettings()
   const { editMessageBlocks, resendUserMessageWithEdit, editMessage } = useMessageOperations(topic)
   const messageContainerRef = useRef<HTMLDivElement>(null)
@@ -317,6 +320,7 @@ const MessageItem: FC<Props> = ({
             </MessageContentContainer>
             {isAssistantMessage && <ModelDailyQuotaNotice message={message} processing={isProcessing} />}
             {isAssistantMessage && <MessageArtifacts message={message} />}
+            {showMenubar && !isMultiSelectMode && handoff.recommend && <AssistantHandoffBar {...handoff} />}
             {nativeMemory && isAssistantMessage && isProcessing && (
               <AgentTaskProgress message={message} hasRenderedContent={hasRenderedContent} />
             )}
@@ -344,6 +348,10 @@ const MessageItem: FC<Props> = ({
                     messageContainerRef={messageContainerRef as React.RefObject<HTMLDivElement>}
                     setModel={setModel}
                     onUpdateUseful={onUpdateUseful}
+                    onHandoff={
+                      handoff.canHandoff && !isMultiSelectMode ? () => void handoff.transfer('edit') : undefined
+                    }
+                    handoffBusy={handoff.busy}
                   />
                 </HorizontalScrollContainer>
               </MessageFooter>

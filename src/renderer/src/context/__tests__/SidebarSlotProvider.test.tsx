@@ -28,10 +28,13 @@ function Harness() {
       </button>
       <Link to="/">Chat</Link>
       <Link to="/paintings">Paintings</Link>
+      <Link to="/settings/provider">Settings</Link>
+      <Link to="/settings/model">Settings Model</Link>
       <Routes>
         <Route path="/" element={<Page title="Conversation list" create={createConversation} />} />
         <Route path="/new-assistant" element={<Page title="Task list" create={createTask} />} />
         <Route path="/paintings" element={<p>Image Canvas</p>} />
+        <Route path="/settings/*" element={<p>Settings View</p>} />
       </Routes>
     </>
   )
@@ -95,5 +98,27 @@ describe('SidebarSlotProvider', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     expect(screen.getByTestId('sidebar')).toHaveTextContent('Task list')
     expect(createTask).toHaveBeenCalledTimes(1)
+  })
+
+  it('collapses the sidebar by default on Settings and resets after leaving Settings', () => {
+    mount()
+    const sidebar = screen.getByTestId('sidebar')
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
+
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
+    expect(sidebar).toHaveAttribute('data-collapsed', 'true')
+    expect(setMinimumSize).toHaveBeenLastCalledWith(SECOND_MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }))
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
+
+    fireEvent.click(screen.getByRole('link', { name: 'Settings Model' }))
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
+
+    fireEvent.click(screen.getByRole('link', { name: 'Chat' }))
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
+
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
+    expect(sidebar).toHaveAttribute('data-collapsed', 'true')
   })
 })

@@ -5,7 +5,8 @@ import path from 'node:path'
 import sharp from 'sharp'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { callAssistantMediaTool } from '../assistantMediaTools'
+import { assistantImageModels } from '../assistantImageAccess'
+import { callAssistantMediaTool, getAssistantMediaTools } from '../assistantMediaTools'
 import type { AssistantProductOptions } from '../assistantProductTools'
 
 vi.unmock('node:fs')
@@ -17,7 +18,7 @@ vi.mock('@main/utils', () => ({
   toAsarUnpackedPath: (s: string) => s
 }))
 let root: string, bytes: Buffer, product: AssistantProductOptions
-const models = ['gpt-image-2.6', 'grok-imagine-image-2.0']
+const models = [assistantImageModels.high, assistantImageModels.fast]
 const id = 'a'.repeat(64)
 const json = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
 const complete = () => json({ job: { state: 'succeeded' }, assets: [id] })
@@ -41,12 +42,19 @@ beforeEach(async () => {
       provider: { id: 'test', name: 'Test', apiHost: 'https://mock.invalid/v1', apiKey: 'fixture', models: [] },
       session: 'one',
       directory: path.join(root, '.state'),
+      availableModels: models,
       request: async (url, init) => {
         const endpoint = String(url)
         if (endpoint.endsWith('/bootstrap'))
           return json({
             submission_lookup: mode !== 'legacy',
-            models: models.map((id) => ({ id, protocol: 'images', max_images: 1, max_references: 2, sizes: ['auto'] }))
+            models: product.imageStudio!.availableModels.map((id) => ({
+              id,
+              protocol: 'images',
+              max_images: 1,
+              max_references: 2,
+              sizes: ['auto']
+            }))
           })
         if (endpoint.endsWith('/assets')) {
           uploads++
@@ -146,4 +154,29 @@ it('reserves one billable job across concurrent submissions', async () => {
   expect(a.task_id).toBe(b.task_id)
   expect(submitted).toEqual([models[0] + ':' + a.task_id])
   expect([a.status, b.status]).toContain('completed')
+})
+
+it.each(models)('uses only the account model %s for generation and edits', async (model) => {
+  product.imageStudio!.availableModels = [model]
+  const other = models.find((entry) => entry !== model)!
+  const source = path.join(root, 'base.png')
+  await fs.writeFile(source, bytes)
+  await expect(call('generate_image', { prompt: 'art', quality: 'fast' })).resolves.toMatchObject({ model })
+  await expect(
+    call('edit_image', { prompt: 'edit', image_path: source, quality: 'high', model: other })
+  ).resolves.toMatchObject({ model })
+  expect(submitted.map((job) => job.split(':')[0])).toEqual([model, model])
+  for (const tool of getAssistantMediaTools(product.imageStudio).slice(0, 2)) {
+    expect(tool.inputSchema.properties?.model).toMatchObject({ enum: [model] })
+    expect(tool.description).toContain(model)
+    expect(tool.description).not.toContain(other)
+  }
+})
+
+it('hides unconfirmed image tools and rejects direct calls without submitting a job', async () => {
+  product.imageStudio!.availableModels = []
+  expect(getAssistantMediaTools(product.imageStudio).map(({ name }) => name)).toEqual(['inline_three'])
+  expect(getAssistantMediaTools().map(({ name }) => name)).toEqual(['inline_three'])
+  await expect(call('generate_image', { prompt: 'art' })).rejects.toThrow('unavailable')
+  expect(submitted).toHaveLength(0)
 })

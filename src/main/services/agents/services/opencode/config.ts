@@ -163,6 +163,7 @@ export function buildOpenCodeConfig(input: {
                   'execute',
                   'todowrite',
                   'mcp__assistant_*',
+                  'mcp__assistant__list_preferences',
                   'mcp__browser_*'
                 ].map((tool) => rule(tool, 'allow')),
                 rule('external_directory', 'ask'),

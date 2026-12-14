@@ -25,7 +25,7 @@ import {
   PREVIEW_HTML_SLIDES_TOOL
 } from './assistantHtmlPptxTool'
 import { PaperReadError } from './assistantLiterature'
-import { assistantMediaTools, callAssistantMediaTool } from './assistantMediaTools'
+import { assistantMediaTools, callAssistantMediaTool, getAssistantMediaTools } from './assistantMediaTools'
 import {
   formatOcrPages,
   MAX_OCR_RESPONSE_CHARS,
@@ -229,7 +229,7 @@ class AssistantServer {
           : OCR_FILE_TOOL,
         ...(this.product && !this.product.readOnly && !this.product.allowedTools
           ? [
-              ...assistantMediaTools,
+              ...getAssistantMediaTools(this.product.imageStudio),
               ...(this.product.skillAccess ? INSTALL_SKILL_TOOLS : []),
               ...(this.product.enablePreferences ? PREFERENCE_TOOLS : [])
             ]

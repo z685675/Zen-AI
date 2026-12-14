@@ -54,8 +54,11 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
   const { pathname, search, state, key } = useLocation()
   const navigate = useNavigate()
   const paintings = pathname === '/paintings' || pathname.startsWith('/paintings/')
+  const settings = pathname === '/settings' || pathname.startsWith('/settings/')
   const preference = paintings ? uiPaintingsSidebar : uiSidebar
-  const collapsed = useSyncExternalStore(preference.subscribe, preference.get) === 'collapsed'
+  const storedCollapsed = useSyncExternalStore(preference.subscribe, preference.get) === 'collapsed'
+  const [settingsExpanded, setSettingsExpanded] = useState(false)
+  const collapsed = settings ? !settingsExpanded : storedCollapsed
   const [bodySlot, setBodySlot] = useState<HTMLElement | null>(null)
   const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null)
   const [activeModel, setActiveModel] = useState<ActiveSidebarModel | undefined>(undefined)
@@ -63,8 +66,18 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
   const handledCreate = useRef<string>(undefined)
   const createAction = registration?.key === key ? registration.action : undefined
   const toggleSidebar = useCallback(() => {
+    if (settings) {
+      setSettingsExpanded((expanded) => !expanded)
+      return
+    }
     preference.set(preference.get() === 'collapsed' ? 'expanded' : 'collapsed')
-  }, [preference])
+  }, [preference, settings])
+
+  useEffect(() => {
+    if (!settings) {
+      setSettingsExpanded(false)
+    }
+  }, [settings])
 
   useEffect(() => {
     void window.api.window.setMinimumSize(collapsed ? SECOND_MIN_WINDOW_WIDTH : MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)

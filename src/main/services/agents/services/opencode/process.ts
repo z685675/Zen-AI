@@ -21,6 +21,7 @@ import {
   touchDesktopMcpContext
 } from '@main/apiServer/routes/desktop-mcp'
 import type { AssistantDelivery } from '@main/mcpServers/assistantDelivery'
+import { probeAssistantImageAccess } from '@main/mcpServers/assistantImageAccess'
 import { configManager } from '@main/services/ConfigManager'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
@@ -93,6 +94,7 @@ async function waitForRetirement(key: string, signal?: AbortSignal): Promise<voi
 
 export class OpenCodeProcess {
   profileSnapshot?: string
+  imageToolsEnabled = false
   client!: OpenCodeClient
   private child?: ChildProcess
   private childExited = false
@@ -310,14 +312,17 @@ export class OpenCodeProcess {
       selected?.apiKey && (dailyModel || isZenManagedApiHost(selected.baseURL))
         ? { baseURL: selected.baseURL, apiKey: selected.apiKey }
         : undefined
-    const imageStudio =
+    const imageProvider =
       !lightweight && !readOnly && managed
-        ? {
-            directory: getDataPath('AssistantImageJobs'),
-            session: this.key,
-            provider: { id: 'zen', name: 'Zen API', apiHost: managed.baseURL, apiKey: managed.apiKey, models: [] }
-          }
+        ? { id: 'zen', name: 'Zen API', apiHost: managed.baseURL, apiKey: managed.apiKey, models: [] }
         : undefined
+    const availableModels = imageProvider ? await probeAssistantImageAccess(imageProvider) : undefined
+    signal.throwIfAborted()
+    const imageStudio =
+      imageProvider && availableModels?.length
+        ? { directory: getDataPath('AssistantImageJobs'), session: this.key, provider: imageProvider, availableModels }
+        : undefined
+    this.imageToolsEnabled = Boolean(imageStudio)
     registerAssistantMcpContext(
       this.key,
       allowedRoots,

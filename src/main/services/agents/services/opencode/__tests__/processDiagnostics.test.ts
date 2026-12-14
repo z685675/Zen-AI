@@ -30,6 +30,7 @@ vi.mock('@main/utils', () => ({
   toAsarUnpackedPath: (path: string) => path
 }))
 vi.mock('@main/services/DiagnosticEvidenceService', () => ({ recordMainDiagnostic: mocks.record }))
+vi.mock('@main/mcpServers/assistantImageAccess', () => ({ probeAssistantImageAccess: vi.fn(async () => []) }))
 vi.mock('@main/services/ConfigManager', () => ({ configManager: { getClientId: () => 'test-installation' } }))
 vi.mock('@main/utils/process', () => ({ getBinaryPath: async () => '/owned/tools' }))
 vi.mock('@main/apiServer/routes/assistant-mcp', () => ({
@@ -327,6 +328,8 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     const product = vi.mocked(registerAssistantMcpContext).mock.calls.at(-1)![2]!
     expect(product.managedSearch).toEqual(config().providers['zen-selected'].settings)
     expect(product.enablePreferences).toBe(true)
+    expect(product.imageStudio).toBeUndefined()
+    expect(runtime.imageToolsEnabled).toBe(false)
     runtime.release()
   })
   it('uses the same workspace temporary directory for native tools and product tools without expanding roots', async () => {

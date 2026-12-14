@@ -4,14 +4,15 @@ import path from 'node:path'
 
 import type { ImageFetch } from '@main/services/imageCanvas/protocol'
 import { generateStudioImages, readStudioImages } from '@main/services/imageCanvas/studio'
+import { managedApiFetch } from '@main/services/modelTransport/apiFetch'
 import { getResourcePath, toAsarUnpackedPath } from '@main/utils'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { ImageCanvasProvider } from '@shared/config/imageCanvas'
-import { net } from 'electron'
 import * as z from 'zod'
 
 import { notifyDelivery } from './assistantDelivery'
 import { assertSafeOutput, writeAssistantOutput } from './assistantFileSafety'
+import { type AssistantImageModel, assistantImageModels as models } from './assistantImageAccess'
 import type { AssistantProductOptions } from './assistantProductTools'
 import { inlineThree } from './assistantThree'
 
@@ -19,9 +20,9 @@ export type AssistantStudio = {
   provider: ImageCanvasProvider
   session: string
   directory: string
+  availableModels: readonly AssistantImageModel[]
   request?: ImageFetch
 }
-const models = { fast: 'grok-imagine-image-2.0', high: 'gpt-image-2.6' } as const
 const file = z
   .string()
   .trim()
@@ -73,6 +74,29 @@ export const assistantMediaTools: Tool[] = [
     }
   }
 ]
+
+export function getAssistantMediaTools(studio?: AssistantStudio): Tool[] {
+  const available = studio?.availableModels ?? []
+  return assistantMediaTools.flatMap((tool) => {
+    if (tool.name === 'inline_three') return [tool]
+    if (!available.length) return []
+    return [
+      {
+        ...tool,
+        description: tool.description?.replace(
+          'Fast selects Grok, high selects GPT.',
+          available.length === 1
+            ? `Both quality options use the only available model, ${available[0]}.`
+            : 'Fast selects Grok, high selects GPT.'
+        ),
+        inputSchema: {
+          ...tool.inputSchema,
+          properties: { ...tool.inputSchema.properties, model: { type: 'string', enum: [...available] } }
+        }
+      }
+    ]
+  })
+}
 const digest = (data: string) => createHash('sha256').update(data).digest('hex')
 function identity(payload: unknown) {
   const h = digest(JSON.stringify(payload))
@@ -128,7 +152,7 @@ export async function callAssistantMediaTool(
     return report({ output_path: result.path, size })
   }
   const studio = product.imageStudio
-  if (!studio) throw new Error('Select a Zen API provider with Image Studio support')
+  if (!studio?.availableModels.length) throw new Error('Image Studio is unavailable for this session')
   const { provider, session, directory } = studio
   const origin = new URL(provider.apiHost).origin
   const scope = digest(JSON.stringify([session, origin, provider.apiKey, name]))
@@ -142,10 +166,15 @@ export async function callAssistantMediaTool(
       : undefined
   if (mask && (mask.width !== base?.width || mask.height !== base.height))
     throw new Error('Mask dimensions must match the source')
+  const preferredModel =
+    'prompt' in input ? (input.model ?? models[input.quality ?? (source ? 'high' : 'fast')]) : undefined
   const payload =
     'prompt' in input
       ? {
-          modelId: input.model ?? models[input.quality ?? (source ? 'high' : 'fast')],
+          modelId:
+            preferredModel && studio.availableModels.includes(preferredModel)
+              ? preferredModel
+              : studio.availableModels[0],
           prompt: input.prompt,
           references: base ? [base.url] : [],
           mask: mask?.url
@@ -166,7 +195,7 @@ export async function callAssistantMediaTool(
     const combined = init?.signal ? AbortSignal.any([bounded, init.signal]) : bounded
     combined.throwIfAborted()
     const params = { ...init, signal: combined, redirect: 'error' as const }
-    return studio.request ? studio.request(url, params) : net.fetch(url instanceof URL ? url.href : url, params)
+    return studio.request ? studio.request(url, params) : managedApiFetch(url instanceof URL ? url.href : url, params)
   }
   let results: Buffer[]
   try {
