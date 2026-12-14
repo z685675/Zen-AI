@@ -18,6 +18,7 @@ import {
 import { t } from '@main/utils/locales'
 import { getRipgrepBinaryPath } from '@main/utils/ripgrep'
 import { SpreadsheetExtractionLimitError, spreadsheetSections } from '@main/utils/spreadsheetSections'
+import { AGENT_MEDIA_MAX_BYTES, isMediaExtension, isSpatialModelExtension } from '@shared/agents/attachmentMedia'
 import { documentExts, imageExts, KB, MB } from '@shared/config/constant'
 import type { FilePathCheck } from '@shared/filePathStatus'
 import { parseDataUrl } from '@shared/utils'
@@ -517,6 +518,7 @@ class FileStorage {
 
   public getFileType = async (filePath: string): Promise<FileType> => {
     const ext = path.extname(filePath)
+    if (isSpatialModelExtension(ext)) return FILE_TYPE.OTHER
     const fileType = getFileTypeByExt(ext)
 
     return fileType === FILE_TYPE.OTHER && (await this._isTextFile(filePath)) ? FILE_TYPE.TEXT : fileType
@@ -2300,9 +2302,12 @@ class FileStorage {
     fileName: string
   ): Promise<string> => {
     const safeFileName = validateAgentAttachmentFileName(fileName)
+    const source = this.getStoredFilePath(id)
+    if (isMediaExtension(path.extname(safeFileName)) && (await fs.promises.stat(source)).size > AGENT_MEDIA_MAX_BYTES)
+      throw new Error(t('new_assistant.media_attachment.too_large').replace('{{name}}', () => safeFileName))
     const attachmentDir = await ensureAgentAttachmentDirectory(workspace, sessionId, messageId)
     const destination = path.join(attachmentDir, safeFileName)
-    await fs.promises.copyFile(this.getStoredFilePath(id), destination)
+    await fs.promises.copyFile(source, destination)
     logger.debug(`Agent attachment copied successfully: ${id} to ${destination}`)
     return destination
   }
@@ -2540,6 +2545,7 @@ class FileStorage {
   }
 
   private _isTextFile = async (filePath: string): Promise<boolean> => {
+    if (isSpatialModelExtension(path.extname(filePath))) return false
     try {
       const isBinary = await isBinaryFile(filePath)
       if (isBinary) {

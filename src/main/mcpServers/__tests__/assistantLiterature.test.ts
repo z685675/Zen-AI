@@ -52,7 +52,11 @@ describe('bounded literature acquisition', () => {
           })
         )
     )
-    const result = await searchLiterature({ queries: ['composite fatigue', 'laminate vibration'] }, undefined, request)
+    const result = await searchLiterature(
+      { queries: ['composite fatigue', 'laminate vibration'], sources: ['crossref'] },
+      undefined,
+      request
+    )
     expect(request).toHaveBeenCalledTimes(2)
     expect(result.sources).toHaveLength(2)
     expect(result.sources[0]).toMatchObject({
@@ -64,6 +68,122 @@ describe('bounded literature acquisition', () => {
     expect(result.sources[1].url).toBe('https://doi.org/10.1234/def%3C2%3E')
     expect(result).not.toHaveProperty('full_text')
   })
+
+  it('parses three sources, merges DOI/title aliases and sorts by citations within the year range', async () => {
+    const request = vi.fn(async (url: string) => {
+      const target = new URL(url)
+      if (target.hostname === 'api.openalex.org') {
+        expect(target.searchParams.get('filter')).toBe(
+          'from_publication_date:2020-01-01,to_publication_date:2025-12-31'
+        )
+        expect(target.searchParams.has('api_key')).toBe(false)
+        return Response.json({
+          results: [
+            {
+              doi: 'https://doi.org/10.1000/AbC',
+              title: 'Shared Study',
+              publication_year: 2024,
+              primary_location: { source: { display_name: 'Systems Journal' } },
+              cited_by_count: 42,
+              abstract_inverted_index: { supports: [1], 'replication.': [2], Evidence: [0], invalid: [5e9] },
+              best_oa_location: { pdf_url: 'https://localhost/anomaly.pdf' },
+              open_access: { is_oa: true, oa_url: 'https://example.org/open.pdf' }
+            },
+            { title: 'Older', publication_year: 2019, cited_by_count: 900 },
+            {
+              title: 'Newest',
+              publication_year: 2025,
+              cited_by_count: 4,
+              abstract_inverted_index: { ['z'.repeat(1700)]: [0] }
+            }
+          ]
+        })
+      }
+      if (target.hostname === 'api.crossref.org') {
+        expect(target.searchParams.get('filter')).toBe('from-pub-date:2020-01-01,to-pub-date:2025-12-31')
+        return Response.json({
+          message: {
+            items: [
+              {
+                DOI: '10.1000/abc',
+                title: ['Different title'],
+                author: [{ given: 'A.', family: 'Example & Co.' }],
+                'is-referenced-by-count': 6
+              }
+            ]
+          }
+        })
+      }
+      expect(target.hostname).toBe('export.arxiv.org')
+      return new Response(
+        '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry>' +
+          '<id>https://arxiv.org/abs/2401.00001v2</id><published>2024-01-01T00:00:00Z</published>' +
+          '<title>Shared: Study!</title><summary>Other evidence &amp; details</summary>' +
+          '<author><name>A. Example</name></author></entry><entry><id>https://arxiv.org/abs/math/0101001v3</id>' +
+          '<published>2023-11-04</published><title>Legacy artifact</title><summary>Notes &amp; comments</summary>' +
+          '<author><name>B. Author</name></author></entry></feed>'
+      )
+    })
+    const result = await searchLiterature(
+      {
+        queries: ['public research'],
+        year_from: 2020,
+        year_to: 2025,
+        sort: 'citations'
+      },
+      undefined,
+      request
+    )
+    expect(result.sources.map(({ title }) => title)).toEqual(['Shared Study', 'Newest', 'Legacy artifact'])
+    expect(result.sources[0]).toMatchObject({
+      doi: '10.1000/abc',
+      arxiv_id: '2401.00001',
+      abstract: 'Evidence supports replication.',
+      year: 2024,
+      venue: 'Systems Journal',
+      cited_by_count: 42,
+      open_access_pdf: 'https://example.org/open.pdf'
+    })
+    expect(result.sources[0].source_databases).toEqual(expect.arrayContaining(['openalex', 'arxiv', 'crossref']))
+    expect(result.sources[0].bibtex).toContain('A. Example \\& Co.')
+    expect(result.sources[1].abstract).toHaveLength(1600)
+    expect(result.sources[1].abstract_truncated).toBe(true)
+    expect(result.sources[2]).toMatchObject({
+      arxiv_id: 'math/0101001',
+      abstract: 'Notes & comments',
+      authors: ['B. Author'],
+      open_access_pdf: 'https://arxiv.org/pdf/math/0101001.pdf',
+      cited_by_count: null
+    })
+  })
+
+  it('rejects private identifiers and malformed ranges before contacting sources', async () => {
+    const request = vi.fn()
+    await expect(searchLiterature({ queries: ['private@example.org'] }, undefined, request)).rejects.toThrow()
+    await expect(
+      searchLiterature({ queries: ['public'], year_from: 2026, year_to: 2025 }, undefined, request)
+    ).rejects.toThrow()
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('returns arXiv evidence when OpenAlex is rate limited and Crossref times out', async () => {
+    const request = vi.fn(async (url: string) => {
+      if (url.includes('openalex')) return new Response(null, { status: 429 })
+      if (url.includes('crossref')) throw new DOMException('Fixture timeout', 'TimeoutError')
+      return new Response(
+        '<feed><entry><id>https://arxiv.org/abs/2301.00011v1</id>' +
+          '<title>Preprint</title><published>2023-01-01</published><summary>A public paper</summary></entry></feed>'
+      )
+    })
+    const result = await searchLiterature({ queries: ['preprint'] }, undefined, request)
+    expect(result.sources[0]).toMatchObject({ title: 'Preprint', source_databases: ['arxiv'] })
+    expect(result.source_outcomes).toEqual([
+      expect.objectContaining({ database: 'openalex', http_status: 429, reason: 'rate_limit' }),
+      expect.objectContaining({ database: 'crossref', reason: 'timeout', automatic_retry: false }),
+      expect.objectContaining({ database: 'arxiv', status: 'searched' })
+    ])
+    expect(request).toHaveBeenCalledTimes(3)
+  }, 10_000)
   it('does not turn an HTML access check into PDF evidence or disable certificates', async () => {
     await expect(
       readPaper(

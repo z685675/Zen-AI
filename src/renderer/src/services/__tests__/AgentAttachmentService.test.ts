@@ -9,6 +9,27 @@ import {
   withAgentAttachmentInstruction
 } from '../AgentAttachmentService'
 
+it('keeps GLB and glTF as workspace references even when older metadata labels them as documents', async () => {
+  const read = vi.fn()
+  const files = ['.glb', '.gltf'].map((ext) => ({
+    id: ext,
+    ext,
+    type: 'document',
+    origin_name: 'lab' + ext
+  })) as Parameters<typeof buildAgentStructuredAttachmentFallback>[0]
+  expect(await buildAgentStructuredAttachmentFallback(files, read)).toBe('')
+  expect(read).not.toHaveBeenCalled()
+  const prompt = withAgentAttachmentInstruction(
+    'Show the models',
+    [],
+    ['/workspace/lab.glb', '/workspace/lab.gltf'],
+    ''
+  )
+  expect(prompt).toContain('/workspace/lab.glb')
+  expect(prompt).toContain('/workspace/lab.gltf')
+  expect(prompt).not.toContain('[Structured attachment content]')
+})
+
 describe('AgentAttachmentService', () => {
   it.each(['', 'Attached files:\nC:\\Zen AI\\Data\\Files\\old.jpg'])(
     'builds a pure attachment prompt from %j',

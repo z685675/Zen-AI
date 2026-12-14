@@ -1,11 +1,14 @@
 import fs from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import AdmZip from 'adm-zip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { buildCuratedSkillCatalog } from '../../../../../../scripts/build-curated-skill-catalog'
 import { installSkill, readBundle } from '../../../../mcpServers/assistantSkillTools'
+import { skillDiscovery } from '../SkillDiscoveryService'
 import { skillService } from '../SkillService'
 import { parseSkillSource } from '../skillSource'
 
@@ -45,9 +48,12 @@ vi.mock('@main/utils/fileOperations', () => ({
 }))
 vi.mock('../skillWorkspaceSync', () => ({}))
 vi.mock('../skillCompatibility', () => ({}))
-vi.mock('../SkillDiscoveryService', () => ({
-  skillDiscovery: { isCurated: (id: string) => id === 'curated:a/b/legal/skills/contracts' }
-}))
+vi.mock(import('../SkillDiscoveryService'), async (importOriginal) => {
+  const actual = await importOriginal()
+  const isCurated = actual.skillDiscovery.isCurated.bind(actual.skillDiscovery)
+  actual.skillDiscovery.isCurated = (id) => id === 'curated:a/b/legal/skills/contracts' || isCurated(id)
+  return actual
+})
 vi.mock('../../services/opencode/fileApproval', () => ({ confirmSkillInstall: mocks.approve }))
 vi.mock('../../services/opencode/process', () => ({
   withOpenCodeSkillMutation: (fn: () => unknown) => fn(),
@@ -94,8 +100,70 @@ beforeEach(async () => {
   serve(archive().toBuffer())
 })
 afterEach(async () => {
+  vi.unstubAllEnvs()
   await fs.rm(root, { recursive: true, force: true })
 })
+
+it('searches and hot-installs the five verified ZIPs over loopback and rejects modified bytes before install', async () => {
+  const { catalog, artifacts } = await buildCuratedSkillCatalog()
+  expect((await buildCuratedSkillCatalog()).catalog).toEqual(catalog)
+  const files = new Map(artifacts.map(({ listing, bytes }) => ['/' + listing.archive_url, bytes]))
+  const first = artifacts[0].listing
+  let tamper = true
+  const server = createServer((request, response) => {
+    if (request.url === '/skill-catalog.json') {
+      response.setHeader('Content-Type', 'application/json')
+      response.end(JSON.stringify(catalog))
+      return
+    }
+    const archive = request.url && files.get(request.url)
+    if (!archive) response.writeHead(404).end()
+    else
+      response.end(
+        tamper && request.url === '/' + first.archive_url ? Buffer.concat([archive, Buffer.from('!')]) : archive
+      )
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Expected loopback server')
+    const origin = 'http://127.0.0.1:' + address.port
+    vi.stubEnv('ZEN_SKILL_CATALOG_URL', origin + '/skill-catalog.json')
+    mocks.fetch.mockImplementation((url: string, init: RequestInit) =>
+      new URL(url).origin === origin ? fetch(url, init) : Promise.resolve(new Response(null, { status: 404 }))
+    )
+    const matches = await skillDiscovery.search('論文 基金 財務 合同 招標', 10)
+    expect(matches.filter((row) => row.source_tier === 'curated').map((row) => row.name)).toEqual(
+      catalog.skills.map((listing) => listing.name)
+    )
+    mocks.approve.mockResolvedValueOnce(false)
+    await expect(installSkill({ install_source: first.install_source, reason: 'fixture' }, new Map())).rejects.toThrow(
+      'declined'
+    )
+    expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith('.zip'))).toBe(false)
+    await expect(installSkill({ install_source: first.install_source, reason: 'fixture' }, new Map())).rejects.toThrow(
+      'SHA-256'
+    )
+    expect(mocks.insert).not.toHaveBeenCalled()
+    tamper = false
+    for (const { listing } of artifacts) {
+      const access = new Map()
+      const result = await installSkill({ install_source: listing.install_source, reason: 'fixture' }, access)
+      expect(result.installed_skills[0]).toMatchObject({
+        folder_name: listing.name,
+        bundled_files: expect.arrayContaining(['SKILL.md', 'references/review.md'])
+      })
+      expect(await readBundle({ folder_name: listing.name, path: 'references/review.md' }, access)).toHaveProperty(
+        'content'
+      )
+      expect((await fs.lstat(path.join(root, '.agents/skills', listing.name))).isSymbolicLink()).toBe(true)
+    }
+    expect(mocks.insert).toHaveBeenCalledTimes(5)
+    expect(mocks.notify).toHaveBeenCalled()
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+  }
+}, 15_000)
 it('installs a plugin without Git, skips connectors and conflicts, and immediately returns scoped references', async () => {
   const access = new Map()
   const result = await installSkill({ install_source: source, reason: 'review' }, access)

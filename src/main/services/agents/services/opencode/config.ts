@@ -9,7 +9,7 @@ import {
   OPENCODE_STREAM_CHUNK_TIMEOUT_MS
 } from '../../../../../../packages/shared/agents/opencodeLimits'
 import { getOpenCodeAgentMode } from '../../../../../../packages/shared/agents/opencodeMode'
-import { getModelCapabilities } from '../../../../../../packages/shared/modelCapabilities'
+import { getAgentInputModalities, getModelCapabilities } from '../../../../../../packages/shared/modelCapabilities'
 import { formatApiHost } from '../../../../../../packages/shared/utils/api'
 import { withoutTrailingApiVersion } from '../../../../../../packages/shared/utils/api/utils'
 import { DESKTOP_CONTEXT_HEADER, desktopContextKey } from '../../../../mcpServers/desktop/contextKey'
@@ -79,16 +79,9 @@ export function buildOpenCodeConfig(input: {
   const model = provider.models.find((candidate) => candidate.id === modelId)
   const catalog = getModelCapabilities({ id: modelId, provider: provider.id })
   const userCapability = (type: string) => model?.capabilities?.find((value) => value.type === type)?.isUserSelected
-  const modalities = catalog?.input_modalities ?? ['text', 'image']
-  const vision = userCapability('vision')
-  const inputModalities =
-    vision === undefined
-      ? modalities
-      : vision
-        ? [...new Set([...modalities, 'image'])]
-        : modalities.filter((value) => value !== 'image')
-  const supportsReasoning = userCapability('reasoning') ?? catalog?.reasoning ?? true
   const endpoint = getAgentProtocolBridgeTarget(provider, model)
+  const inputModalities = getAgentInputModalities(endpoint, catalog?.input_modalities, userCapability('vision'))
+  const supportsReasoning = userCapability('reasoning') ?? catalog?.reasoning ?? true
   const anthropic = modelDeclaresAnthropicProtocol(model, provider) || (!endpoint && provider.type === 'anthropic')
   const packageName = anthropic
     ? 'anthropic'

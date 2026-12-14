@@ -3737,6 +3737,11 @@
       "failed": "The operation could not be completed. Stop any active task and retry; if the history did not refresh, reopen this conversation.",
       "retry_notice": "This reruns the task from this question and removes its current answer and later conversation records. Existing files and external actions are not rolled back; the task may perform those actions again."
     },
+    "media_attachment": {
+      "gemini_required": "Audio or video in {{name}} needs a Gemini model with native support for that media type. Switch models to send it.",
+      "too_large": "{{name}} exceeds the 60 MiB limit per audio or video attachment.",
+      "unsupported_format": "{{name}} uses an unsupported media format. Choose MP3, WAV, M4A, AAC, OGG, FLAC, MP4, MOV or WebM."
+    },
     "memory_notice": "Independent native memory survives model changes. Retry, branching and individual deletion are supported; direct editing and bulk deletion are not yet supported.",
     "outputting": "The model is producing output",
     "parallel_tasks": "Working on {{count}} subtasks…",

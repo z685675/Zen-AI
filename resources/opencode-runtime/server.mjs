@@ -5,7 +5,7 @@ import { Plugin } from '@opencode/plugin'
 const fileTools = new Set(['edit', 'write', 'patch'])
 const exploreTools = new Set(['glob', 'grep', 'read'])
 const pinnedAssistantTools = [
-  'web_search', 'read_webpage', 'read_document',
+  'web_search', 'read_webpage', 'read_document', 'literature_search', 'read_paper',
   'generate_image', 'edit_image',
   'create_file', 'validate_file', 'present_files',
   'preview_html_slides', 'export_html_to_pptx', 'python_execute',

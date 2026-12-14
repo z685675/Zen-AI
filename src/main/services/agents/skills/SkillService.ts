@@ -165,15 +165,23 @@ export class SkillService {
 
   async install(options: SkillInstallOptions & { enableImmediately?: boolean; signal?: AbortSignal }) {
     const source = parseSkillSource(options.installSource)
+    const discovery = source.tier === 'curated' ? (await import('./SkillDiscoveryService')).skillDiscovery : undefined
+    const listing = source.kind === 'curated-archive' ? discovery?.curatedArchive(source.id) : undefined
+    if (source.kind === 'curated-archive' && !listing) throw new Error('Unverified curated listing')
     if (options.enableImmediately !== true) {
       // Settings and legacy marketplace callers never gain the interactive Build capability.
       const { confirmSkillInstall } = await import('../services/opencode/fileApproval')
-      if (source.tier === 'curated' && !(await import('./SkillDiscoveryService')).skillDiscovery.isCurated(source.id))
-        throw new Error('Unverified curated listing')
-      if (!(await confirmSkillInstall(source, undefined, options.signal ?? new AbortController().signal)))
+      if (discovery && !discovery.isCurated(source.id)) throw new Error('Unverified curated listing')
+      if (
+        !(await confirmSkillInstall(
+          { ...source, url: listing?.url ?? source.url },
+          undefined,
+          options.signal ?? new AbortController().signal
+        ))
+      )
         throw new Error('Skill installation declined or timed out')
     }
-    const data = await downloadSkill(source, options.signal)
+    const data = await downloadSkill(source, options.signal, listing)
     const temp = await this.createTempDir('marketplace')
     try {
       const archive = path.join(temp, '.source.zip')
@@ -198,7 +206,7 @@ export class SkillService {
                 const skill = await this.installSkillDirSafely(
                   dir,
                   'marketplace',
-                  source.url,
+                  listing?.url ?? source.url,
                   hot,
                   !installed.length && path.dirname(path.dirname(dir)).startsWith(root + path.sep)
                 )
@@ -243,6 +251,19 @@ export class SkillService {
   private async resolveMarketplace(root: string, source: SkillSource, skipped: string[]) {
     const children = await fs.promises.readdir(root, { withFileTypes: true })
     if (source.kind === 'clawhub') return [await this.locateSkillDir(root)]
+    if (source.kind === 'curated-archive') {
+      const target = path.join(root, source.slug)
+      if (
+        children.length !== 1 ||
+        children[0].name !== source.slug ||
+        !children[0].isDirectory() ||
+        !(await findSkillMdPath(target))
+      )
+        throw new Error('Invalid curated ZIP root')
+      const metadata = await parseSkillMetadata(target, source.slug, 'skills')
+      if (metadata.name !== source.slug) throw new Error('Curated ZIP skill name does not match catalog')
+      return [target]
+    }
     if (children.length !== 1 || !children[0].isDirectory()) throw new Error('Invalid GitHub archive root')
     const repo = path.join(root, children[0].name)
     if (source.kind === 'skills.sh') {

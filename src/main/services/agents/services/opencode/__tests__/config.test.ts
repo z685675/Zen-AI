@@ -125,6 +125,22 @@ describe('OpenCode isolated model config', () => {
       setProviderModelCapabilities('zen', [])
     }
   })
+  it('only adds default audio and video to the native Gemini route and honors explicit omissions', () => {
+    const inputFor = (id: string, type: string, endpoint?: string) =>
+      config(id, type, endpoint).providers['zen-selected'].models[id].capabilities.input
+    expect(inputFor('native', 'new-api', 'gemini')).toEqual(['text', 'image', 'audio', 'video'])
+    expect(inputFor('direct', 'gemini')).toEqual(['text', 'image', 'audio', 'video'])
+    expect(inputFor('openai', 'openai')).toEqual(['text', 'image'])
+    expect(inputFor('claude', 'anthropic')).toEqual(['text', 'image'])
+    try {
+      registerModelCapabilities('zen', 'native', { input_modalities: ['text', 'audio'] })
+      expect(inputFor('native', 'new-api', 'gemini')).toEqual(['text', 'audio'])
+      registerModelCapabilities('zen', 'native', { input_modalities: [] })
+      expect(inputFor('native', 'new-api', 'gemini')).toEqual([])
+    } finally {
+      setProviderModelCapabilities('zen', [])
+    }
+  })
   it('allows native reads of private input material in Plan without granting its parent data directory', () => {
     const inputDirectory = path.resolve('private-native-storage', 'session-hash', 'inputs')
     const skillDirectory = path.resolve('private-skills')

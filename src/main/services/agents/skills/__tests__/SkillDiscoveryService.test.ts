@@ -4,17 +4,40 @@ import path from 'node:path'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { curatedCatalogSchema } from '../skillCatalogSchema'
 import { SkillDiscoveryService } from '../SkillDiscoveryService'
+import { DEFAULT_CURATED_CATALOG_URL, parseSkillSource } from '../skillSource'
 
 vi.unmock('node:fs/promises')
 vi.unmock('node:os')
 vi.unmock('node:path')
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), list: vi.fn() }))
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), directFetch: vi.fn(), setProxy: vi.fn(), list: vi.fn() }))
 let root: string
-vi.mock('electron', () => ({ net: { fetch: mocks.fetch } }))
+vi.mock('electron', () => ({
+  net: { fetch: mocks.fetch },
+  session: { fromPartition: () => ({ fetch: mocks.directFetch, setProxy: mocks.setProxy }) }
+}))
 vi.mock('@main/utils', () => ({ getDataPath: () => root }))
 vi.mock('../SkillRepository', () => ({ SkillRepository: { getInstance: () => ({ list: mocks.list }) } }))
 const selected = { name: 'legal checklist', install_source: 'curated:team/repo/legal', tags: ['contract'] }
+
+it('validates hosted catalogs against the catalog origin and the exact HTTPS skills allowlist', () => {
+  const sha256 = 'a'.repeat(64)
+  const row = { name: 'fixture', install_source: 'curated-archive:fixture@sha256:' + sha256, sha256 }
+  expect(parseSkillSource(row.install_source)).toMatchObject({ tier: 'curated', slug: 'fixture', digest: sha256 })
+  const catalog = curatedCatalogSchema(new URL('https://catalog.test/catalog.json'))
+  for (const archive_url of ['skills/review.zip', 'https://download.925636.xyz/zen-ai/skills/review.zip'])
+    expect(catalog.parse([selected, { ...row, archive_url }])).toHaveLength(2)
+  for (const archive_url of [
+    'https://spoof.test/review.zip',
+    'https://download.925636.xyz/zen-ai/extra/review.zip',
+    'https://download.925636.xyz/zen-ai/skills/%252e%252e/review.zip',
+    'http://localhost/review.zip',
+    'https://user@catalog.test/review.zip'
+  ])
+    expect(catalog.safeParse([{ ...row, archive_url }]).success).toBe(false)
+  expect(catalog.safeParse([{ ...row, archive_url: 'fixture.zip', sha256: 'b'.repeat(64) }]).success).toBe(false)
+})
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(tmpdir(), 'zen-catalog-'))
   vi.stubEnv('ZEN_SKILL_CATALOG_URL', 'https://catalog.test/list')
@@ -42,6 +65,22 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   await fs.rm(root, { recursive: true, force: true })
+})
+
+it('uses a dedicated direct session for the default hosted catalog without following redirects', async () => {
+  vi.stubEnv('ZEN_SKILL_CATALOG_URL', '')
+  mocks.directFetch.mockResolvedValueOnce(Response.json({ skills: [selected] }))
+  const result = await new SkillDiscoveryService().search('contract')
+  expect(result.find((row) => row.source_tier === 'curated')).toMatchObject({ name: selected.name })
+  expect(mocks.setProxy).toHaveBeenCalledWith({ mode: 'direct' })
+  expect(mocks.directFetch).toHaveBeenCalledWith(
+    DEFAULT_CURATED_CATALOG_URL,
+    expect.objectContaining({
+      credentials: 'omit',
+      redirect: 'error'
+    })
+  )
+  expect(mocks.fetch.mock.calls.some(([url]) => url === DEFAULT_CURATED_CATALOG_URL)).toBe(false)
 })
 it('ranks installed, official, curated and all community registries with normalized deduplication', async () => {
   const service = new SkillDiscoveryService()

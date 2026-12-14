@@ -1,8 +1,9 @@
 import { codeLanguages } from './code-languages'
 
 export const imageExts = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.svg']
-export const videoExts = ['.mp4', '.avi', '.mov', '.wmv', '.flv', '.mkv']
-export const audioExts = ['.mp3', '.wav', '.ogg', '.flac', '.aac']
+export const videoExts = ['.mp4', '.avi', '.mov', '.wmv', '.flv', '.mkv', '.webm']
+export const audioExts = ['.mp3', '.wav', '.ogg', '.flac', '.aac', '.m4a']
+export const spatialModelExts = ['.glb', '.gltf']
 export const documentExts = [
   '.pdf',
   '.doc',

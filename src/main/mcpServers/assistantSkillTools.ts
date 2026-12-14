@@ -61,7 +61,9 @@ export async function installSkill(
   const source = parseSkillSource(args.install_source)
   if (source.tier === 'curated' && !skillDiscovery.isCurated(source.id))
     throw new Error('Search again for a verified curated listing')
-  if (!(await confirmSkillInstall(source, args.reason, signal)))
+  const listing = source.kind === 'curated-archive' ? skillDiscovery.curatedArchive(source.id) : undefined
+  if (source.kind === 'curated-archive' && !listing) throw new Error('Search again for a verified curated listing')
+  if (!(await confirmSkillInstall({ ...source, url: listing?.url ?? source.url }, args.reason, signal)))
     throw new Error('Skill installation declined or timed out. Do not retry.')
   signal.throwIfAborted()
   const result = await skillService.install({ installSource: source.id, enableImmediately: true, signal })

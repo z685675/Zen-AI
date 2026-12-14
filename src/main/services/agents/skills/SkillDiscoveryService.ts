@@ -5,36 +5,18 @@ import { getDataPath } from '@main/utils'
 import packs from '@shared/config/skill-packs.lock.json'
 import * as z from 'zod'
 
+import { curatedCatalogSchema, skillCatalogFields as fields, skillCatalogRows as rows } from './skillCatalogSchema'
 import { SkillRepository } from './SkillRepository'
-import { officialRepos, parseSkillSource, skillJson } from './skillSource'
+import {
+  curatedArchiveUrl,
+  curatedCatalogUrl,
+  DEFAULT_CURATED_CATALOG_URL,
+  officialRepos,
+  parseSkillSource,
+  skillJson
+} from './skillSource'
 
-const fields = z
-  .object({
-    name: z.string().trim().min(1).max(120),
-    description: z.string().max(500).default(''),
-    install_source: z.string().max(512),
-    tags: z.array(z.string().max(64)).max(16).default([])
-  })
-  .strict()
 type Candidate = z.infer<typeof fields>
-const rows = z.array(fields).max(4000)
-const curated = z
-  .union([
-    rows,
-    z
-      .object({ skills: rows, version: z.literal(1).optional() })
-      .strict()
-      .transform((v) => v.skills)
-  ])
-  .refine((items) =>
-    items.every((item) => {
-      try {
-        return parseSkillSource(item.install_source).tier === 'curated'
-      } catch {
-        return false
-      }
-    })
-  )
 const cacheSchema = z.record(z.string(), z.object({ time: z.number(), items: rows }))
 type Cache = z.infer<typeof cacheSchema>
 export type SkillDiscoveryItem = Candidate & {
@@ -55,7 +37,26 @@ const domains = [
   ['表格', 'excel', 'xlsx'],
   ['演示', '幻灯片', 'pptx', 'slides'],
   ['文档', 'word', 'docx'],
-  ['统计', 'statistics', 'biostatistics']
+  ['统计', 'statistics', 'biostatistics'],
+  [
+    '论文',
+    '論文',
+    '文献',
+    '文獻',
+    '科研',
+    '学术',
+    '學術',
+    '润色',
+    '潤色',
+    '翻译',
+    '翻譯',
+    'paper',
+    'academic',
+    'polish',
+    'translate'
+  ],
+  ['基金', '国自然', '國自然', '申报', '申報', '课题', '課題', 'grant', 'nsfc', 'proposal'],
+  ['招标', '招標', '投标', '投標', '标书', '標書', 'bid', 'rfp']
 ]
 function keywords(query: string) {
   const terms = new Set(query.toLowerCase().split(/\s+/))
@@ -80,7 +81,7 @@ function external(item: Candidate, label: string): SkillDiscoveryItem {
     ...item,
     source_tier: source.tier,
     provider_label: label,
-    repo_url: source.url,
+    repo_url: source.kind === 'curated-archive' ? (item.archive_url ?? source.url) : source.url,
     installed: false,
     enabled: false
   }
@@ -240,21 +241,27 @@ export class SkillDiscoveryService {
   }
   private async curated() {
     if (this.selection && this.selection.until > Date.now()) return this.selection.items
-    const url = new URL(process.env.ZEN_SKILL_CATALOG_URL || 'https://download.925636.xyz/zen-ai/skill-catalog.json')
     try {
-      if (
-        url.username ||
-        url.password ||
-        !(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))
+      const url = curatedCatalogUrl(process.env.ZEN_SKILL_CATALOG_URL || DEFAULT_CURATED_CATALOG_URL)
+      const items = curatedCatalogSchema(url).parse(
+        await skillJson(url.href, undefined, url.href === DEFAULT_CURATED_CATALOG_URL)
       )
-        throw new Error('Invalid catalog URL')
-      const items = curated.parse(await skillJson(url.href))
+      for (const item of items) {
+        if (item.archive_url) item.archive_url = curatedArchiveUrl(item.archive_url, url)
+      }
+      this.catalogUrl = url
       this.selection = { items, until: Date.now() + 1800_000 }
       return items
     } catch {
       this.selection = { items: [], until: Date.now() + 60_000 }
       return []
     }
+  }
+  private catalogUrl?: URL
+  curatedArchive(id: string) {
+    if (!this.catalogUrl || !this.isCurated(id)) return undefined
+    const url = this.selection?.items.find((item) => item.install_source === id)?.archive_url
+    return url ? { url, catalog: this.catalogUrl } : undefined
   }
   isCurated(id: string) {
     return Boolean(

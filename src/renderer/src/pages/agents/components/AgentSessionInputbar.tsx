@@ -64,8 +64,11 @@ import {
   toAgentEffort
 } from '@renderer/utils/reasoningEffort'
 import { isAssistantExecutionAllowed } from '@shared/agents/assistantAvailability'
+import { agentMediaExts, getAgentMediaIssue } from '@shared/agents/attachmentMedia'
+import { getAgentProtocolBridgeTarget } from '@shared/agents/modelProtocol'
 import { DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
-import { documentExts, imageExts, textExts } from '@shared/config/constant'
+import { documentExts, imageExts, spatialModelExts, textExts } from '@shared/config/constant'
+import { getModelCapabilities } from '@shared/modelCapabilities'
 import type { FC } from 'react'
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -309,6 +312,9 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
   const topicMessages = useAppSelector((state) => selectMessagesForTopic(state, sessionTopicId))
   const loading = useAppSelector((state) => selectNewTopicLoading(state, sessionTopicId))
   const modelPolicy = useAppSelector((state) => state.llm.modelPolicy?.policy)
+  const provider = useAppSelector((state) =>
+    state.llm.providers.find((candidate) => candidate.enabled && candidate.id === assistant.model?.provider)
+  )
   const enableDeveloperMode = useAppSelector((state) => state.settings.enableDeveloperMode)
 
   // Calculate vision and image generation support
@@ -426,6 +432,25 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
     ) {
       window.toast.warning(
         t('agent.modelPolicy.noFallback', '当前会话没有可用模型，请先配置模型或等待系统完成模型切换。')
+      )
+      return
+    }
+
+    const mediaIssue = getAgentMediaIssue(
+      files,
+      getAgentProtocolBridgeTarget(provider, assistant.model),
+      getModelCapabilities(assistant.model)?.input_modalities
+    )
+    if (mediaIssue) {
+      window.toast.warning(
+        t(
+          {
+            format: 'new_assistant.media_attachment.unsupported_format',
+            size: 'new_assistant.media_attachment.too_large',
+            model: 'new_assistant.media_attachment.gemini_required'
+          }[mediaIssue.kind],
+          { name: mediaIssue.file.origin_name }
+        )
       )
       return
     }
@@ -562,6 +587,7 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
     }
   }, [
     markSent,
+    provider,
     sendDisabled,
     agentId,
     dispatch,
@@ -591,21 +617,15 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
     }
   }, [focusTextarea])
 
-  const supportedExts = useMemo(() => {
-    if (canAddImageFile && canAddTextFile) {
-      return [...imageExts, ...documentExts, ...textExts]
-    }
-
-    if (canAddImageFile) {
-      return [...imageExts]
-    }
-
-    if (canAddTextFile) {
-      return [...documentExts, ...textExts]
-    }
-
-    return []
-  }, [canAddImageFile, canAddTextFile])
+  const supportedExts = useMemo(
+    () => [
+      ...(canAddImageFile ? imageExts : []),
+      ...(canAddTextFile ? [...documentExts, ...textExts] : []),
+      ...agentMediaExts,
+      ...spatialModelExts
+    ],
+    [canAddImageFile, canAddTextFile]
+  )
 
   const toolsSession = useMemo(() => {
     if (!sessionData) return undefined

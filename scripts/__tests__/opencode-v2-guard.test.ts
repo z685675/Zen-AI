@@ -46,6 +46,8 @@ describe('OpenCode v2 native permission hooks', () => {
       const registry = new Map<string, { options?: Record<string, unknown> }>([
         ['mcp__assistant__web_search', { options: { codemode: { idempotent: true } } }],
         ['mcp__assistant__list_preferences', {}],
+        ['mcp__assistant__literature_search', {}],
+        ['mcp__assistant__read_paper', {}],
         ['zen_external__generate_image', {}]
       ])
       await handlers.get('tool:transform')!({
@@ -58,6 +60,8 @@ describe('OpenCode v2 native permission hooks', () => {
         options: { codemode: { idempotent: true, pinned: true } }
       })
       expect(registry.get('mcp__assistant__list_preferences')).toEqual({ options: { codemode: { pinned: true } } })
+      for (const name of ['literature_search', 'read_paper'])
+        expect(registry.get('mcp__assistant__' + name)).toEqual({ options: { codemode: { pinned: true } } })
       expect(registry.get('zen_external__generate_image')).toEqual({})
       expect(registry.has('mcp__assistant__generate_image')).toBe(false)
     } finally {

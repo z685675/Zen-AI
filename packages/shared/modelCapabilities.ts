@@ -70,6 +70,16 @@ export function getModelCapabilities(model?: { id?: string; provider?: string } 
   return model?.provider && model.id ? registry.get(model.provider)?.get(model.id) : undefined
 }
 
+export function getAgentInputModalities(
+  endpoint: string | undefined,
+  declared: ModelCapabilities['input_modalities'],
+  vision?: boolean
+) {
+  const modalities = declared ?? (endpoint === 'gemini' ? ['text', 'image', 'audio', 'video'] : ['text', 'image'])
+  if (vision === undefined || (endpoint === 'gemini' && declared !== undefined)) return modalities
+  return vision ? [...new Set([...modalities, 'image'])] : modalities.filter((value) => value !== 'image')
+}
+
 /** Every rotation key must support the advertised feature/limit. */
 export function intersectModelCapabilities(
   values: Array<ModelCapabilities | undefined>

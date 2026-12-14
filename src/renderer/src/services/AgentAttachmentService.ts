@@ -1,5 +1,6 @@
 import i18n from '@renderer/i18n'
 import type { FileMetadata } from '@renderer/types'
+import { isMediaExtension, isSpatialModelExtension } from '@shared/agents/attachmentMedia'
 import { isAgentAttachmentId, stripLegacyAgentAttachmentPaths } from '@shared/agents/attachmentPaths'
 
 export const AGENT_ATTACHMENT_FALLBACK_MAX_CHARS = 24_000
@@ -11,7 +12,9 @@ export const buildAgentStructuredAttachmentFallback = async (
   copiedLegacyWorkbooks: FileMetadata[] = []
 ): Promise<string> => {
   const documents = [
-    ...failedFiles.filter((file) => file.type === 'document').map((file) => ({ file, copied: false })),
+    ...failedFiles
+      .filter((file) => file.type === 'document' && !isSpatialModelExtension(file.ext) && !isMediaExtension(file.ext))
+      .map((file) => ({ file, copied: false })),
     ...copiedLegacyWorkbooks.map((file) => ({ file, copied: true }))
   ]
   const sections: string[] = []

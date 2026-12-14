@@ -15,6 +15,15 @@ beforeEach(() => {
 })
 
 describe('deliverable path checks and guarded opening', () => {
+  it.each(['/assets/model.GLB', '/assets/model.gltf'])(
+    'treats %s as a spatial asset without reading it as text',
+    async (filePath) => {
+      expect(await fileStorage.getFileType(filePath)).toBe('other')
+      expect(await fileStorage.isTextFile(event, filePath)).toBe(false)
+      expect(fs.promises.readFile).not.toHaveBeenCalled()
+    }
+  )
+
   it('checks files and directories without reading content and deduplicates requested paths', async () => {
     vi.mocked(fs.promises.stat).mockResolvedValueOnce(stat()).mockResolvedValueOnce(stat(true))
     expect(await fileStorage.checkPaths(event, [file, '/output/project', file])).toEqual([

@@ -3737,6 +3737,11 @@
       "failed": "未能完成操作，请先停止当前任务后重试；若记录没有刷新，请重新进入当前会话。",
       "retry_notice": "将从这条问题重新执行任务，并移除原回答及之后的对话记录。已有文件和外部操作不会回滚，重试时可能再次执行这些操作。"
     },
+    "media_attachment": {
+      "gemini_required": "智能助手需要支持对应音视频类型的 Gemini 模型才能读取 {{name}}。请切换模型后发送。",
+      "too_large": "{{name}} 超过音视频附件的单文件上限 60 MiB。",
+      "unsupported_format": "{{name}} 的媒体格式暂不支持。请选择 MP3、WAV、M4A、AAC、OGG、FLAC、MP4、MOV 或 WebM。"
+    },
     "memory_notice": "使用独立的原生会话记忆，换模型仍保留历史。支持重试、分支和单条删除；暂不支持直接编辑或批量删除。",
     "outputting": "模型正在输出",
     "parallel_tasks": "正在并行协作处理（{{count}} 个子任务）…",
