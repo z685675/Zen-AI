@@ -20,18 +20,239 @@ RELEASE_ASSETS_DIR="$(required_env RELEASE_ASSETS_DIR)"
 
 PORT="$(printf '%s' "${ALI_SSH_PORT:-22}" | tr -d '\r\n')"
 SOURCE_DIR="${RELEASE_ASSETS_DIR%/}"
+PARALLEL_JOBS="$(printf '%s' "${UPLOAD_PARALLEL_JOBS:-4}" | tr -d '\r\n')"
+KEEP_RELEASES="$(printf '%s' "${KEEP_RELEASES:-1}" | tr -d '\r\n')"
+RELEASE_VERSION="$(printf '%s' "${RELEASE_TAG:-}" | tr -d '\r\n' | sed 's/^v//')"
 
 if [[ ! -d "$SOURCE_DIR" ]]; then
   echo "Assets directory does not exist: $SOURCE_DIR" >&2
   exit 1
 fi
 
-ssh -p "$PORT" -o StrictHostKeyChecking=accept-new "${ALI_SSH_USER}@${ALI_SSH_HOST}" "mkdir -p '${ALI_DEPLOY_PATH}'"
+SSH_TARGET="${ALI_SSH_USER}@${ALI_SSH_HOST}"
+SSH_OPTS=(
+  -p "$PORT"
+  -o StrictHostKeyChecking=accept-new
+  -o BatchMode=yes
+  -o Compression=no
+  -o ServerAliveInterval=15
+  -o ServerAliveCountMax=4
+  -o ConnectTimeout=20
+)
+SSH_CMD="ssh -p ${PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o Compression=no -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20"
 
-# Publish release files without deleting unrelated server assets.
-rsync -av \
-  -e "ssh -p ${PORT} -o StrictHostKeyChecking=accept-new" \
-  "${SOURCE_DIR}/" \
-  "${ALI_SSH_USER}@${ALI_SSH_HOST}:${ALI_DEPLOY_PATH}/"
+ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "mkdir -p '${ALI_DEPLOY_PATH}' '${ALI_DEPLOY_PATH}/.rsync-partial'"
 
-echo "Uploaded release assets to ${ALI_SSH_USER}@${ALI_SSH_HOST}:${ALI_DEPLOY_PATH}"
+# Categorize files:
+# 1. Skip duplicate legacy macOS DMG aliases locally (we create zero-byte hardlinks on the server).
+# 2. Upload versioned binary/payload files in parallel with resume & size-only skip.
+# 3. Upload mutable metadata files (latest*.yml, release-history.json) last using checksum verification.
+payload_files=()
+metadata_files=()
+canonical_dmgs=()
+
+shopt -s nullglob
+for file_path in "${SOURCE_DIR}"/*; do
+  [[ -f "$file_path" ]] || continue
+  base_name="$(basename "$file_path")"
+
+  if [[ "$base_name" == Zen-AI-*-macos-*.dmg ]]; then
+    canonical_dmgs+=("$base_name")
+    payload_files+=("$file_path")
+    continue
+  fi
+
+  if [[ "$base_name" == "Zen AI-"*-macos-*.dmg ]]; then
+    canonical_name="Zen-AI-${base_name#Zen AI-}"
+    if [[ -f "${SOURCE_DIR}/${canonical_name}" ]]; then
+      echo "[skip-duplicate] ${base_name} (will hardlink from ${canonical_name} on server)"
+      continue
+    fi
+  fi
+
+  if [[ "$base_name" == "Zen.AI-"*-macos-*.dmg ]]; then
+    canonical_name="Zen-AI-${base_name#Zen.AI-}"
+    if [[ -f "${SOURCE_DIR}/${canonical_name}" ]]; then
+      echo "[skip-duplicate] ${base_name} (will hardlink from ${canonical_name} on server)"
+      continue
+    fi
+  fi
+
+  case "$base_name" in
+    latest*.yml|release-history.json)
+      metadata_files+=("$file_path")
+      ;;
+    *)
+      payload_files+=("$file_path")
+      ;;
+  esac
+done
+
+upload_payload_file() {
+  local file_path="$1"
+  local base_name
+  base_name="$(basename "$file_path")"
+  local attempt=1
+  local max_attempts=3
+
+  while (( attempt <= max_attempts )); do
+    echo "[upload ${attempt}/${max_attempts}] ${base_name}"
+    if rsync -av \
+      --partial \
+      --partial-dir=.rsync-partial \
+      --size-only \
+      --chmod=F644 \
+      --stats \
+      -e "$SSH_CMD" \
+      "$file_path" \
+      "${SSH_TARGET}:${ALI_DEPLOY_PATH}/"; then
+      echo "[done] ${base_name}"
+      return 0
+    fi
+    echo "[retry] ${base_name} failed on attempt ${attempt}/${max_attempts}" >&2
+    attempt=$((attempt + 1))
+    sleep 3
+  done
+
+  echo "[error] Failed to upload ${base_name} after ${max_attempts} attempts" >&2
+  return 1
+}
+
+echo "Uploading ${#payload_files[@]} payload files with concurrency=${PARALLEL_JOBS}..."
+
+# Sort payload files largest-first so large installers start immediately across parallel workers.
+if (( ${#payload_files[@]} > 0 )); then
+  mapfile -t sorted_payload_files < <(
+    for f in "${payload_files[@]}"; do
+      printf '%s\t%s\n' "$(stat -c '%s' "$f")" "$f"
+    done | sort -rn -k1,1 | cut -f2-
+  )
+
+  pids=()
+  pid_files=()
+  failed=0
+
+  wait_one_slot() {
+    local new_pids=()
+    local new_files=()
+    local finished=0
+    while (( finished == 0 )); do
+      new_pids=()
+      new_files=()
+      for i in "${!pids[@]}"; do
+        if kill -0 "${pids[$i]}" 2>/dev/null; then
+          new_pids+=("${pids[$i]}")
+          new_files+=("${pid_files[$i]}")
+        else
+          if ! wait "${pids[$i]}"; then
+            echo "[failed] ${pid_files[$i]}" >&2
+            failed=1
+          fi
+          finished=1
+        fi
+      done
+      if (( finished == 0 )); then
+        sleep 1
+      fi
+    done
+    pids=("${new_pids[@]}")
+    pid_files=("${new_files[@]}")
+  }
+
+  for f in "${sorted_payload_files[@]}"; do
+    while (( ${#pids[@]} >= PARALLEL_JOBS )); do
+      wait_one_slot
+    done
+    upload_payload_file "$f" &
+    pids+=("$!")
+    pid_files+=("$(basename "$f")")
+  done
+
+  for i in "${!pids[@]}"; do
+    if ! wait "${pids[$i]}"; then
+      echo "[failed] ${pid_files[$i]}" >&2
+      failed=1
+    fi
+  done
+
+  if (( failed != 0 )); then
+    echo "One or more payload uploads failed." >&2
+    exit 1
+  fi
+fi
+
+# Create zero-cost hardlink aliases for legacy macOS DMG names on the server.
+if (( ${#canonical_dmgs[@]} > 0 )); then
+  remote_alias_script="set -euo pipefail; cd '${ALI_DEPLOY_PATH}'"
+  for dmg in "${canonical_dmgs[@]}"; do
+    alias_space="Zen AI-${dmg#Zen-AI-}"
+    alias_dot="Zen.AI-${dmg#Zen-AI-}"
+    remote_alias_script+="; ln -f '${dmg}' '${alias_space}'; ln -f '${dmg}' '${alias_dot}'; echo 'Hardlinked aliases for ${dmg}'"
+  done
+  ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "$remote_alias_script"
+fi
+
+# Publish mutable metadata files last so clients never fetch metadata before installers are ready.
+if (( ${#metadata_files[@]} > 0 )); then
+  echo "Publishing ${#metadata_files[@]} metadata files..."
+  rsync -av \
+    --checksum \
+    --chmod=F644 \
+    -e "$SSH_CMD" \
+    "${metadata_files[@]}" \
+    "${SSH_TARGET}:${ALI_DEPLOY_PATH}/"
+fi
+
+# Clean up partial transfer directory and prune old versioned installers to prevent disk exhaustion.
+ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "$ALI_DEPLOY_PATH" "$RELEASE_VERSION" "$KEEP_RELEASES" <<'REMOTE_CLEANUP'
+set -euo pipefail
+DEPLOY_DIR="$1"
+CURRENT_VERSION="$2"
+KEEP_COUNT="${3:-1}"
+
+cd "$DEPLOY_DIR"
+rmdir .rsync-partial 2>/dev/null || true
+
+if [[ -z "$CURRENT_VERSION" ]] || ! [[ "$KEEP_COUNT" =~ ^[0-9]+$ ]] || (( KEEP_COUNT < 1 )); then
+  exit 0
+fi
+
+# Collect unique installer versions present on disk (excluding Python runtime zips & metadata).
+mapfile -t versions < <(
+  find . -maxdepth 1 -type f -printf '%f\n' \
+    | sed -nE 's/^Zen[- .]AI-([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?)-(macos|windows)-.*$/\1/p' \
+    | sort -uV
+)
+
+keep_set=("$CURRENT_VERSION")
+if (( KEEP_COUNT > 1 )); then
+  # Keep the newest (KEEP_COUNT - 1) additional versions besides CURRENT_VERSION.
+  needed=$((KEEP_COUNT - 1))
+  for (( idx=${#versions[@]}-1; idx>=0 && needed>0; idx-- )); do
+    v="${versions[$idx]}"
+    if [[ "$v" != "$CURRENT_VERSION" ]]; then
+      keep_set+=("$v")
+      needed=$((needed - 1))
+    fi
+  done
+fi
+
+for v in "${versions[@]}"; do
+  should_keep=0
+  for kv in "${keep_set[@]}"; do
+    if [[ "$v" == "$kv" ]]; then
+      should_keep=1
+      break
+    fi
+  done
+  if (( should_keep == 0 )); then
+    echo "[prune] removing old installer version ${v}"
+    rm -f "Zen-AI-${v}-"* "Zen AI-${v}-"* "Zen.AI-${v}-"*
+  fi
+done
+
+echo "[disk] remaining space after sync:"
+df -h "$DEPLOY_DIR"
+REMOTE_CLEANUP
+
+echo "Uploaded release assets to ${SSH_TARGET}:${ALI_DEPLOY_PATH}"
