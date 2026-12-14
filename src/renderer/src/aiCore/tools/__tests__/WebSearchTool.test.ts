@@ -23,6 +23,16 @@ describe('webSearchToolWithPreExtractedKeywords', () => {
     mocks.processWebsearch.mockResolvedValue({ query: 'finance', results: [] })
   })
 
+  it('cannot bypass a blocked turn with a rewritten public query', async () => {
+    const tool = webSearchToolWithPreExtractedKeywords('auto-free', { question: ['private'], blocked: true }, 'r')
+    expect(tool.description).toContain('supplied current date')
+    await expect(tool.execute({ query: 'news' }, { messages: [], toolCallId: 'id' })).resolves.toEqual({
+      query: '',
+      results: []
+    })
+    expect(mocks.processWebsearch).not.toHaveBeenCalled()
+  })
+
   it('always preserves the prepared user query', async () => {
     const originalQuery = '请总结最近6小时内最值得关注的5条中国财经新闻，并说明发布时间和来源。'
     const webSearchTool = webSearchToolWithPreExtractedKeywords('auto-free', { question: [originalQuery] }, 'request-1')

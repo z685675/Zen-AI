@@ -16,7 +16,7 @@ import {
   LEGACY_CONVERSATIONS_PATH,
   type LegacyConversation
 } from '@renderer/utils/legacyConversations'
-import { isNewAssistantAgentId } from '@shared/config/agents'
+import { DEFAULT_DSH_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agents'
 import { Button, Spin } from 'antd'
 import { ChevronDown, ChevronRight, Folder, FolderOpen, Trash2 } from 'lucide-react'
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
@@ -43,6 +43,7 @@ async function listLegacyDeletionTargets(client: AgentApiClient) {
       offset
     })
     for (const session of data) {
+      if (session.agent_id === DEFAULT_DSH_AGENT_ID) continue
       if (isNewAssistantAgentId(session.agent_id)) throw new Error('Unexpected workspace in old conversations')
       targets.set(session.id, { agentId: session.agent_id, sessionId: session.id })
     }
@@ -181,7 +182,7 @@ export function LegacyConversationFolder({
           {expanded ? <FolderOpen size={14} /> : <Folder size={14} />}
           {t('assistant_transition.legacy_history')}
         </button>
-        {total > 0 && (
+        {total > 0 && !sessions.some((session) => session.agent_id === DEFAULT_DSH_AGENT_ID) && (
           <LegacyDeleteButton
             label={t('assistant_transition.delete_legacy_folder')}
             disabled={deleting}
@@ -204,15 +205,17 @@ export function LegacyConversationFolder({
                     onPress={() =>
                       navigate(getLegacyConversationPath({ agentId: session.agent_id, sessionId: session.id }))
                     }
-                    onDelete={deleting ? undefined : remove}
+                    onDelete={deleting || session.agent_id === DEFAULT_DSH_AGENT_ID ? undefined : remove}
                     readOnly
                   />
                 </div>
-                <LegacyDeleteButton
-                  label={`${t('agent.session.delete.title')} · ${title}`}
-                  disabled={deleting}
-                  onClick={remove}
-                />
+                {session.agent_id !== DEFAULT_DSH_AGENT_ID && (
+                  <LegacyDeleteButton
+                    label={`${t('agent.session.delete.title')} · ${title}`}
+                    disabled={deleting}
+                    onClick={remove}
+                  />
+                )}
               </div>
             )
           })}
@@ -317,7 +320,14 @@ export function LegacyConversationView({ agentId, sessionId }: LegacyConversatio
           </Button>
         )}
       </div>
-      <AssistantTransitionBanner agentId={agentId} session={session} legacyHistory running={!loaded || !hasMessages} />
+      {agentId !== DEFAULT_DSH_AGENT_ID && (
+        <AssistantTransitionBanner
+          agentId={agentId}
+          session={session}
+          legacyHistory
+          running={!loaded || !hasMessages}
+        />
+      )}
       <QuickPanelProvider>
         <div
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"

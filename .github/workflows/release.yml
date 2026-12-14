@@ -146,7 +146,7 @@ jobs:
         run: node scripts/libsql-lifecycle-smoke.js
 
       - name: Bundle published release history
-        # Keep the generated archive ignored so the hotpatch base checkout stays clean.
+        # Keep the generated archive ignored to keep the checkout clean.
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -264,16 +264,6 @@ jobs:
             fi
           done
 
-      - name: Preserve exact hotpatch installer baseline
-        shell: bash
-        env:
-          PATCH_PLATFORM: ${{ runner.os == 'Windows' && 'win32' || 'darwin' }}
-        run: |
-          cp out/main/hotpatch-base.json "dist/hotpatch-base-$PATCH_PLATFORM.json"
-          pnpm exec tsx --tsconfig tsconfig.node.json scripts/hotpatch/runtime.ts \
-            --mode pack --descriptor "dist/hotpatch-base-$PATCH_PLATFORM.json" \
-            --archive "dist/hotpatch-runtime-$PATCH_PLATFORM.zip"
-
       - name: Release Windows
         if: matrix.os == 'windows-2022'
         uses: ncipollo/release-action@v1
@@ -283,7 +273,7 @@ jobs:
           makeLatest: false
           tag: ${{ steps.get-tag.outputs.tag }}
           bodyFile: .release-body.md
-          artifacts: "dist/*.exe,dist/latest*.yml,dist/*.blockmap,dist/hotpatch-base-*.json,dist/hotpatch-runtime-*.zip"
+          artifacts: "dist/*.exe,dist/latest*.yml,dist/*.blockmap"
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Release Mac
@@ -295,7 +285,7 @@ jobs:
           makeLatest: false
           tag: ${{ steps.get-tag.outputs.tag }}
           bodyFile: .release-body.md
-          artifacts: "dist/*.zip,dist/*.dmg,dist/latest*.yml,dist/*.blockmap,dist/hotpatch-base-*.json"
+          artifacts: "dist/*.zip,dist/*.dmg,dist/latest*.yml,dist/*.blockmap"
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload macOS legacy DMG aliases

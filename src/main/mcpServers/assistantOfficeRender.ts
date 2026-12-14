@@ -33,10 +33,12 @@ export function recalculateWorkbook(buffer: Buffer, mode: RenderValidationMode) 
 }
 
 // Never enable macros, refresh links, or open an embedded executable in an unattended host.
-function passivePackage(buffer: Buffer) {
+export function passivePackage(buffer: Buffer) {
   const entries = new AdmZip(buffer).getEntries()
   if (entries.length > 5000 || entries.reduce((n, e) => n + e.header.size, 0) > 64 * 1024 * 1024) return false
   return entries.every((entry) => {
+    // pptxgenjs emits empty container directories even when the deck has no objects.
+    if (entry.header.size === 0 && (entry.isDirectory || entry.entryName.endsWith('/'))) return true
     if (
       !/\/printerSettings\/printerSettings\d+\.bin$/i.test(entry.entryName) &&
       /(?:\.bin$|macrosheets\/|externalLinks\/|connections\.xml|queryTables\/|activeX\/|embeddings\/)/i.test(

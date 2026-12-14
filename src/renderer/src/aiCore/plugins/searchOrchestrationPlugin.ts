@@ -305,19 +305,16 @@ export const searchOrchestrationPlugin = (
         // 🌐 网络搜索工具配置
         delete params.tools.builtin_web_search
         const { query, hasAttachment } = chatSearchInput(userMessages[context.requestId], uiMessage)
-        if (
-          assistant.webSearchProviderId &&
-          assistant.enableWebSearch !== false &&
-          !shouldSuppressAutoWebSearch(query, hasAttachment)
-        ) {
+        if (assistant.webSearchProviderId && assistant.enableWebSearch !== false) {
+          const blocked = shouldSuppressAutoWebSearch(query, hasAttachment)
           params.tools.builtin_web_search = webSearchToolWithPreExtractedKeywords(
             assistant.webSearchProviderId,
-            { question: [query] },
+            { question: [query], ...(blocked ? { blocked } : {}) },
             context.requestId,
             provider
           )
           const guidance =
-            'Use builtin_web_search only for current information, external fact checking or explicit search requests. Extract one concise public query without private data or chat history. Answer common knowledge, reasoning, creative writing and coding directly when reliable. Cite sources with [1], [2] and state when results are missing or incomplete.'
+            'Use builtin_web_search only for current information, external fact checking or explicit search requests. Never search for greetings, private or local data, or when the user opts out. For today, latest, current or recent queries, anchor the query to the supplied current date, never invent a past date, and verify publication and effective dates before answering. Extract one concise public query without private data or chat history. Answer common knowledge, reasoning, creative writing and coding directly when reliable. Cite sources with [1], [2] and state when results are missing or incomplete.'
           params.system =
             typeof params.system === 'string'
               ? `${params.system}\n\n${guidance}`.trim()

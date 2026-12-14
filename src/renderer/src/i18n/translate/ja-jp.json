@@ -2576,34 +2576,6 @@
     },
     "title": "トピック検索"
   },
-  "hotpatch": {
-    "check": "パッチを確認",
-    "description": "バックグラウンドで確認し、次回起動時に適用します。実行中のタスクは中断しません。",
-    "disable": "パッチを一時停止",
-    "disableConfirm": "次回起動時に内蔵画面を使い、パッチのダウンロードを停止しますか？",
-    "enable": "パッチ更新を再開",
-    "nextStartup": "次回起動時に適用：{{patch}}",
-    "requestFailed": "パッチの状態を取得できません。",
-    "rescue": {
-      "description": "画面パッチを起動できませんでした。会話、ファイル、設定は保持されています。内蔵画面で再起動してください。",
-      "export": "起動診断をエクスポート",
-      "exportFailed": "起動診断パッケージを保存できませんでした。別の保存先を選択してください。",
-      "restart": "内蔵画面で再起動",
-      "title": "画面の復旧"
-    },
-    "safeFallback": "現在の正常な画面を維持しています。",
-    "status": {
-      "active": "パッチ適用済み",
-      "builtin": "内蔵画面",
-      "checking": "確認中",
-      "disabled": "一時停止中",
-      "pending": "次回起動を待機",
-      "recovering": "復旧中",
-      "unavailable": "未有効化"
-    },
-    "testCode": "テスト配信コード（任意）",
-    "title": "画面パッチ"
-  },
   "html_artifacts": {
     "capture": {
       "label": "ページをキャプチャ",

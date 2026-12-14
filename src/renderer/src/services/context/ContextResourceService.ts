@@ -669,15 +669,19 @@ const RESOURCE_TRUNCATION_MARKER = '\n[本段资料因最终上下文预算已�
  */
 export function fitResourceSearchContextToTokenBudget(
   results: ContextResourceSearchResult[],
-  tokenBudget: number
+  tokenBudget: number,
+  byteBudget = Infinity
 ): string {
   const limit = Math.max(0, Math.floor(tokenBudget))
+  const fits = (text: string) =>
+    approximateTokenSize(text) <= limit &&
+    (!Number.isFinite(byteBudget) || new TextEncoder().encode(text).length <= byteBudget)
   if (limit === 0 || results.length === 0) return ''
 
   const selected: ContextResourceSearchResult[] = []
   for (const result of results) {
     const candidate = [...selected, result]
-    if (approximateTokenSize(formatResourceSearchContext(candidate)) <= limit) {
+    if (fits(formatResourceSearchContext(candidate))) {
       selected.push(result)
       continue
     }
@@ -701,7 +705,7 @@ export function fitResourceSearchContextToTokenBudget(
             metadata: { ...result.chunk.metadata, truncatedForBudget: true }
           }
         }
-        if (approximateTokenSize(formatResourceSearchContext([truncated])) <= limit) {
+        if (fits(formatResourceSearchContext([truncated]))) {
           best = truncated
           low = middle + 1
         } else {
@@ -714,4 +718,9 @@ export function fitResourceSearchContextToTokenBudget(
   }
 
   return formatResourceSearchContext(selected)
+}
+
+// Include wrappers and locators in the byte cap. Leave space for the actual follow-up.
+export function fitAssistantResourceContext(results: ContextResourceSearchResult[]) {
+  return fitResourceSearchContextToTokenBudget(results, 1024, 4096)
 }

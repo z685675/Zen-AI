@@ -6,7 +6,7 @@ import { app, ipcMain, net, session } from 'electron'
 
 import { getClientConnectionRouter } from '../ClientConnectionService'
 import { recordMainDiagnostic } from '../DiagnosticEvidenceService'
-import { trustedHotpatchFrame } from '../hotpatch/security'
+import { trustedRendererFrame } from '../trustedRendererFrame'
 import { installClientConnectionRouter } from './apiFetch'
 import { ModelTransportBroker } from './broker'
 import { modelApiTransport } from './transport'
@@ -54,7 +54,7 @@ export function registerModelTransportIpc() {
       event.sender.isDestroyed() ||
       event.sender.session !== session.defaultSession ||
       event.senderFrame !== event.sender.mainFrame ||
-      !(developmentFrame || trustedHotpatchFrame(event, path.resolve(__dirname, '../renderer')))
+      !(developmentFrame || trustedRendererFrame(event, path.resolve(__dirname, '../renderer')))
     )
       throw new Error('Invalid model transport sender')
     if (!owners.has(event.sender)) {

@@ -1,6 +1,6 @@
 import { AgentWorkspaceContext, useAgentWorkspace } from '@renderer/context/AgentWorkspaceProvider'
 import { getLegacyConversationPath, LEGACY_CONVERSATIONS_PATH } from '@renderer/utils/legacyConversations'
-import { DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
+import { DEFAULT_DSH_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { type ReactNode, useReducer } from 'react'
 import { MemoryRouter, Navigate, Route, Routes } from 'react-router-dom'
@@ -200,6 +200,16 @@ afterEach(() => {
 })
 
 describe('old conversations in Smart Assistant', () => {
+  it('opens a retired preview without offering execution or deletion', async () => {
+    const target = { agentId: DEFAULT_DSH_AGENT_ID, sessionId: 'old-archived' }
+    mocks.legacySessions = [{ id: target.sessionId, agent_id: target.agentId, name: 'Retired history' }]
+    renderAssistant(getLegacyConversationPath(target))
+    expect(await screen.findByText('Original messages from old-archived')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'assistant_transition.continue' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /agent.session.delete/ })).not.toBeInTheDocument()
+    expect(mocks.setActiveAgentId).not.toHaveBeenCalled()
+  })
+
   it('opens a flat list of active and archived legacy conversations and reads original history without a model', async () => {
     renderAssistant()
     expect(screen.getByText('Configure a model')).toBeInTheDocument()

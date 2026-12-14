@@ -278,9 +278,7 @@ it.each(['#VALUE!', '#REF!', '#NAME?', '#DIV/0!', '#N/A', '#NUM!'])(
 )
 it('detects a missing worksheet and a static total', async () => {
   await expect(check('report.xlsx', workbook('<f>missing!B1+1</f><v>1</v>'))).rejects.toThrow('missing sheet')
-  const result = await check('report.xlsx', workbook('<v>10</v>'))
-  expect(result.warnings.join(' ')).toContain('Static total without a formula')
-  expect(result.verification?.details.formula_cells).toBe(0)
+  await expect(check('report.xlsx', workbook('<v>10</v>'))).rejects.toThrow(/B3.*static_total/)
 })
 it('rereads a separately recalculated workbook, never trusting the input cache', async () => {
   const buffer = workbook('<f>1+2</f><v>3</v>')
@@ -315,8 +313,8 @@ it.each([
   {
     name: 'Records',
     rows: [
-      ['Store', 'Amount'],
-      ['合计', 100]
+      ['Store', '应收'],
+      ['A', 100]
     ],
     flag: true
   },
@@ -366,4 +364,70 @@ it.each([
   const result = await verifyGeneratedOutput({ format: 'xlsx', buffer, renderValidation: 'skip' })
   expect(Boolean(result.details.static_summary_without_formulas)).toBe(flag)
   expect(result.warnings.some((w) => w.includes('static_summary_without_formulas'))).toBe(flag)
+})
+
+it('allows the empty PowerPoint embeddings directory but rejects real objects', async () => {
+  const ppt = new PptxGenJS()
+  ppt.addSlide().addText('Report')
+  const original = (await ppt.write({ outputType: 'nodebuffer' })) as Buffer
+  const zip = new AdmZip(original)
+  expect(zip.getEntry('ppt/embeddings/')?.isDirectory).toBe(true)
+  expect(office.passivePackage(original)).toBe(true)
+  zip.addFile('ppt/embeddings/oleObject1.bin', Buffer.from('object'))
+  expect(office.passivePackage(zip.toBuffer())).toBe(false)
+})
+
+describe('financial columns remain linked even alongside auxiliary formulas', () => {
+  const header = ['项目', '单价（元）', '数量', '实际支出（元）', '占比']
+  const ratio = { formula: 'D2/100', result: 0.2 }
+  const linked = { formula: 'B2*C2', result: 20 }
+  function check(rows: (string | number | typeof linked)[][]) {
+    const buffer = createXlsxBuffer({ sheets: [{ name: 'Records', rows }] }, [], 'Records')
+    return verifyGeneratedOutput({ format: 'xlsx', buffer, renderValidation: 'skip' })
+  }
+  it('detects XML character references emitted by Python spreadsheets', async () => {
+    const buffer = createXlsxBuffer(
+      { sheets: [{ name: 'Records', rows: [header, ['A', 10, 2, 20, ratio]] }] },
+      [],
+      'Records'
+    )
+    const zip = new AdmZip(buffer)
+    for (const part of ['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml']) {
+      if (!zip.getEntry(part)) continue
+      zip.updateFile(
+        part,
+        Buffer.from(zip.readAsText(part).replace(/[\u0080-\u{10FFFF}]/gu, (char) => '&#' + char.codePointAt(0) + ';'))
+      )
+    }
+    await expect(
+      verifyGeneratedOutput({ format: 'xlsx', buffer: zip.toBuffer(), renderValidation: 'skip' })
+    ).rejects.toThrow(/D2.*static_amount_column/)
+  })
+  it('blocks a mostly fixed amount column despite linked ratios', async () => {
+    await expect(
+      check([header, ['A', 10, 2, linked, ratio], ...Array.from({ length: 4 }, () => ['B', 10, 2, 20, ratio])])
+    ).rejects.toThrow(/D3.*static_amount_column/)
+  })
+  it('blocks static numeric totals alongside linked percentages and without formulas', async () => {
+    await expect(check([header, ['A', 10, 2, linked, ratio], ['合计', '', '', 20, ratio]])).rejects.toThrow(
+      /D3.*static_total/
+    )
+    await expect(
+      check([
+        ['Store', 'Amount'],
+        ['合计', 100]
+      ])
+    ).rejects.toThrow('static_total')
+  })
+  it('accepts linked amounts, linked totals and plain records', async () => {
+    await expect(
+      check([header, ['A', 10, 2, linked, ratio], ['合计', '', '', { formula: 'SUM(D2:D2)', result: 20 }]])
+    ).resolves.toBeDefined()
+    await expect(
+      check([
+        ['项目', '数量', '金额'],
+        ['A', 2, 20]
+      ])
+    ).resolves.toBeDefined()
+  })
 })

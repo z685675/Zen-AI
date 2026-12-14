@@ -16,8 +16,6 @@ import iconPath from '../../../build/icon.png?asset'
 import { titleBarOverlayDark, titleBarOverlayLight } from '../config'
 import { configManager } from './ConfigManager'
 import { contextMenu } from './ContextMenu'
-import { hotpatchWindowPreferences } from './hotpatch/security'
-import { hotpatchService } from './hotpatch/service'
 import { isSafeExternalUrl } from './security'
 import { initSessionUserAgent } from './WebviewService'
 
@@ -104,10 +102,9 @@ export class WindowService {
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
         sandbox: false,
-        webSecurity: false,
+        webSecurity: app.isPackaged,
         webviewTag: true,
-        allowRunningInsecureContent: true,
-        ...hotpatchWindowPreferences(hotpatchService.secure),
+        allowRunningInsecureContent: !app.isPackaged,
         zoomFactor: configManager.getZoomFactor(),
         backgroundThrottling: false
       }
@@ -155,10 +152,6 @@ export class WindowService {
 
   private setupMainWindowMonitor(mainWindow: BrowserWindow) {
     mainWindow.webContents.on('render-process-gone', (_, details) => {
-      if (hotpatchService.guardingStartup) {
-        void hotpatchService.failStartup('renderer-crashed')
-        return
-      }
       logger.error(`Renderer process crashed with: ${JSON.stringify(details)}`)
       const currentTime = Date.now()
       const lastCrashTime = this.lastRendererProcessCrashTime
@@ -193,7 +186,7 @@ export class WindowService {
       })
     }
 
-    if (hotpatchService.secure) {
+    if (app.isPackaged) {
       mainWindow.webContents.on('will-attach-webview', (_event, preferences) => {
         // Remote mini-apps never inherit the full desktop bridge.
         delete preferences.preload
@@ -575,8 +568,7 @@ export class WindowService {
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
         sandbox: false,
-        webSecurity: false,
-        ...hotpatchWindowPreferences(hotpatchService.secure),
+        webSecurity: app.isPackaged,
         webviewTag: false
       }
     })

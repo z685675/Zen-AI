@@ -51,7 +51,6 @@ files:
   - "!out/main/*smoke*"
   - "!out/lab{,/**}"
   - "!out/lab-base{,/**}"
-  - "!out/hotpatch-acceptance{,/**}"
   - "!.swc"
   - "!.bin"
   - "!._*"

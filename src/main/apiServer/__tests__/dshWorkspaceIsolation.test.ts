@@ -3,7 +3,10 @@ import type { Server } from 'node:http'
 import { DEFAULT_DSH_AGENT_ID } from '@shared/config/agents'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ ensureOpenCode: vi.fn() }))
+const state = vi.hoisted(() => ({ ensureOpenCode: vi.fn(), history: vi.fn() }))
+vi.mock('@main/services/agents/services/SessionService', () => ({
+  sessionService: { getDshHistorySession: state.history }
+}))
 vi.mock('@main/services/agents/services/opencode/builtin', () => ({ ensureOpenCodeAgent: state.ensureOpenCode }))
 vi.mock('@main/services/LoggerService', () => ({
   loggerService: { withContext: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }
@@ -62,4 +65,14 @@ describe('retired DSH API isolation', () => {
       expect(await response.json()).toMatchObject({ error: { code: 'workspace_mismatch' } })
     }
   })
+})
+
+it('serves only a stored legacy preview, never an executable workspace', async () => {
+  const url = baseUrl + '/agents/' + DEFAULT_DSH_AGENT_ID + '/sessions/s'
+  state.history.mockResolvedValueOnce({ id: 's', agent_id: DEFAULT_DSH_AGENT_ID })
+  expect(await (await fetch(url)).json()).toMatchObject({ id: 's', agent_id: DEFAULT_DSH_AGENT_ID })
+  expect((await fetch(url)).status).toBe(404)
+  for (const method of ['POST', 'PATCH', 'DELETE']) expect((await fetch(url, { method })).status).toBe(404)
+  expect((await fetch(baseUrl + '/new-assistant/agents/' + DEFAULT_DSH_AGENT_ID + '/sessions/s')).status).toBe(404)
+  expect(state.history).toHaveBeenCalledTimes(2)
 })

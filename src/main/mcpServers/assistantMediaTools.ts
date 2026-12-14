@@ -64,7 +64,7 @@ export const assistantMediaTools: Tool[] = [
   {
     name: 'inline_three',
     description:
-      'Embed offline THREE and THREE.OrbitControls at one <!--ZEN_THREE--> before scene code. Saves a new standalone HTML. Check with validate_file.',
+      'Embed offline THREE (THREE.OrbitControls, THREE.RoomEnvironment, THREE.PMREMGenerator, THREE.EffectComposer, THREE.RenderPass, THREE.UnrealBloomPass, THREE.OutputPass, THREE.GLTFLoader for embedded GLB/glTF) at one <!--ZEN_THREE--> before scene code. Saves a new standalone HTML. Check with validate_file.',
     inputSchema: {
       type: 'object',
       properties: { html_path: pathField, output_path: pathField },

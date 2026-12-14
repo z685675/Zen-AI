@@ -1,4 +1,4 @@
-import { isNewAssistantAgentId } from '@shared/config/agents'
+import { DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
 
 export const LEGACY_CONVERSATIONS_PATH = '/new-assistant?history=legacy'
 
@@ -13,7 +13,13 @@ export function readLegacyConversation(query: URLSearchParams): LegacyConversati
   const agentId = query.get('agent')
   const sessionId = query.get('session')
   const validId = /^[\w-]+$/
-  if (!agentId || !sessionId || isNewAssistantAgentId(agentId) || !validId.test(agentId) || !validId.test(sessionId)) {
+  if (
+    !agentId ||
+    !sessionId ||
+    agentId === DEFAULT_OPENCODE_AGENT_ID ||
+    !validId.test(agentId) ||
+    !validId.test(sessionId)
+  ) {
     return undefined
   }
   return { agentId, sessionId }

@@ -18,7 +18,6 @@ import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 import { SettingContainer, SettingDivider, SettingGroup, SettingRow, SettingTitle } from '.'
-import HotpatchSettings from './HotpatchSettings'
 import ReleaseHistoryModal from './ReleaseHistoryModal'
 
 const AboutSettings: FC = () => {
@@ -189,7 +188,6 @@ const AboutSettings: FC = () => {
       </SettingGroup>
 
       <SettingGroup theme={theme}>
-        <HotpatchSettings />
         <SettingDivider />
         <SettingRow>
           <SettingRowTitle>

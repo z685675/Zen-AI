@@ -2576,34 +2576,6 @@
     },
     "title": "Themensuche"
   },
-  "hotpatch": {
-    "check": "Patches prüfen",
-    "description": "Prüfung im Hintergrund, Anwendung beim nächsten normalen Start. Laufende Aufgaben bleiben ungestört.",
-    "disable": "Patches pausieren",
-    "disableConfirm": "Beim nächsten Start die integrierte Oberfläche verwenden und Patch-Downloads pausieren?",
-    "enable": "Patches fortsetzen",
-    "nextStartup": "Nächster Start: {{patch}}",
-    "requestFailed": "Patch-Status derzeit nicht verfügbar.",
-    "rescue": {
-      "description": "Der Oberflächen-Patch konnte nicht starten. Gespräche, Dateien und Einstellungen bleiben erhalten. Starten Sie mit der integrierten Oberfläche neu.",
-      "export": "Startdiagnose exportieren",
-      "exportFailed": "Das Startdiagnosepaket konnte nicht gespeichert werden. Bitte wählen Sie einen neuen Speicherort.",
-      "restart": "Mit integrierter Oberfläche neu starten",
-      "title": "Oberfläche wiederherstellen"
-    },
-    "safeFallback": "Die funktionierende Oberfläche bleibt erhalten.",
-    "status": {
-      "active": "Patch aktiv",
-      "builtin": "Integrierte Oberfläche",
-      "checking": "Wird geprüft",
-      "disabled": "Pausiert",
-      "pending": "Bereit für nächsten Start",
-      "recovering": "Wiederherstellung",
-      "unavailable": "Nicht aktiviert"
-    },
-    "testCode": "Testfreigabecode (optional)",
-    "title": "Oberflächen-Patches"
-  },
   "html_artifacts": {
     "capture": {
       "label": "Seite erfassen",

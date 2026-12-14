@@ -84,11 +84,7 @@ export class ProxyManager {
   private async setSessionsProxy(config: ProxyConfig): Promise<void> {
     // The assistant browser owns persist:default/private and explicitly follows
     // the system network. API proxy choices must not override those sessions.
-    const sessions = [
-      session.defaultSession,
-      session.fromPartition('persist:webview'),
-      session.fromPartition('zen-hotpatch-download')
-    ]
+    const sessions = [session.defaultSession, session.fromPartition('persist:webview')]
     await Promise.all(sessions.map((session) => session.setProxy(config)))
 
     void app.setProxy(config)

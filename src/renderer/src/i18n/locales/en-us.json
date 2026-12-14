@@ -2764,34 +2764,6 @@
     },
     "title": "Topics Search"
   },
-  "hotpatch": {
-    "check": "Check patches",
-    "description": "Checked and applied on the next normal startup. Running tasks are not interrupted.",
-    "disable": "Pause patches",
-    "disableConfirm": "Use the bundled interface on the next startup and pause patch downloads?",
-    "enable": "Resume patches",
-    "nextStartup": "Next startup: {{patch}}",
-    "requestFailed": "Unable to check patch status.",
-    "rescue": {
-      "description": "The interface patch did not finish starting. Your conversations, files and settings are preserved. Restart with the bundled interface to continue.",
-      "export": "Export startup diagnostics",
-      "exportFailed": "Could not save the startup diagnostic package. Please choose a new file location.",
-      "restart": "Restart with bundled interface",
-      "title": "Interface recovery"
-    },
-    "safeFallback": "The current working interface is kept.",
-    "status": {
-      "active": "Patch active",
-      "builtin": "Bundled interface",
-      "checking": "Checking",
-      "disabled": "Paused",
-      "pending": "Ready for next startup",
-      "recovering": "Recovering",
-      "unavailable": "Not enabled"
-    },
-    "testCode": "Test rollout code (optional)",
-    "title": "Interface patches"
-  },
   "html_artifacts": {
     "capture": {
       "label": "Capture Page",

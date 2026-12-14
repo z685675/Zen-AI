@@ -2764,34 +2764,6 @@
     },
     "title": "搜尋話題"
   },
-  "hotpatch": {
-    "check": "檢查修補",
-    "description": "背景檢查並於下次正常啟動時套用，不會中斷執行中的任務。",
-    "disable": "暫停修補",
-    "disableConfirm": "下次啟動使用內建介面，並暫停下載修補？",
-    "enable": "恢復補丁更新",
-    "nextStartup": "下次啟動套用：{{patch}}",
-    "requestFailed": "暫時無法取得修補狀態。",
-    "rescue": {
-      "description": "介面修補未能完成啟動。你的對話、檔案和設定均已保留，可重新啟動並使用內建介面繼續。",
-      "export": "匯出啟動診斷包",
-      "exportFailed": "無法儲存啟動診斷包，請選擇新的儲存位置。",
-      "restart": "使用內建介面重新啟動",
-      "title": "介面復原"
-    },
-    "safeFallback": "已保留目前可用介面。",
-    "status": {
-      "active": "修補已套用",
-      "builtin": "內建介面",
-      "checking": "正在檢查",
-      "disabled": "已暫停",
-      "pending": "等待下次啟動",
-      "recovering": "正在復原",
-      "unavailable": "未啟用"
-    },
-    "testCode": "測試投放碼（選填）",
-    "title": "介面修補"
-  },
   "html_artifacts": {
     "capture": {
       "label": "擷取頁面",

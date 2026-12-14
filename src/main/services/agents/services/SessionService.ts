@@ -627,6 +627,40 @@ export class SessionService extends BaseService {
     return await this.getSession(agentId, session.id)
   }
 
+  // Do not repair, provision, enumerate tools or resolve paths for a retired workspace.
+  private archiveView(row: typeof sessionsTable.$inferSelect): GetAgentSessionResponse {
+    // Retired configuration.agent_runtime is not a valid current runtime. Never
+    // expose old tool grants, instructions or workspace paths in the preview.
+    const { id, agent_id, agent_type, name, model, is_pinned, is_archived, created_at, updated_at } = row
+    if (agent_type !== 'claude-code') throw new Error('Unexpected stored session type')
+    return {
+      id,
+      agent_id,
+      agent_type,
+      name: name ?? undefined,
+      model,
+      is_pinned,
+      is_archived,
+      created_at,
+      updated_at,
+      accessible_paths: [],
+      tools: [],
+      allowed_tools: [],
+      slash_commands: []
+    }
+  }
+
+  async getDshHistorySession(id: string) {
+    if (!/^[\w-]+$/.test(id)) return null
+    const database = await this.getDatabase()
+    const [row] = await database
+      .select()
+      .from(sessionsTable)
+      .where(and(eq(sessionsTable.id, id), eq(sessionsTable.agent_id, DEFAULT_DSH_AGENT_ID)))
+      .limit(1)
+    return row ? this.archiveView(row) : null
+  }
+
   async getSession(agentId: string, id: string): Promise<GetAgentSessionResponse | null> {
     if (agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
     const database = await this.getDatabase()
@@ -673,7 +707,7 @@ export class SessionService extends BaseService {
 
   async listSessions(
     agentId?: string,
-    options: ListOptions = {}
+    options: ListOptions & { includeRetiredHistory?: boolean } = {}
   ): Promise<{ sessions: AgentSessionEntity[]; total: number }> {
     if (agentId === DEFAULT_DSH_AGENT_ID || options.workspace === 'dsh') assertDshPreviewUnlocked()
     // Build where conditions
@@ -687,7 +721,8 @@ export class SessionService extends BaseService {
       whereConditions.push(eq(sessionsTable.agent_id, DEFAULT_DSH_AGENT_ID))
     } else if (options.workspace === 'legacy') {
       whereConditions.push(sql`${sessionsTable.agent_id} <> ${DEFAULT_OPENCODE_AGENT_ID}`)
-      whereConditions.push(sql`${sessionsTable.agent_id} <> ${DEFAULT_DSH_AGENT_ID}`)
+      if (!options.includeRetiredHistory || agentId)
+        whereConditions.push(sql`${sessionsTable.agent_id} <> ${DEFAULT_DSH_AGENT_ID}`)
     } else if (agentId !== DEFAULT_DSH_AGENT_ID) {
       whereConditions.push(sql`${sessionsTable.agent_id} <> ${DEFAULT_DSH_AGENT_ID}`)
     }
@@ -737,6 +772,7 @@ export class SessionService extends BaseService {
 
     const sessions = await Promise.all(
       result.map(async (row) => {
+        if (row.agent_id === DEFAULT_DSH_AGENT_ID && options.includeRetiredHistory) return this.archiveView(row)
         const session = this.deserializeJsonFields(row) as GetAgentSessionResponse
         return this.repairSessionAccessiblePaths(database, session)
       })
@@ -744,6 +780,7 @@ export class SessionService extends BaseService {
 
     await Promise.all(
       sessions.map(async (session) => {
+        if (session.agent_id === DEFAULT_DSH_AGENT_ID && options.includeRetiredHistory) return
         const { tools, legacyIdMap } = await this.listMcpTools(session.agent_type, session.mcps)
         session.tools = tools
         session.allowed_tools = this.normalizeAllowedTools(session.allowed_tools, session.tools, legacyIdMap)

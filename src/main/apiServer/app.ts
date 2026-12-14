@@ -1,5 +1,6 @@
 import { apiLogger } from '@main/apiServer/logging'
 import { ensureOpenCodeAgent } from '@main/services/agents/services/opencode/builtin'
+import { sessionService } from '@main/services/agents/services/SessionService'
 import { DEFAULT_DSH_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
 import cors from 'cors'
 import express from 'express'
@@ -213,6 +214,19 @@ apiRouter.use(
   },
   agentsRoutes
 )
+// Legacy viewer only. Never pass a retired ID to the normal workspace handlers.
+apiRouter.get('/agents/' + DEFAULT_DSH_AGENT_ID + '/sessions/:sessionId', async (req, res, next) => {
+  try {
+    const session = await sessionService.getDshHistorySession(req.params.sessionId)
+    if (!session) {
+      res.status(404).json({ error: { code: 'workspace_mismatch', message: 'Session not found' } })
+      return
+    }
+    res.json(session)
+  } catch (error) {
+    next(error)
+  }
+})
 apiRouter.use(
   '/agents',
   (req, res, next) => {

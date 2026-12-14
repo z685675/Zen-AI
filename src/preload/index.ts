@@ -51,7 +51,6 @@ import type {
 } from '@shared/desktopControl'
 import type { ExternalAppInfo } from '@shared/externalApp/types'
 import type { FilePathCheck } from '@shared/filePathStatus'
-import { HOTPATCH_IPC, type HotpatchStatus } from '@shared/hotpatch'
 import { IpcChannel } from '@shared/IpcChannel'
 import type { ManagedSearchRequest, ManagedSearchResponse } from '@shared/managedSearch'
 import { MODEL_CAPACITY_IPC, type ModelCapacityCatalog } from '@shared/modelCapacity'
@@ -198,14 +197,6 @@ const api = {
     pull: (id) => ipcRenderer.invoke(MODEL_TRANSPORT_IPC.pull, id),
     cancel: (id, reason) => ipcRenderer.invoke(MODEL_TRANSPORT_IPC.cancel, id, reason)
   } satisfies ModelTransportBridge,
-  hotpatch: {
-    status: (): Promise<HotpatchStatus> => ipcRenderer.invoke(HOTPATCH_IPC.status),
-    startup: (): Promise<string | null> => ipcRenderer.invoke(HOTPATCH_IPC.startup),
-    healthy: (challenge: string): Promise<boolean> => ipcRenderer.invoke(HOTPATCH_IPC.healthy, challenge),
-    check: (testCode?: string): Promise<HotpatchStatus> => ipcRenderer.invoke(HOTPATCH_IPC.check, testCode),
-    disable: (): Promise<HotpatchStatus> => ipcRenderer.invoke(HOTPATCH_IPC.disable),
-    enable: (): Promise<HotpatchStatus> => ipcRenderer.invoke(HOTPATCH_IPC.enable)
-  },
   imageCanvas: {
     open: (input: ImageCanvasOpen): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('image-canvas:control', 'open', input),

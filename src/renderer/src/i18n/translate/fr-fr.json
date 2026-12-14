@@ -2576,34 +2576,6 @@
     },
     "title": "Recherche de sujets"
   },
-  "hotpatch": {
-    "check": "Vérifier les correctifs",
-    "description": "Vérifiés en arrière-plan et appliqués au prochain démarrage, sans interrompre les tâches.",
-    "disable": "Suspendre les correctifs",
-    "disableConfirm": "Utiliser l’interface intégrée au prochain démarrage et suspendre les téléchargements ?",
-    "enable": "Reprendre les correctifs",
-    "nextStartup": "Prochain démarrage : {{patch}}",
-    "requestFailed": "État des correctifs indisponible.",
-    "rescue": {
-      "description": "Le correctif n’a pas pu démarrer. Vos conversations, fichiers et paramètres sont conservés. Redémarrez avec l’interface intégrée.",
-      "export": "Exporter le diagnostic de démarrage",
-      "exportFailed": "Impossible d’enregistrer le diagnostic de démarrage. Choisissez un nouvel emplacement.",
-      "restart": "Redémarrer avec l’interface intégrée",
-      "title": "Restaurer l’interface"
-    },
-    "safeFallback": "L’interface fonctionnelle est conservée.",
-    "status": {
-      "active": "Correctif actif",
-      "builtin": "Interface intégrée",
-      "checking": "Vérification",
-      "disabled": "Suspendu",
-      "pending": "Prêt pour le prochain démarrage",
-      "recovering": "Restauration",
-      "unavailable": "Non activé"
-    },
-    "testCode": "Code de déploiement test (facultatif)",
-    "title": "Correctifs d’interface"
-  },
   "html_artifacts": {
     "capture": {
       "label": "Capturer la page",

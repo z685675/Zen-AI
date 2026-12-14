@@ -42,6 +42,7 @@ import type { ProviderCapabilities } from '../types'
 import { setupToolsConfig } from '../utils/mcp'
 import { buildProviderOptions } from '../utils/options'
 import { buildProviderBuiltinWebSearchConfig } from '../utils/websearch'
+import { chatDatePrompt } from './chatDatePrompt'
 import { sanitizeProviderParameters } from './customParameterPolicy'
 import { addAnthropicHeaders } from './header'
 import { getMaxTokens, getTemperature, getTopP } from './modelParameters'
@@ -245,6 +246,10 @@ export async function buildStreamTextParams(
     params.messages = appendTextToLastUserMessage(params.messages, `<current-time>${time}</current-time>`)
   }
 
+  if (options.stableSystemTime) {
+    // The ordinary chat path includes models without tool support. Keep the prefix stable until local midnight.
+    systemPrompt = [systemPrompt, chatDatePrompt()].filter(Boolean).join('\n\n')
+  }
   if (systemPrompt) {
     params.system = systemPrompt
   }

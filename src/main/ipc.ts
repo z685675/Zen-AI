@@ -380,9 +380,10 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
 
   ipcMain.handle(
     IpcChannel.AgentMessage_GetHistory,
-    async (_event, { sessionId }: { sessionId: string }): Promise<AgentPersistedMessage[]> => {
+    async (event, { sessionId }: { sessionId: string }): Promise<AgentPersistedMessage[]> => {
       try {
-        return await agentMessageRepository.getSessionHistory(sessionId)
+        const preview = isMainFrame(event, getMainWindow()) ? 'read-only-preview' : undefined
+        return await agentMessageRepository.getSessionHistory(sessionId, preview)
       } catch (error) {
         logger.error('Failed to get agent session history', error as Error)
         throw error

@@ -24,7 +24,7 @@ Drafts, prereleases and records without a publication date are excluded.
 
 Installer CI fetches the latest published history into the ignored file
 `resources/release-history.generated.json` before building. This avoids modifying
-the release commit or invalidating the hotpatch baseline. Only the installed
+the release commit. Only the installed
 version may use its Markdown file as an explicitly labelled offline fallback;
 other unpublished Markdown versions do not appear in the browser.
 

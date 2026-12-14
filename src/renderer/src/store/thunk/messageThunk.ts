@@ -32,7 +32,7 @@ import { clearContextCheckpoint, clearContextUserMemory } from '@renderer/servic
 import {
   deleteContextResources,
   deleteContextResourcesForMessages,
-  fitResourceSearchContextToTokenBudget,
+  fitAssistantResourceContext,
   listContextResources,
   saveTextContextResource,
   searchContextResources
@@ -195,7 +195,7 @@ const AGENT_RECOVERY_CONTEXT_TOKEN_BUDGET = 64_000
 const AGENT_SESSION_REASONING_EFFORT_CACHE_TTL = 24 * 60 * 60 * 1000
 const AGENT_LARGE_RESULT_TOKEN_THRESHOLD = 16_000
 const AGENT_RESOURCE_RETRIEVAL_MAX_INPUT_TOKENS = 64_000
-const AGENT_RESOURCE_RETRIEVAL_TOKEN_BUDGET = 12_000
+const AGENT_RESOURCE_RETRIEVAL_TOKEN_BUDGET = 1_024
 
 const agentSessionRenameLocks = new Set<string>()
 const dbFacade = DbService.getInstance()
@@ -1562,10 +1562,7 @@ const fetchAndProcessAgentResponseImpl = async (
           tokenBudget: AGENT_RESOURCE_RETRIEVAL_TOKEN_BUDGET
         })
         recordContextRetrieval(topicId, resourceResults.length)
-        const resourceContext = fitResourceSearchContextToTokenBudget(
-          resourceResults,
-          AGENT_RESOURCE_RETRIEVAL_TOKEN_BUDGET
-        )
+        const resourceContext = fitAssistantResourceContext(resourceResults)
         if (resourceContext) {
           requestContent = `${resourceContext}\n\n<current-user-request>\n${rawRequestContent}\n</current-user-request>`
         }

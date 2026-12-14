@@ -56,7 +56,6 @@ import storeSyncService from './services/StoreSyncService'
 import { TrayService } from './services/TrayService'
 import { versionService } from './services/VersionService'
 import { windowService } from './services/WindowService'
-import { hotpatchService } from './services/hotpatch/service'
 import { initWebviewHotkeys } from './services/WebviewService'
 import { runAsyncFunction } from './utils'
 import { isOvmsSupported } from './services/OvmsManager'
@@ -131,7 +130,7 @@ app.on('web-contents-created', (_, webContents) => {
       const guest = details.webContents
       const owner = windowService.getMainWindow()
       if (
-        !hotpatchService.secure &&
+        !app.isPackaged &&
         guest?.getType() === 'webview' &&
         owner &&
         !owner.isDestroyed() &&
@@ -204,8 +203,6 @@ if (!app.requestSingleInstanceLock()) {
     const { BackupManager } = await import('./services/BackupManager')
     await BackupManager.handleStartupRestore()
 
-    await hotpatchService.prepare()
-
     nodeTraceService.init()
     powerMonitorService.init()
     analyticsService.init()
@@ -213,7 +210,6 @@ if (!app.requestSingleInstanceLock()) {
     const bindWindowIpc = await registerIpc(app)
     registerSessionStreamIpc()
     windowService.setMainWindowInitializer((window) => {
-      hotpatchService.bindWindow(window)
       reduxService.bindWindow(window)
       storeSyncService.bindMainWindow(window)
       bindWindowIpc(window)
@@ -257,7 +253,6 @@ if (!app.requestSingleInstanceLock()) {
       // Built-in model selection reads providers from the persisted renderer store.
       // Wait for rehydration so a slow startup cannot silently skip model migration.
       await reduxService.waitUntilReady()
-      if (!(await hotpatchService.startupReady)) return
 
       // Initialize built-in skills and agents (sequential to avoid SQLITE_BUSY)
       // TODO: v2 lifecycle

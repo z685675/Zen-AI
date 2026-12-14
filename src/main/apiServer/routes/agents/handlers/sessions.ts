@@ -451,6 +451,7 @@ export const listAllSessions = async (req: Request, res: Response): Promise<Resp
 
     const result = await sessionService.listSessions(undefined, {
       workspace: res.locals.agentWorkspace ?? 'legacy',
+      includeRetiredHistory: !res.locals.agentWorkspace,
       limit,
       offset,
       sortBy: 'updated_at',

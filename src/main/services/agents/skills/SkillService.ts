@@ -35,6 +35,7 @@ const logger = loggerService.withContext('SkillService')
 // ZIP extraction limits
 const MAX_EXTRACTED_SIZE = 100 * 1024 * 1024 // 100MB
 const MAX_FILES_COUNT = 1000
+const MAX_ARCHIVE_ENTRIES = 20_000
 const MAX_FOLDER_NAME_LENGTH = 80
 /**
  * Global skill management service.
@@ -179,7 +180,9 @@ export class SkillService {
       const root = path.join(temp, source.kind === 'clawhub' ? source.slug : 'content')
       await fs.promises.mkdir(root)
       await fs.promises.writeFile(archive, data, { flag: 'wx' })
-      const connectors = await this.extractZip(archive, root)
+      // skills.sh identifies a basename, not a repository-relative path.
+      const subpath = source.kind === 'skills.sh' || source.kind === 'clawhub' ? '' : source.dir
+      const connectors = await this.extractZip(archive, root, subpath)
       const skippedSkills: string[] = []
       const dirs = await this.resolveMarketplace(root, source, skippedSkills)
       const { withOpenCodeSkillMutation } = await import('../services/opencode/process')
@@ -533,13 +536,15 @@ export class SkillService {
     }
   }
 
-  private async extractZip(zipFilePath: string, destDir: string) {
+  private async extractZip(zipFilePath: string, destDir: string, subpath = '') {
     const zip = new StreamZip.async({ file: zipFilePath })
     const connectors = new Map<string, string[]>()
     try {
-      const entries = Object.values(await zip.entries())
-      if (entries.length > MAX_FILES_COUNT || (await zip.entriesCount) !== entries.length)
+      const count = await zip.entriesCount
+      if (count > (subpath ? MAX_ARCHIVE_ENTRIES : MAX_FILES_COUNT))
         throw new Error('Too many or duplicate ZIP entries')
+      const entries = Object.values(await zip.entries())
+      if (count !== entries.length) throw new Error('Too many or duplicate ZIP entries')
       let size = 0
       const seen = new Set<string>()
       for (const entry of entries) {
@@ -552,9 +557,18 @@ export class SkillService {
         if (seen.has(key)) throw new Error('Duplicate ZIP entry')
         seen.add(key)
       }
+      // Validate the entire archive before writing anything. Only the requested subtree
+      // consumes the installation file count and gets streamed to disk.
+      const rootName = entries[0]?.name.split(/[\\/]/)[0]
+      const prefix = rootName + '/' + subpath + '/'
+      const files = entries.filter((entry) => {
+        const name = entry.name.replaceAll('\\', '/')
+        if (subpath && !name.startsWith(rootName + '/')) throw new Error('Invalid GitHub archive root')
+        return !entry.isDirectory && (!subpath || name.startsWith(prefix))
+      })
+      if (files.length > MAX_FILES_COUNT) throw new Error('Too many or duplicate ZIP entries')
       let emitted = 0
-      for (const entry of entries) {
-        if (entry.isDirectory) continue
+      for (const entry of files) {
         const target = path.join(destDir, entry.name.replaceAll('\\', '/'))
         const dir = path.dirname(target)
         await fs.promises.mkdir(dir, { recursive: true })

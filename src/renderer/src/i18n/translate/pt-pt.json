@@ -2576,34 +2576,6 @@
     },
     "title": "Procurar Tópicos"
   },
-  "hotpatch": {
-    "check": "Verificar correções",
-    "description": "Verificadas em segundo plano e aplicadas no próximo arranque, sem interromper tarefas.",
-    "disable": "Pausar correções",
-    "disableConfirm": "Usar a interface integrada no próximo arranque e pausar transferências?",
-    "enable": "Retomar correções",
-    "nextStartup": "Próximo arranque: {{patch}}",
-    "requestFailed": "Estado das correções indisponível.",
-    "rescue": {
-      "description": "A correção não conseguiu iniciar. Conversas, ficheiros e definições foram preservados. Reinicie com a interface integrada.",
-      "export": "Exportar diagnóstico de arranque",
-      "exportFailed": "Não foi possível guardar o diagnóstico de arranque. Escolha uma nova localização.",
-      "restart": "Reiniciar com interface integrada",
-      "title": "Recuperar interface"
-    },
-    "safeFallback": "A interface funcional é mantida.",
-    "status": {
-      "active": "Correção ativa",
-      "builtin": "Interface integrada",
-      "checking": "A verificar",
-      "disabled": "Em pausa",
-      "pending": "Pronto para o próximo arranque",
-      "recovering": "A recuperar",
-      "unavailable": "Não ativado"
-    },
-    "testCode": "Código de teste (opcional)",
-    "title": "Correções da interface"
-  },
   "html_artifacts": {
     "capture": {
       "label": "Capturar página",

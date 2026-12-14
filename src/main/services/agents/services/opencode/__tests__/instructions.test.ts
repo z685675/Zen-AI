@@ -16,6 +16,8 @@ describe('new assistant task contract', () => {
     expect(build).not.toContain('zen-validate-data')
     expect(build).toContain('tools.mcp__assistant_.search_skills')
     expect(build).toContain('tools.mcp__assistant_.install_skill')
+    expect(build).toContain('tools.mcp__assistant_.remember_preference')
+    expect(build).toContain('tools.mcp__assistant_.forget_preference')
     expect(build).toContain('first action in one sentence')
     expect(build).toContain('at most two automatic visual repair rounds')
     expect(build).toContain('visit numbered pages')

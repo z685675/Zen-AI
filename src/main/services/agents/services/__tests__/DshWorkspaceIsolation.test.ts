@@ -94,7 +94,7 @@ beforeEach(async () => {
       agent_type: 'claude-code',
       name: `Shared query ${id}`,
       model: 'fixture:model',
-      configuration: '{}',
+      configuration: id === DEFAULT_DSH_AGENT_ID ? JSON.stringify({ agent_runtime: 'dsh' }) : '{}',
       accessible_paths: '[]',
       slash_commands: '[]',
       created_at: now,
@@ -200,4 +200,24 @@ describe('DSH stored workspace isolation', () => {
       code: 'internal_testing_locked'
     })
   })
+})
+
+it('reads only a stored retired session without repairing paths, loading tools or unlocking writes', async () => {
+  const id = sessionId(DEFAULT_DSH_AGENT_ID)
+  expect(await sessions.getDshHistorySession(sessionId('legacy-agent'))).toBeNull()
+  expect(await sessions.getDshHistorySession('../' + id)).toBeNull()
+  expect(await sessions.getDshHistorySession(id)).not.toHaveProperty('configuration')
+  expect(await sessions.getDshHistorySession(id)).toMatchObject({
+    id,
+    accessible_paths: [],
+    tools: [],
+    slash_commands: []
+  })
+  const list = await sessions.listSessions(undefined, { workspace: 'legacy', includeRetiredHistory: true })
+  expect(list.sessions.map((item) => item.id).sort()).toEqual([id, sessionId('legacy-agent')].sort())
+  state.unlocked = true
+  await agentMessageRepository.persistExchange({ sessionId: id, user: { payload: payload() } })
+  state.unlocked = false
+  expect(await agentMessageRepository.getSessionHistory(id, 'read-only-preview')).toHaveLength(1)
+  await expect(sessions.getSession(DEFAULT_DSH_AGENT_ID, id)).rejects.toMatchObject({ code: 'internal_testing_locked' })
 })

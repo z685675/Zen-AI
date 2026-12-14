@@ -29,7 +29,10 @@ vi.mock('../modelParameters', () => ({
   getTemperature: () => undefined,
   getTopP: () => undefined
 }))
-vi.mock('@renderer/utils/prompt', () => ({ replacePromptVariables: async (prompt: string) => prompt }))
+vi.mock('@renderer/utils/prompt', () => ({
+  usesLiveTimeVariables: () => false,
+  replacePromptVariables: async (prompt: string) => prompt
+}))
 
 import { buildGenerateTextParams, buildStreamTextParams } from '../parameterBuilder'
 
@@ -82,4 +85,24 @@ describe('MCP discovery request construction', () => {
       result.idleTimeout.cleanup()
     }
   })
+})
+
+it('adds only the local date to ordinary requests and keeps the same system prefix all day', async () => {
+  const build = async (hour: number) => {
+    vi.setSystemTime(new Date(2026, 11, 14, hour, 42, 50))
+    const request = await buildStreamTextParams([], assistant, provider, { stableSystemTime: true, mcpTools: [] })
+    try {
+      return request.params.system
+    } finally {
+      request.idleTimeout.cleanup()
+    }
+  }
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    const first = await build(0)
+    expect(first).toBe(assistant.prompt + '\n\nCurrent local date: 2026-12-14')
+    expect(await build(23)).toBe(first)
+  } finally {
+    vi.useRealTimers()
+  }
 })

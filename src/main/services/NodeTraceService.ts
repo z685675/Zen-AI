@@ -9,9 +9,8 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import * as path from 'path'
 
 import { ConfigKeys, configManager } from './ConfigManager'
-import { hotpatchWindowPreferences, trustedHotpatchFrame } from './hotpatch/security'
-import { HOTPATCH_PRODUCTION_ENABLED, HOTPATCH_PRODUCTION_TRUST } from './hotpatch/trust'
 import { spanCacheService } from './SpanCacheService'
+import { trustedRendererFrame } from './trustedRendererFrame'
 
 export const TRACER_NAME = APP_NAME.replace(/\s+/g, '')
 
@@ -38,11 +37,9 @@ ipcMain.handle = (channel: string, handler: (...args: any[]) => Promise<any>) =>
   return originalHandle.call(ipcMain, channel, async (event, ...args) => {
     if (
       app.isPackaged &&
-      HOTPATCH_PRODUCTION_ENABLED &&
-      Object.keys(HOTPATCH_PRODUCTION_TRUST).length &&
       (event.sender.getType() === 'webview' ||
         (BrowserWindow.fromWebContents(event.sender)?.webContents === event.sender &&
-          !trustedHotpatchFrame(event, path.join(__dirname, '../renderer'))))
+          !trustedRendererFrame(event, path.join(__dirname, '../renderer'))))
     ) {
       throw new Error('Untrusted renderer IPC sender')
     }
@@ -95,9 +92,6 @@ export function openTraceWindow(topicId: string, traceId: string, autoOpen = tru
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      ...hotpatchWindowPreferences(
-        app.isPackaged && HOTPATCH_PRODUCTION_ENABLED && !!Object.keys(HOTPATCH_PRODUCTION_TRUST).length
-      ),
       devTools: isDev ? true : false
     }
   })

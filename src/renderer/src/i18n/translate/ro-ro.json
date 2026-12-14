@@ -2576,34 +2576,6 @@
     },
     "title": "Căutare subiecte"
   },
-  "hotpatch": {
-    "check": "Verifică corecțiile",
-    "description": "Verificate în fundal și aplicate la următoarea pornire, fără întreruperea sarcinilor.",
-    "disable": "Suspendă corecțiile",
-    "disableConfirm": "Folosești interfața inclusă la următoarea pornire și suspenzi descărcările?",
-    "enable": "Reia actualizările",
-    "nextStartup": "Următoarea pornire: {{patch}}",
-    "requestFailed": "Starea corecțiilor nu este disponibilă.",
-    "rescue": {
-      "description": "Corecția nu a putut porni. Conversațiile, fișierele și setările sunt păstrate. Repornește cu interfața inclusă.",
-      "export": "Exportă diagnosticul de pornire",
-      "exportFailed": "Pachetul de diagnostic de pornire nu a putut fi salvat. Alege o locație nouă.",
-      "restart": "Repornește cu interfața inclusă",
-      "title": "Recuperare interfață"
-    },
-    "safeFallback": "Interfața funcțională este păstrată.",
-    "status": {
-      "active": "Corecție activă",
-      "builtin": "Interfață inclusă",
-      "checking": "Se verifică",
-      "disabled": "Suspendat",
-      "pending": "Pregătit pentru repornire",
-      "recovering": "Se recuperează",
-      "unavailable": "Neactivat"
-    },
-    "testCode": "Cod de testare (opțional)",
-    "title": "Corecții de interfață"
-  },
   "html_artifacts": {
     "capture": {
       "label": "Capturează pagina",

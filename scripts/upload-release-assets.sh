@@ -28,9 +28,8 @@ fi
 
 ssh -p "$PORT" -o StrictHostKeyChecking=accept-new "${ALI_SSH_USER}@${ALI_SSH_HOST}" "mkdir -p '${ALI_DEPLOY_PATH}'"
 
-# Excluded patch directories are also protected from --delete on the receiver.
-# Match at every depth: deployed assets may live under html/ or html/zen-ai/.
-rsync -av --delete --exclude='hotpatch/' \
+# Publish release files without deleting unrelated server assets.
+rsync -av \
   -e "ssh -p ${PORT} -o StrictHostKeyChecking=accept-new" \
   "${SOURCE_DIR}/" \
   "${ALI_SSH_USER}@${ALI_SSH_HOST}:${ALI_DEPLOY_PATH}/"

@@ -2576,34 +2576,6 @@
     },
     "title": "Tìm kiếm chủ đề"
   },
-  "hotpatch": {
-    "check": "Kiểm tra bản vá",
-    "description": "Kiểm tra nền và áp dụng ở lần khởi động sau, không gián đoạn tác vụ đang chạy.",
-    "disable": "Tạm dừng bản vá",
-    "disableConfirm": "Dùng giao diện tích hợp ở lần khởi động sau và tạm dừng tải bản vá?",
-    "enable": "Tiếp tục bản vá",
-    "nextStartup": "Lần khởi động sau: {{patch}}",
-    "requestFailed": "Không thể lấy trạng thái bản vá.",
-    "rescue": {
-      "description": "Bản vá không thể khởi động. Hội thoại, tệp và cài đặt vẫn được giữ. Hãy khởi động lại với giao diện tích hợp.",
-      "export": "Xuất chẩn đoán khởi động",
-      "exportFailed": "Không thể lưu gói chẩn đoán khởi động. Vui lòng chọn vị trí lưu mới.",
-      "restart": "Khởi động lại với giao diện tích hợp",
-      "title": "Khôi phục giao diện"
-    },
-    "safeFallback": "Giao diện đang hoạt động được giữ nguyên.",
-    "status": {
-      "active": "Đã áp dụng bản vá",
-      "builtin": "Giao diện tích hợp",
-      "checking": "Đang kiểm tra",
-      "disabled": "Đã tạm dừng",
-      "pending": "Chờ khởi động lại",
-      "recovering": "Đang khôi phục",
-      "unavailable": "Chưa bật"
-    },
-    "testCode": "Mã triển khai thử nghiệm (tùy chọn)",
-    "title": "Bản vá giao diện"
-  },
   "html_artifacts": {
     "capture": {
       "label": "Trang Thu Thập",

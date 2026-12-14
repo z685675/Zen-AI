@@ -15,6 +15,7 @@ export const webSearchToolWithPreExtractedKeywords = (
   webSearchProviderId: WebSearchProvider['id'],
   extractedKeywords: {
     question: string[]
+    blocked?: boolean
     links?: string[]
   },
   requestId: string,
@@ -35,7 +36,7 @@ export const webSearchToolWithPreExtractedKeywords = (
 
   return tool({
     description:
-      'Search for current facts, source verification or explicit requests only. Provide one concise public query without personal details.',
+      'Search for current facts, source verification or explicit requests only. Provide one concise public query without personal details. For today, latest, current or recent queries use the supplied current date, never invent a past date, and verify freshness against source dates.',
 
     inputSchema: z.object({
       query: z.string().optional(),
@@ -51,7 +52,7 @@ export const webSearchToolWithPreExtractedKeywords = (
         results: []
       }
       // 检查是否需要搜索
-      if (!webSearchProvider || !finalQueries.length || finalQueries[0] === 'not_needed') {
+      if (extractedKeywords.blocked || !webSearchProvider || !finalQueries.length || finalQueries[0] === 'not_needed') {
         return searchResults
       }
 

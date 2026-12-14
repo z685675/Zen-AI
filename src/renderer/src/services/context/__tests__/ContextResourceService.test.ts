@@ -43,6 +43,7 @@ vi.mock('@renderer/databases', () => ({
 import {
   chunkContextResourceText,
   deleteContextResourcesForMessages,
+  fitAssistantResourceContext,
   fitResourceSearchContextToTokenBudget,
   formatResourceSearchContext,
   planContextResourceRetrieval,
@@ -215,6 +216,10 @@ Closing notes.`
       }
     ] as ContextResourceSearchResult[]
 
+    const followUp = fitAssistantResourceContext([...results, ...results, ...results])
+    expect(followUp).toContain('large-table.xlsx')
+    expect(new TextEncoder().encode(followUp).length).toBeLessThanOrEqual(4096)
+    expect(results[0].chunk.text).toHaveLength(10000)
     const formatted = fitResourceSearchContextToTokenBudget(results, 300)
 
     expect(approximateTokenSize(formatted)).toBeLessThanOrEqual(300)

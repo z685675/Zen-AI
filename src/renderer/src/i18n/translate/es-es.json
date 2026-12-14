@@ -2576,34 +2576,6 @@
     },
     "title": "Búsqueda de temas"
   },
-  "hotpatch": {
-    "check": "Buscar parches",
-    "description": "Se comprueban en segundo plano y se aplican al volver a iniciar, sin interrumpir tareas.",
-    "disable": "Pausar parches",
-    "disableConfirm": "¿Usar la interfaz integrada al volver a iniciar y pausar las descargas?",
-    "enable": "Reanudar parches",
-    "nextStartup": "Próximo inicio: {{patch}}",
-    "requestFailed": "No se pudo consultar el estado de los parches.",
-    "rescue": {
-      "description": "El parche no pudo iniciarse. Tus conversaciones, archivos y ajustes se conservan. Reinicia con la interfaz integrada para continuar.",
-      "export": "Exportar diagnóstico de inicio",
-      "exportFailed": "No se pudo guardar el paquete de diagnóstico de inicio. Elige una nueva ubicación.",
-      "restart": "Reiniciar con interfaz integrada",
-      "title": "Recuperar interfaz"
-    },
-    "safeFallback": "Se conserva la interfaz que funciona.",
-    "status": {
-      "active": "Parche activo",
-      "builtin": "Interfaz integrada",
-      "checking": "Comprobando",
-      "disabled": "En pausa",
-      "pending": "Listo para el próximo inicio",
-      "recovering": "Recuperando",
-      "unavailable": "No activado"
-    },
-    "testCode": "Código de prueba (opcional)",
-    "title": "Parches de interfaz"
-  },
   "html_artifacts": {
     "capture": {
       "label": "Capturar página",

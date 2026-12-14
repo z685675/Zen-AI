@@ -147,7 +147,7 @@ it.each(['link', 'size', 'traversal', 'count', 'download'])(
   'rejects unsafe archives before install: %s',
   async (type) => {
     const zip = archive()
-    if (type === 'count') for (let i = 0; i < 1001; i++) zip.addFile('repo-main/' + i, Buffer.alloc(1))
+    if (type === 'count') for (let i = 0; i < 1001; i++) zip.addFile('repo-main/legal/' + i, Buffer.alloc(1))
     const bytes = zip.toBuffer()
     const central = bytes.indexOf(Buffer.from('504b0102', 'hex'))
     if (type === 'link') bytes.writeUInt32LE(0xa1ff0000, central + 38)
@@ -195,4 +195,16 @@ it('requires consent before Clawhub and keeps the default installation inert', a
   serve(zip.toBuffer())
   expect((await skillService.install({ installSource: 'clawhub:letters' })).isEnabled).toBe(false)
   expect(mocks.fetch.mock.calls[0][0]).toContain('api.clawhub.ai/api/v1/skills/letters/download')
+})
+
+it('extracts only three matching files from a large official repository', async () => {
+  const zip = new AdmZip()
+  for (let i = 0; i < 1801; i++) zip.addFile('repo-main/legal-other/' + i, Buffer.from('unused'))
+  for (const name of ['SKILL.md', 'a.md', 'b.md']) zip.addFile('repo-main/legal/' + name, Buffer.from(skill('legal')))
+  const file = path.join(root, 'official.zip')
+  const dest = path.join(root, 'extracted')
+  await fs.writeFile(file, zip.toBuffer())
+  await skillService['extractZip'](file, dest, 'legal')
+  expect(await fs.readdir(path.join(dest, 'repo-main'))).toEqual(['legal'])
+  expect((await fs.readdir(path.join(dest, 'repo-main/legal'))).sort()).toEqual(['SKILL.md', 'a.md', 'b.md'])
 })

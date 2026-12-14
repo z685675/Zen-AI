@@ -48,7 +48,11 @@ class AgentMessageRepository extends BaseService {
     return AgentMessageRepository.instance
   }
 
-  private async assertSessionAccess(sessionId: string, activeAssistantOnly = false): Promise<string | undefined> {
+  private async assertSessionAccess(
+    sessionId: string,
+    activeAssistantOnly = false,
+    readOnlyHistory = false
+  ): Promise<string | undefined> {
     // IPC carries a session ID and untrusted message payloads. Authorization
     // follows the stored owner, never a renderer-supplied assistantId.
     const database = await this.getDatabase()
@@ -57,7 +61,7 @@ class AgentMessageRepository extends BaseService {
       .from(sessionsTable)
       .where(eq(sessionsTable.id, sessionId))
       .limit(1)
-    if (session?.agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
+    if (session?.agentId === DEFAULT_DSH_AGENT_ID && !readOnlyHistory) assertDshPreviewUnlocked()
     if (activeAssistantOnly) assertAssistantExecutionAllowed(session?.agentId)
     return session?.agentId
   }
@@ -263,9 +267,10 @@ class AgentMessageRepository extends BaseService {
       .where(and(eq(sessionMessagesTable.session_id, sessionId), legacyOpenCodeRows))
   }
 
-  async getSessionHistory(sessionId: string): Promise<AgentPersistedMessage[]> {
+  async getSessionHistory(sessionId: string, mode?: 'read-only-preview'): Promise<AgentPersistedMessage[]> {
     try {
-      const opencode = (await this.assertSessionAccess(sessionId)) === DEFAULT_OPENCODE_AGENT_ID
+      const owner = await this.assertSessionAccess(sessionId, false, mode === 'read-only-preview')
+      const opencode = owner === DEFAULT_OPENCODE_AGENT_ID
       const database = await this.getDatabase()
       const rows = await database
         .select()
@@ -281,7 +286,9 @@ class AgentMessageRepository extends BaseService {
         if (deserialized?.content) {
           const original = deserialized.content as AgentPersistedMessage
           const repaired =
-            isNewAssistantAgentId(original.message?.assistantId) && !hasSessionActivity(sessionId)
+            owner !== DEFAULT_DSH_AGENT_ID &&
+            isNewAssistantAgentId(original.message?.assistantId) &&
+            !hasSessionActivity(sessionId)
               ? repairInterruptedHistory(original, applicationStartedAt, applicationRunId)
               : original
           if (repaired !== original) {
@@ -291,7 +298,7 @@ class AgentMessageRepository extends BaseService {
               .set({ content: JSON.stringify(repaired) })
               .where(and(eq(sessionMessagesTable.id, row.id), eq(sessionMessagesTable.content, row.content)))
             if (updated.rowsAffected === 0) {
-              return this.getSessionHistory(sessionId)
+              return this.getSessionHistory(sessionId, mode)
             }
           }
           messages.push(

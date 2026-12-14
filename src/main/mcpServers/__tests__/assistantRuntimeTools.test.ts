@@ -2407,3 +2407,42 @@ it('blocks static numeric summaries before writing, validating or publishing unl
     await assistant.mcpServer.close()
   }
 })
+
+it('blocks fixed financial columns at validation and delivery even with auxiliary formulas', async () => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-static-columns-'))
+  tempDirs.push(root)
+  const onDelivery = vi.fn()
+  const { assistant, client } = await createClient(root, {
+    workspace: root,
+    readNativeSkills: async () => [],
+    approveOverwrite: async () => false,
+    onDelivery
+  })
+  try {
+    const { createXlsxBuffer } = await import('../assistantXlsx')
+    const file_path = 'amounts.xlsx'
+    const workbook = {
+      sheets: [
+        {
+          name: 'Items',
+          rows: [
+            ['Qty', 'Unit price', 'Amount', 'Ratio'],
+            [2, 10, 20, { formula: 'C2/100', result: 0.2 }]
+          ]
+        }
+      ]
+    }
+    await fs.writeFile(path.join(root, file_path), createXlsxBuffer(workbook, [], 'Items'))
+    for (const name of ['validate_file', 'present_files']) {
+      const args =
+        name === 'validate_file' ? { file_path, render_validation: 'skip' } : { file_paths: [file_path], final: true }
+      const blocked = await client.callTool({ name, arguments: { ...args, static_details_only: true } })
+      expect(blocked.isError).toBe(true)
+      expect(JSON.stringify(blocked.content)).toContain('static_amount_column')
+    }
+    expect(onDelivery).not.toHaveBeenCalled()
+  } finally {
+    await client.close()
+    await assistant.mcpServer.close()
+  }
+})

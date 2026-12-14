@@ -13,7 +13,7 @@ vi.mock('electron', async () => ({
   net: { fetch: vi.fn() },
   session: { defaultSession: { resolveProxy: vi.fn().mockResolvedValue('DIRECT') } }
 }))
-vi.mock('../../hotpatch/security', () => ({ trustedHotpatchFrame: () => state.trusted }))
+vi.mock('../../trustedRendererFrame', () => ({ trustedRendererFrame: () => state.trusted }))
 vi.mock('../../DiagnosticEvidenceService', () => ({ recordMainDiagnostic: vi.fn() }))
 vi.mock('../transport', () => ({ modelApiTransport: { fetch: state.fetch, destroy: vi.fn() } }))
 
