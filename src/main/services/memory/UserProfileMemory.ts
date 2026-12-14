@@ -102,11 +102,39 @@ export function forgetPreference(keyword: unknown) {
   return mutate(async () => {
     const key = normalize(singleLine(keyword))
     let removed = 0
-    const kept = (await readProfile()).split(/\r?\n/).filter((line) => {
-      if (/^\s*#/u.test(line) || !entry(line).includes(key)) return true
+    const kept: string[] = []
+    for (const line of (await readProfile()).split(/\r?\n/)) {
+      if (/^\s*#/u.test(line) || !entry(line).includes(key)) {
+        kept.push(line)
+        continue
+      }
+      const match = line.match(/^(\s*[-*+]\s+)?(.*)$/u)
+      const prefix = match?.[1] ?? ''
+      const body = (match?.[2] ?? line).trim()
+      // Preserve sibling preferences on a compound line (e.g. "结论先行、用中文分点输出").
+      const parts = body.split(/([、，,;；]+)/u).map((part) => part)
+      const clauses: Array<{ text: string; sep: string }> = []
+      for (let i = 0; i < parts.length; i += 2) {
+        const text = (parts[i] ?? '').trim()
+        const sep = parts[i + 1] ?? ''
+        if (text) clauses.push({ text, sep })
+      }
+      if (clauses.length >= 2) {
+        const remaining = clauses.filter((clause) => !normalize(clause.text).includes(key))
+        if (remaining.length > 0 && remaining.length < clauses.length) {
+          const rebuilt = remaining
+            .map((clause, index) => (index < remaining.length - 1 ? clause.text + (clause.sep || '、') : clause.text))
+            .join('')
+            .trim()
+          if (rebuilt) {
+            removed++
+            kept.push(prefix + rebuilt)
+            continue
+          }
+        }
+      }
       removed++
-      return false
-    })
+    }
     if (removed) {
       const text = kept
         .join('\n')

@@ -182,16 +182,20 @@ export class ModelDailyQuotaTurn {
     return new ModelDailyQuotaRefusal(response.status, body)
   }
 
-  finish(): Promise<ModelDailyTurnResult | undefined> {
-    if (this.finishing) return this.finishing
-    const permit = this.permit
-    const authorization = this.authorization
+  get currentPermit(): string | undefined {
+    return this.permit
+  }
+
+  invalidate(permit: string | undefined) {
+    if (!permit || this.permit !== permit) return
     clearInterval(this.heartbeat)
     this.heartbeat = undefined
     this.permit = undefined
     this.authorization = undefined
-    this.finishing = (async () => {
-      if (!permit || !authorization) return undefined
+  }
+
+  private closePermit(permit: string, authorization: string): Promise<ModelDailyTurnResult | undefined> {
+    return (async () => {
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
           const response = await this.request({ model: this.model, permit, close: true }, authorization, 1500)
@@ -211,6 +215,38 @@ export class ModelDailyQuotaTurn {
       }
       return undefined
     })()
+  }
+
+  /** Detach the current permit so a new turn gets a fresh permit while an in-flight
+   * request (e.g. background compaction) can finish and close the old permit afterwards. */
+  detachForDeferredClose(): (() => Promise<ModelDailyTurnResult | undefined>) | undefined {
+    const permit = this.permit
+    const authorization = this.authorization
+    if (!permit || !authorization) return undefined
+    const heartbeat = this.heartbeat
+    this.heartbeat = undefined
+    this.permit = undefined
+    this.authorization = undefined
+    this.finishing = undefined
+    let closing: Promise<ModelDailyTurnResult | undefined> | undefined
+    return () => {
+      if (!closing) {
+        clearInterval(heartbeat)
+        closing = this.closePermit(permit, authorization)
+      }
+      return closing
+    }
+  }
+
+  finish(): Promise<ModelDailyTurnResult | undefined> {
+    if (this.finishing) return this.finishing
+    const permit = this.permit
+    const authorization = this.authorization
+    clearInterval(this.heartbeat)
+    this.heartbeat = undefined
+    this.permit = undefined
+    this.authorization = undefined
+    this.finishing = !permit || !authorization ? Promise.resolve(undefined) : this.closePermit(permit, authorization)
     return this.finishing
   }
 }

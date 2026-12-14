@@ -133,7 +133,7 @@ export async function callHtmlPptxTool(
         ' ' +
         (product.vision === false
           ? 'Use the text audit to correct layout issues and continue to export.'
-          : 'Use native read on preview_image_path if the selected model supports vision.')
+          : 'Inspect preview_image_path (contact sheet) first with native read; only read individual page_image_paths when a specific slide has warnings or illegible details.')
     })
     if (product.vision === true) {
       response.content.push({ type: 'image', data: result.contactSheetPngBase64, mimeType: 'image/png' })

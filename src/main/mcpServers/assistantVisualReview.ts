@@ -39,11 +39,12 @@ export function startVisualReview(product: AssistantProductOptions, file: string
     signal?.throwIfAborted()
     if (previews.length >= 4) return
     let data = await sharp(png)
-      .resize({ width: 1600, height: 2100, fit: 'inside', withoutEnlargement: true })
-      .png()
+      .resize({ width: 1280, height: 1700, fit: 'inside', withoutEnlargement: true })
+      .png({ compressionLevel: 9 })
       .toBuffer()
+    if (data.length > 380 * 1024) data = await sharp(data).png({ palette: true, compressionLevel: 9 }).toBuffer()
     if (data.length > 1536 * 1024)
-      data = await sharp(data).resize({ width: 1280, height: 1600, fit: 'inside' }).png({ palette: true }).toBuffer()
+      data = await sharp(data).resize({ width: 1200, height: 1550, fit: 'inside' }).png({ palette: true }).toBuffer()
     if (data.length > 1536 * 1024) throw new Error('Preview exceeds 1.5 MiB limit')
     const saved = await writeAssistantOutput(path.join(directory, 'page-' + page + '.png'), data, [product.workspace], {
       signal

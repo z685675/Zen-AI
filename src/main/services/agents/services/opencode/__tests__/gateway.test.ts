@@ -243,6 +243,82 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
     expect(events.some((entry) => entry.event === 'quota-check-started' || entry.event === 'failed')).toBe(false)
     await gateway.finishTurn()
   })
+  it('defers closing an active turn permit while an in-flight request is still using it and invalidates dead permits on turn_invalid', async () => {
+    const closedPermits: string[] = []
+    let releaseSlow!: () => void
+    const slowReady = new Promise<void>((resolve) => {
+      releaseSlow = resolve
+    })
+    let slowStarted!: () => void
+    const waitSlowStarted = new Promise<void>((resolve) => {
+      slowStarted = resolve
+    })
+    const seenPermits: string[] = []
+    let callCount = 0
+    const url = await upstream((req, res) => {
+      if (req.url === '/api/usage/token/model-daily/turn/state') {
+        let body = ''
+        req.on('data', (c) => (body += c))
+        req.on('end', () => {
+          try {
+            const parsed = JSON.parse(body)
+            if (parsed.close && parsed.permit) closedPermits.push(parsed.permit)
+          } catch {}
+          res.end('{}')
+        })
+        return
+      }
+      callCount++
+      const permit = String(req.headers['x-zen-model-turn'] || '')
+      seenPermits.push(permit)
+      if (callCount === 1) {
+        slowStarted()
+        void slowReady.then(() => res.end('{"choices":[]}'))
+        return
+      }
+      if (callCount === 2) {
+        res
+          .writeHead(403, {
+            'Content-Type': 'application/json',
+            'X-Zen-Model-Quota-Error': 'model_daily_turn_invalid'
+          })
+          .end('{"error":{"code":"model_daily_turn_invalid"}}')
+        return
+      }
+      res.end('{"choices":[]}')
+    })
+    const gateway = await createOpenCodeGateway(url, () => {}, 'premium')
+    cleanup.push(gateway.stop)
+    const inflight = fetch(gateway.baseURL + '/chat/completions', {
+      headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer key' }
+    })
+    await waitSlowStarted
+    // Closing the turn while request #1 is still active must NOT close permit #1 prematurely.
+    await gateway.finishTurn()
+    expect(closedPermits).toEqual([])
+    releaseSlow()
+    const r1 = await inflight
+    expect(r1.status).toBe(200)
+    await r1.text()
+    // After request #1 settles, permit #1 is closed asynchronously.
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(closedPermits).toEqual([seenPermits[0]])
+
+    // Request #2 gets a fresh permit and receives 403 turn_invalid -> permit must be invalidated so #3 gets a brand-new permit.
+    const r2 = await fetch(gateway.baseURL + '/chat/completions', {
+      headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer key' }
+    })
+    expect(r2.status).toBe(403)
+    await r2.text()
+    const r3 = await fetch(gateway.baseURL + '/chat/completions', {
+      headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer key' }
+    })
+    expect(r3.status).toBe(200)
+    await r3.text()
+    expect(seenPermits[1]).not.toBe(seenPermits[0])
+    expect(seenPermits[2]).not.toBe(seenPermits[1])
+    await gateway.finishTurn()
+  })
   it('observes only numeric usage without changing fragmented response bytes or making another request', async () => {
     let calls = 0
     const body =

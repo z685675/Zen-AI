@@ -63,3 +63,10 @@ it('blocks credentials, invalid sections and multiline or oversized entries', as
   await expect(forgetPreference(' ')).rejects.toThrow()
   expect(await readProfile()).toBe('')
 })
+it('removes only matching clauses from compound preference lines while preserving sibling items', async () => {
+  expect(await rememberPreference('style', '所有汇报默认结论先行、用中文分点输出')).toBe(true)
+  expect(await forgetPreference('结论先行')).toBe(1)
+  expect(await readProfile()).toBe('## style\n- 用中文分点输出\n')
+  expect(await forgetPreference('中文分点')).toBe(1)
+  expect(await readProfile()).toBe('')
+})

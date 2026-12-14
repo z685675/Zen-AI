@@ -188,6 +188,9 @@ async function convertPrivateCopy(
     RENDER_TIMEOUT_MS
   )
   if (result.exitCode !== 0) {
+    const stageMatches = [...result.stdout.matchAll(/^ZEN_OFFICE_STAGE=([a-z0-9_-]+)$/gm)]
+    const lastStage = stageMatches[stageMatches.length - 1]?.[1]
+    const stageSuffix = lastStage ? ` (stage: ${lastStage})` : ''
     return {
       status: result.exitCode === 44 ? 'unavailable' : 'failed',
       renderer: 'microsoft-office',
@@ -195,8 +198,8 @@ async function convertPrivateCopy(
         result.exitCode === 44
           ? result.stdout.split(/\r?\n/)[0] || 'Microsoft Office unavailable'
           : result.exitCode === 124
-            ? 'Microsoft Office timed out'
-            : 'Microsoft Office could not convert the private copy'
+            ? `Microsoft Office timed out${stageSuffix}`
+            : `Microsoft Office could not convert the private copy${stageSuffix}`
     }
   }
   try {
@@ -322,8 +325,11 @@ for ($n=0; $n -lt 8 -and (Get-Process -Name $name -ErrorAction SilentlyContinue)
 }
 if (Get-Process -Name $name -ErrorAction SilentlyContinue) { Write-Output 'Office already in use, refusing to attach'; exit 44 }
 $owned = $false
+$stage = 'init'
 try {
+  $stage = 'com-create'
   try { $application = New-Object -ComObject "$prog.Application" } catch { Write-Output 'Office COM unavailable'; exit 44 }
+  $stage = 'verify-host'
   $hosts = @(Get-CimInstance Win32_Process -Filter "Name='$name.exe'")
   if ($hosts.Count -ne 1 -or $hosts[0].CommandLine -notmatch '[-/](automation|embedding)') {
     Write-Output 'Cannot confirm a private automation process'; exit 44
@@ -332,25 +338,36 @@ try {
   $privateProcess = Get-Process -Id $hosts[0].ProcessId
   Write-Output "ZEN_OFFICE_PID=$($privateProcess.Id),$($privateProcess.StartTime.ToUniversalTime().Ticks)"
   if ($Format -eq 'xlsx') { Start-Sleep -Milliseconds 900 }
+  $stage = 'configure'
   $application.AutomationSecurity = 3
   if ($Format -eq 'pptx') {
     $application.DisplayAlerts = 1
+    $stage = 'open'; Write-Output "ZEN_OFFICE_STAGE=$stage"
     $document = $application.Presentations.Open($InputPath, $true, $true, $false)
+    $stage = 'export'; Write-Output "ZEN_OFFICE_STAGE=$stage"
     $document.SaveAs($OutputPath, 32)
   } elseif ($Format -eq 'docx') {
     $application.Visible = $false
     $application.DisplayAlerts = 0
+    $stage = 'open'; Write-Output "ZEN_OFFICE_STAGE=$stage"
     $document = $application.Documents.Open($InputPath, $false, $true, $false)
+    $stage = 'export'; Write-Output "ZEN_OFFICE_STAGE=$stage"
     $document.ExportAsFixedFormat($OutputPath, 17)
   } else {
     $application.Visible = $false
     $application.DisplayAlerts = $false
     $application.EnableEvents = $false
     $application.AskToUpdateLinks = $false
+    $stage = 'open'; Write-Output "ZEN_OFFICE_STAGE=$stage"
     $document = $application.Workbooks.Open($InputPath, 0, $true)
+    $stage = 'recalc'; Write-Output "ZEN_OFFICE_STAGE=$stage"
     $application.CalculateFullRebuild()
+    $stage = 'save'; Write-Output "ZEN_OFFICE_STAGE=$stage"
     $document.SaveCopyAs($OutputPath)
   }
+} catch {
+  Write-Output "ZEN_OFFICE_STAGE=$stage"
+  exit 1
 } finally {
   try {
     if ($null -ne $document) {

@@ -9,5 +9,5 @@ description: 规划室内空间、展陈或工程项目，按同一尺寸规格�
 2. 先验证多边形闭合、越界、重叠、门扇及家具碰撞。核对各功能区与交通、墙体、未分配面积之和，区分套内与建筑面积。错误回到规格修正。CAD 与几何校核优先用 `python_execute` 的 `packages: ["ezdxf", "shapely"]` 生成并校验标准 DXF，避免手写句柄与图层表。按需加装 trimesh，安装须经授权。多行 Python 用文件编辑或补丁工具写入或修改 `.py`，再用 `python_execute(script_path=...)` 执行，避免把复杂引号拼成单行代码。
 3. 只生成用户需要的产物。各图层 DXF、GLB 和离线交互 HTML 共用规格、ID 与单位换算。预算 XLSX 引用同一工程量，单价与费率可改，合计使用公式。汇报引用同版本平面、指标与预算。概念效果图按规格生成，标明示意，严禁当作施工图、现场照片或合规证明。
 4. 三维 HTML 在场景脚本前放置一次 <!--ZEN_THREE-->，运行 inline_three 将库内联至新文件。使用 THREE 和 THREE.OrbitControls。调整标注字号与默认相机距离，保证 1440×900 下无需缩放即可看清各功能区名称。默认以约 35–50 度俯视，近侧外墙半高剖切，不改变原始工程尺寸。用真实几何区分家具、墙体、开口，设置柔和环境光与方向光。提供鼠标与触屏旋转、缩放、复位按钮，避免浮层挡住画面中心。
-5. 工业产品和汽车优先用多段曲面放样和分组子件塑形，避免单块拉伸。已有 GLB/glTF 用 THREE.GLTFLoader 加载，内联模型及依赖（可用 Base64），按子网格拆解和标注。用 THREE.RoomEnvironment 与 THREE.PMREMGenerator 制作金属、车漆的影棚反射，搭配柔和地面阴影。发光部件用 THREE.UnrealBloomPass 控制辉光，保留细节。
+5. 工业产品和汽车优先用多段曲面放样和分组子件塑形，避免单块拉伸。已有 GLB/glTF 用 THREE.GLTFLoader 加载，内联模型及依赖（可用 Base64），按子网格拆解和标注。用 THREE.RoomEnvironment 与 THREE.PMREMGenerator 制作金属、车漆的影棚反射，搭配柔和地面阴影。发光部件用 THREE.UnrealBloomPass 控制辉光，保留细节。使用 THREE.EffectComposer 后处理时必须传入带 samples: 4 的 WebGLRenderTarget 开启 4×MSAA 抗锯齿，并调用 composer.setPixelRatio(Math.min(window.devicePixelRatio, 2))，避免轮廓锯齿和画面发糊。
 6. 回读文件，检查单位、图层、模型边界与数量。用 validate_file 检查预算及 HTML 默认、拖动视角，逐图审视造型比例、光影质感和构图，核对遮挡、穿模、文字裁切。最多两轮自动修复，报告残留问题与未验证内容。

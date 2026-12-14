@@ -647,7 +647,7 @@ async function validateRenderedOfficeOutput(
 
   const rendered = await renderOfficeBufferToPdf(format, buffer, mode)
   if (rendered.status !== 'rendered' || !rendered.pdf) {
-    details.render_verification = 'unavailable'
+    details.render_verification = rendered.status === 'failed' ? 'failed' : 'unavailable'
     if (rendered.renderer) details.render_renderer = rendered.renderer
     const message = `${format.toUpperCase()} render verification is ${rendered.status}: ${rendered.reason || 'unknown reason'}`
     if (mode === 'required') errors.push(message)

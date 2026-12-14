@@ -83,6 +83,8 @@ export async function createOpenCodeGateway(
         .slice(0, 32)
     : undefined
   const active = new Set<AbortController>()
+  const activePermits = new Map<string, number>()
+  const deferredClosers = new Map<string, () => Promise<unknown>>()
   const quota = dailyModel
     ? new OpenCodeDailyQuota(baseURL, dailyModel, (input, init) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -118,6 +120,7 @@ export async function createOpenCodeGateway(
     let started = Date.now()
     const phase = 'provider'
     let upstreamStatus: number | undefined
+    let activePermit: string | undefined
     let usageObserver: OpenCodeUsageObserver | undefined
     let bodyComplete = false
     let receivedBytes = 0
@@ -129,6 +132,19 @@ export async function createOpenCodeGateway(
     const upstream = new URL(req.url || '/', target.origin)
     const requestUrl = `${upstream.origin}${upstream.pathname}`
     if (upstream.origin !== target.origin || !upstream.pathname.startsWith(target.pathname.replace(/\/$/, '') + '/')) {
+      if (activePermit) {
+        const remaining = (activePermits.get(activePermit) ?? 1) - 1
+        if (remaining > 0) {
+          activePermits.set(activePermit, remaining)
+        } else {
+          activePermits.delete(activePermit)
+          const closeDeferred = deferredClosers.get(activePermit)
+          if (closeDeferred) {
+            deferredClosers.delete(activePermit)
+            void closeDeferred()
+          }
+        }
+      }
       active.delete(controller)
       res.writeHead(400).end()
       return
@@ -164,6 +180,8 @@ export async function createOpenCodeGateway(
       headers.set('X-Zen-Task-Id', requestTaskId)
       const permit = await quota?.getPermit(headers, controller.signal)
       if (permit) {
+        activePermit = permit
+        activePermits.set(permit, (activePermits.get(permit) ?? 0) + 1)
         headers.set('X-Zen-Model-Turn', permit)
         headers.set(MODEL_DAILY_TURN_MODE_HEADER, MODEL_DAILY_TURN_INLINE_MODE)
       }
@@ -270,6 +288,9 @@ export async function createOpenCodeGateway(
         quotaError &&
         /^model_daily_(token_limit_(exceeded|pending)|turn_invalid|quota_unavailable)$/.test(quotaError)
       ) {
+        if (quotaError === 'model_daily_turn_invalid') {
+          quota?.invalidate(activePermit)
+        }
         transport('quota-refused', {
           runtime: 'opencode',
           phase,
@@ -303,6 +324,19 @@ export async function createOpenCodeGateway(
       } catch {
         /* Observations must not interrupt transport cleanup. */
       }
+      if (activePermit) {
+        const remaining = (activePermits.get(activePermit) ?? 1) - 1
+        if (remaining > 0) {
+          activePermits.set(activePermit, remaining)
+        } else {
+          activePermits.delete(activePermit)
+          const closeDeferred = deferredClosers.get(activePermit)
+          if (closeDeferred) {
+            deferredClosers.delete(activePermit)
+            void closeDeferred()
+          }
+        }
+      }
       active.delete(controller)
       req.off('aborted', abort)
       res.off('close', abort)
@@ -312,7 +346,18 @@ export async function createOpenCodeGateway(
   return {
     baseURL: `http://127.0.0.1:${port}${target.pathname.replace(/\/$/, '')}`,
     token,
-    finishTurn: () => quota?.finish() ?? Promise.resolve(),
+    finishTurn: () => {
+      if (!quota) return Promise.resolve(undefined)
+      const current = quota.currentPermit
+      if (current && (activePermits.get(current) ?? 0) > 0) {
+        const closeDeferred = quota.detachForDeferredClose()
+        if (closeDeferred) {
+          deferredClosers.set(current, closeDeferred)
+          return Promise.resolve(undefined)
+        }
+      }
+      return quota.finish()
+    },
     observeNativeToolArguments: (toolCallId: string, toolName: string, input: unknown, nativeToolCallId?: string) =>
       audit.native(toolCallId, toolName, input, nativeToolCallId),
     observeNestedToolArguments: (parentToolCallId: string, index: number, toolName: string, input: unknown) =>
@@ -325,6 +370,8 @@ export async function createOpenCodeGateway(
       taskId = value || `task_${randomUUID()}`
     },
     stop: () => {
+      for (const closeDeferred of deferredClosers.values()) void closeDeferred()
+      deferredClosers.clear()
       void quota?.finish()
       for (const controller of active) controller.abort('Runtime stopped')
       server.closeAllConnections()

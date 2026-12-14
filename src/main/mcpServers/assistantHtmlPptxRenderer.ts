@@ -296,14 +296,33 @@ export function auditAndPreviewHtmlSlides(
     const pages: NonNullable<HtmlSlidePreviewResult['pagePngsBase64']> = []
     for (const [index, slide] of slides.entries()) {
       signal.throwIfAborted()
+      // Capture each slide using its measured DOM dimensions so non-1920x1080 decks
+      // (such as 1280x720) never bleed into the top of the next slide.
+      const clipWidth = Math.max(1, Math.min(4096, slide.width || WIDTH))
+      const clipHeight = Math.max(1, Math.min(4096, slide.height || HEIGHT))
       const { data }: { data: string } = await win.webContents.debugger.sendCommand('Page.captureScreenshot', {
         format: 'png',
         fromSurface: true,
         captureBeyondViewport: true,
-        clip: { x: slide.x, y: slide.y, width: WIDTH, height: HEIGHT, scale: 1 }
+        clip: { x: slide.x, y: slide.y, width: clipWidth, height: clipHeight, scale: 1 }
       })
-      if (options.pages?.includes(slide.slide)) pages.push({ slide: slide.slide, base64: data })
-      const thumb = await sharp(Buffer.from(data, 'base64')).resize(tileWidth, tileHeight).png().toBuffer()
+      const rawBuffer = Buffer.from(data, 'base64')
+      if (options.pages?.includes(slide.slide)) {
+        // Bound individual preview PNGs for vision inspection so multi-slide reads
+        // stay sharp without bloating model context tokens.
+        let pageBuffer = await sharp(rawBuffer)
+          .resize({ width: 1280, height: 720, fit: 'inside', withoutEnlargement: true })
+          .png({ compressionLevel: 9 })
+          .toBuffer()
+        if (pageBuffer.length > 300 * 1024) {
+          pageBuffer = await sharp(pageBuffer).png({ palette: true, compressionLevel: 9 }).toBuffer()
+        }
+        pages.push({ slide: slide.slide, base64: pageBuffer.toString('base64') })
+      }
+      const thumb = await sharp(rawBuffer)
+        .resize(tileWidth, tileHeight, { fit: 'contain', background: '#252d3b' })
+        .png()
+        .toBuffer()
       const left = (index % columns) * tileWidth
       const top = Math.floor(index / columns) * rowHeight
       const label = Buffer.from(
