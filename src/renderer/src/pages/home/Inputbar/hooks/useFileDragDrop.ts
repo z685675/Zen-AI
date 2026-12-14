@@ -12,6 +12,7 @@ export interface UseFileDragDropOptions {
   supportedExts: string[]
   setFiles: (updater: (prevFiles: FileMetadata[]) => FileMetadata[]) => void
   onTextDropped?: (text: string) => void
+  onFoldersDropped?: (paths: string[]) => Promise<void> | void
   enabled?: boolean
   t: TFunction
 }
@@ -53,16 +54,19 @@ export function useFileDragDrop(options: UseFileDragDropOptions) {
       }
 
       // 处理文本拖拽
-      const droppedText = await getTextFromDropEvent(event)
-      if (droppedText) {
+      const hasNativeFiles = event.dataTransfer.files.length > 0
+      const text = getTextFromDropEvent(event)
+      const files = getFilesFromDropEvent(event, options.onFoldersDropped).catch((err) => {
+        logger.error('handleDrop:', err)
+        return null
+      })
+      const droppedText = await text
+      if (droppedText && !(hasNativeFiles && options.onFoldersDropped)) {
         options.onTextDropped?.(droppedText)
       }
 
       // 处理文件拖拽
-      const droppedFiles = await getFilesFromDropEvent(event).catch((err) => {
-        logger.error('handleDrop:', err)
-        return null
-      })
+      const droppedFiles = await files
 
       if (droppedFiles) {
         const supportedFiles = await filterSupportedFiles(droppedFiles, options.supportedExts)

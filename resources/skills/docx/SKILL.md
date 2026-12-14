@@ -20,7 +20,7 @@ Create professional documents with clear structure, readable formatting, and a r
 - Never ship a DOCX with open-time field updating enabled. In `docx`, do not use `features: { updateFields: true }`.
 - For a real local image, pass it in `assets` as `{ id, file_path, alt_text }` and place `![descriptive alt text](asset:id)` on its own paragraph in `content`. Require `embedded-media` in the verification result; unsupported or ordinary external image URLs remain text and must not be described as embedded. Reject linked templates, linked files, external OLE objects, and external field codes unless the user explicitly requires them.
 - Use `render_validation: "required"` for brand-sensitive, image-bearing, legal, or presentation-ready Word deliverables. Use `auto` for routine documents and report `render_verification: unavailable` honestly when no Office renderer is installed.
-- If exact tracked changes, comments, legal formatting, or brand templates are required and the built-in generator is not enough, create a clean draft first and explain the limitation.
+- For a requested Word review, run `scripts/revise_docx.py` to create a separate DOCX with native revisions and comments. To populate an existing Word template, run `scripts/fill_docx_template.py` to preserve its styles and form structure. Review the JSON report and validate before delivery.
 
 ## Shared Visual Style System
 
@@ -67,6 +67,12 @@ For long drafts:
 Call `mcp__assistant__python_execute` with `script_path: "<skill-root>/scripts/check_document_structure.py"` and `arguments: ["draft.md", "--expect", "Executive summary,Recommendations,Next steps"]`.
 
 When using a template asset, replace placeholders and empty table rows with user-specific content before creating the DOCX.
+
+### Native reviews and existing templates
+
+- Call `revise_docx.py` with `["source.docx", "review.docx", "edits.json", "--author", "Reviewer"]`. In the JSON array, use `{"op":"replace","target":"old text","replacement":"new text"}` or `{"op":"comment","target":"text to annotate","comment":"Review note"}`. Use `paragraph` or `occurrence` (1-based) when a target repeats. For an insertion at a paragraph edge, set `target` to `""`, supply `paragraph` and optionally `position: "start"`. An empty replacement marks a deletion. Resolve any `missed` entries before presenting the final copy.
+- Call `fill_docx_template.py` with `["template.docx", "filled.docx", "data.json"]`. Supply `fields` for named placeholders in body, table, header and footer text. For detail rows use `"tables": [{"header":"Item","row_placeholder":"{{item.name}}","rows":[{"name":"Example"}]}]`. Either selector can identify the template row. Supply actual values, review `unfilled_placeholders` and check pagination and footer content.
+- Both scripts require a new output path and run `validate_docx.py` before publishing it. Use the same output for render checks and for the final file card.
 
 ## Field And Package Safety
 

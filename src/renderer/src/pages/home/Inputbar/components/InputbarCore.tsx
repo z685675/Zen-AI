@@ -37,6 +37,7 @@ import { usePasteHandler } from '../hooks/usePasteHandler'
 import { getInputbarConfig } from '../registry'
 import SendMessageButton from '../SendMessageButton'
 import type { InputbarScope } from '../types'
+import FolderAttachments from './FolderAttachments'
 
 const logger = loggerService.withContext('InputbarCore')
 
@@ -66,6 +67,12 @@ export interface InputbarCoreProps {
 
   // Preview sections (attachments, mentions, etc.)
   topContent?: React.ReactNode
+  folderAttachments?: {
+    paths: string[]
+    busy: boolean
+    onRemove: (path: string) => void
+    onDrop: (paths: string[]) => Promise<void> | void
+  }
   composerTopBar?: React.ReactNode
   statusContent?: React.ReactNode
 
@@ -123,6 +130,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   leftToolbar,
   rightToolbar,
   topContent,
+  folderAttachments,
   composerTopBar,
   statusContent,
   pinnedContent,
@@ -210,12 +218,10 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       document.getElementById(`${mentionListId}-${activeMentionIndex}`)?.scrollIntoView?.({ block: 'nearest' })
   }, [activeMentionIndex, mentionListId])
 
-  const insertMention = useCallback(
-    (file: FileMetadata, fromMenu = false) => {
+  const insertNameMention = useCallback(
+    (name: string, fromMenu = false) => {
       const textarea = textareaRef.current?.resizableTextArea?.textArea
-      if (!textarea || textarea.disabled || !files.some(({ id }) => id === file.id)) return
-      const name = file.origin_name || file.name
-      if (!name) return
+      if (!textarea || textarea.disabled || !name) return
       let start = textarea.selectionStart
       const end = textarea.selectionEnd
       if (fromMenu) {
@@ -233,7 +239,13 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       mentionCaret.current = next
       setText(next.text)
     },
-    [files, quickPanel, setText, textareaRef, visibleMentionQuery]
+    [quickPanel, setText, textareaRef, visibleMentionQuery]
+  )
+  const insertMention = useCallback(
+    (file: FileMetadata, fromMenu = false) => {
+      if (files.some(({ id }) => id === file.id)) insertNameMention(file.origin_name || file.name, fromMenu)
+    },
+    [files, insertNameMention]
   )
 
   const { handlePaste } = usePasteHandler(text, setText, {
@@ -249,6 +261,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     supportedExts,
     setFiles,
     onTextDropped: (droppedText) => setText((prev) => prev + droppedText),
+    onFoldersDropped: folderAttachments?.onDrop,
     enabled: config.enableDragDrop,
     t
   })
@@ -748,6 +761,14 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
               setFiles={setFiles}
               onAttachmentContextMenu={appendTxtContentToInput}
               onMention={insertMention}
+            />
+          )}
+          {folderAttachments && (
+            <FolderAttachments
+              paths={folderAttachments.paths}
+              busy={folderAttachments.busy}
+              onMention={insertNameMention}
+              onRemove={folderAttachments.onRemove}
             />
           )}
           {topContent}

@@ -8,6 +8,7 @@ import type {
   AssistantFileRestoreResult
 } from '@shared/agents/assistantFileChanges'
 import type { AutomationRequest, AutomationResponse } from '@shared/agents/automation'
+import type { FolderAttachmentChange, FolderAttachmentResult } from '@shared/agents/folderAttachments'
 import type { AgentPermissionUpdate } from '@shared/agents/permissions'
 import type { AgentInputReceipt, AgentRunInput, AgentRunInputStatus } from '@shared/agents/sessionInput'
 import type {
@@ -544,6 +545,8 @@ const api = {
   agentLifecycle: {
     previewImage: (sessionId: string, file: string): Promise<string | null> =>
       ipcRenderer.invoke(IpcChannel.Agent_PreviewImage, sessionId, file),
+    changeAttachedFolders: (sessionId: string, change: FolderAttachmentChange): Promise<FolderAttachmentResult> =>
+      ipcRenderer.invoke(IpcChannel.Agent_ChangeAttachedFolders, sessionId, change),
     bootstrapBuiltins: (): Promise<void> => ipcRenderer.invoke(IpcChannel.Agent_BootstrapBuiltins),
     probeMcp: (id: string): Promise<string[]> => ipcRenderer.invoke(IpcChannel.Agent_ProbeMcp, id),
     recoveredOutputs: (sessionId: string): Promise<string[]> =>

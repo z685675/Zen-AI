@@ -175,6 +175,7 @@ type HarnessOptions = {
   initialText?: string
   attachments?: FileMetadata[]
   enableAttachmentMentionMenu?: boolean
+  folderAttachments?: React.ComponentProps<typeof InputbarCore>['folderAttachments']
 }
 
 function Harness({
@@ -183,7 +184,8 @@ function Harness({
   enableRootMenuTrigger,
   initialText = '',
   attachments,
-  enableAttachmentMentionMenu
+  enableAttachmentMentionMenu,
+  folderAttachments
 }: HarnessOptions & { capture: (registry: ObservedRegistry) => void }) {
   const [text, setText] = useState(initialText)
   const textareaRef = useRef<TextAreaRef>(null)
@@ -198,6 +200,7 @@ function Harness({
         scope={scope}
         enableRootMenuTrigger={enableRootMenuTrigger}
         enableAttachmentMentionMenu={enableAttachmentMentionMenu}
+        folderAttachments={folderAttachments}
         text={text}
         onTextChange={onTextChange}
         textareaRef={textareaRef}
@@ -244,6 +247,23 @@ describe('InputbarCore root and resource triggers', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+  })
+
+  it('shows the folder path, inserts its name at the caret and delegates removing the extra grant', () => {
+    const onRemove = vi.fn()
+    renderInputbar({
+      scope: TopicType.Session,
+      initialText: 'Review quarterly',
+      folderAttachments: { paths: ['C:\\Evidence Folder'], busy: false, onRemove, onDrop: vi.fn() }
+    })
+    const textarea = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'message' })
+    textarea.setSelectionRange(7, 7)
+    const name = screen.getByText('Evidence Folder')
+    expect(name.closest('button')?.title).toContain('C:\\Evidence Folder')
+    fireEvent.click(name, { altKey: true })
+    expect(textarea.value).toBe('Review @Evidence Folder quarterly')
+    fireEvent.click(screen.getByRole('button', { name: 'new_assistant.folders.remove' }))
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith('C:\\Evidence Folder')
   })
 
   it.each(['/', '/hello', 'hello /hello'])('saves %j without emitting or opening root menus when disabled', (text) => {

@@ -65,10 +65,12 @@ import {
 } from '@renderer/utils/reasoningEffort'
 import { isAssistantExecutionAllowed } from '@shared/agents/assistantAvailability'
 import { agentMediaExts, getAgentMediaIssue } from '@shared/agents/attachmentMedia'
+import type { FolderAttachmentChange } from '@shared/agents/folderAttachments'
 import { getAgentProtocolBridgeTarget } from '@shared/agents/modelProtocol'
 import { DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
 import { documentExts, imageExts, spatialModelExts, textExts } from '@shared/config/constant'
 import { getModelCapabilities } from '@shared/modelCapabilities'
+import { FolderPlus } from 'lucide-react'
 import type { FC } from 'react'
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -96,7 +98,53 @@ const AgentSessionInputbar = ({ agentId, sessionId, variant = 'default' }: Props
 }
 
 const ActiveAgentSessionInputbar = ({ agentId, sessionId, variant = 'default' }: Props) => {
-  const { session, updateSession } = useSession(agentId, sessionId)
+  const { session, updateSession, mutate } = useSession(agentId, sessionId)
+  const { t } = useTranslation()
+  const [changingFolders, setChangingFolders] = useState(false)
+  const changingFoldersRef = useRef(false)
+  const changeFolders = useCallback(
+    async (change: FolderAttachmentChange) => {
+      if (changingFoldersRef.current) {
+        window.toast.info(t('new_assistant.folders.busy'))
+        return
+      }
+      changingFoldersRef.current = true
+      setChangingFolders(true)
+      try {
+        const result = await window.api.agentLifecycle.changeAttachedFolders(sessionId, change)
+        if (result.status === 'busy') {
+          window.toast.info(t('new_assistant.folders.busy'))
+          return
+        }
+        const paths = result.paths
+        if (paths) {
+          await mutate((previous) => (previous ? { ...previous, accessible_paths: paths } : previous), {
+            revalidate: false
+          })
+        }
+        const blocked = result.rejected.filter((item) => item.reason === 'blocked')
+        if (blocked.length) window.toast.warning(t('new_assistant.folders.blocked', { path: blocked[0].path }))
+        if (result.status === 'unavailable' || result.rejected.some((item) => item.reason === 'unavailable'))
+          window.toast.warning(t('new_assistant.folders.unavailable'))
+        if (result.changed.length) {
+          window.toast.success(
+            t(change.action === 'add' ? 'new_assistant.folders.added' : 'new_assistant.folders.removed', {
+              count: result.changed.length
+            })
+          )
+        } else if (result.status === 'unchanged' && !result.rejected.length && change.action === 'add') {
+          window.toast.info(t('new_assistant.folders.already_added'))
+        }
+      } catch (error) {
+        logger.warn('Could not change attached folders', error as Error)
+        window.toast.warning(t('new_assistant.folders.unavailable'))
+      } finally {
+        changingFoldersRef.current = false
+        setChangingFolders(false)
+      }
+    },
+    [mutate, sessionId, t]
+  )
   const providers = useAppSelector((state) => state.llm.providers)
   // FIXME: 不应该使用ref将action传到context提供给tool，权宜之计
   const actionsRef = useRef({
@@ -198,6 +246,8 @@ const ActiveAgentSessionInputbar = ({ agentId, sessionId, variant = 'default' }:
         sessionId={sessionId}
         sessionModel={session.model}
         sessionData={sessionData}
+        changingFolders={changingFolders}
+        changeFolders={changeFolders}
         initialReasoningEffort={initialReasoningEffort}
         initialDeepResearchEnabled={initialDeepResearchEnabled}
         onReasoningEffortChange={handleReasoningEffortChange}
@@ -214,6 +264,8 @@ interface InnerProps {
   sessionId: string
   sessionModel?: string
   sessionData?: ToolContext['session']
+  changingFolders: boolean
+  changeFolders: (change: FolderAttachmentChange) => Promise<void>
   initialReasoningEffort: AgentReasoningEffort
   initialDeepResearchEnabled: boolean
   onReasoningEffortChange: (option: ThinkingOption) => void
@@ -231,6 +283,8 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
   sessionId,
   sessionModel,
   sessionData,
+  changingFolders,
+  changeFolders,
   initialReasoningEffort,
   initialDeepResearchEnabled,
   onReasoningEffortChange,
@@ -363,7 +417,7 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
     }
   }, [resizeTextArea, setText, actionsRef, handleToggleExpanded])
 
-  const sendDisabled = (inputEmpty && files.length === 0) || !apiServer.enabled
+  const sendDisabled = (inputEmpty && files.length === 0) || !apiServer.enabled || changingFolders
 
   const streamingAskIds = useMemo(() => {
     if (!topicMessages) {
@@ -645,6 +699,15 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
     []
   )
 
+  const chooseFolder = useCallback(async () => {
+    try {
+      const path = await window.api.file.selectFolder()
+      if (path) await changeFolders({ action: 'add', paths: [path] })
+    } catch (error) {
+      logger.warn('Could not select a folder', error as Error)
+      window.toast.warning(t('new_assistant.folders.unavailable'))
+    }
+  }, [changeFolders, t])
   const leftToolbar = useMemo(
     () => (
       <ToolbarGroup>
@@ -659,6 +722,15 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
         )}
         {agentId === DEFAULT_OPENCODE_AGENT_ID && (
           <>
+            <button
+              type="button"
+              className="flex size-7 items-center justify-center rounded-md text-(--color-text-2) hover:bg-(--color-hover) disabled:opacity-50"
+              disabled={changingFolders || loading}
+              title={t('new_assistant.folders.add')}
+              aria-label={t('new_assistant.folders.add')}
+              onClick={() => void chooseFolder()}>
+              <FolderPlus size={17} aria-hidden />
+            </button>
             <AssistantTaskCommands
               onSelect={(command) => {
                 setText((previous) => selectAssistantTaskCommand(previous, command))
@@ -670,7 +742,20 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
         )}
       </ToolbarGroup>
     ),
-    [agentId, config.showTools, scope, assistant, sessionToolOrderOverride, toolsSession, setText, focusTextarea]
+    [
+      agentId,
+      config.showTools,
+      scope,
+      assistant,
+      sessionToolOrderOverride,
+      toolsSession,
+      setText,
+      focusTextarea,
+      changingFolders,
+      loading,
+      t,
+      chooseFolder
+    ]
   )
   const placeholderText = useMemo(() => {
     if (isHero) {
@@ -712,6 +797,16 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
       allowSendWhileLoading
       sendDisabled={sendDisabled || submitting}
       handleSendMessage={sendMessage}
+      folderAttachments={
+        agentId === DEFAULT_OPENCODE_AGENT_ID
+          ? {
+              paths: sessionData?.accessiblePaths?.slice(1) ?? [],
+              busy: changingFolders || loading,
+              onDrop: (paths) => changeFolders({ action: 'add', paths }),
+              onRemove: (path) => void changeFolders({ action: 'remove', paths: [path] })
+            }
+          : undefined
+      }
       topContent={
         <AgentSessionInboxPanel
           entries={inboxEntries}

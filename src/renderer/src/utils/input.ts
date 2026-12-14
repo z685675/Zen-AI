@@ -9,7 +9,10 @@ export const getTextFromDropEvent = async (e: React.DragEvent<HTMLDivElement>): 
   return e.dataTransfer.getData('text')
 }
 
-export const getFilesFromDropEvent = async (e: React.DragEvent<HTMLDivElement>): Promise<FileMetadata[]> => {
+export const getFilesFromDropEvent = async (
+  e: React.DragEvent<HTMLDivElement>,
+  onFoldersDropped?: (paths: string[]) => Promise<void> | void
+): Promise<FileMetadata[]> => {
   if (e.dataTransfer.files.length > 0) {
     // 使用新的API获取文件路径
     const filePromises = [...e.dataTransfer.files].map(async (file) => {
@@ -17,6 +20,8 @@ export const getFilesFromDropEvent = async (e: React.DragEvent<HTMLDivElement>):
         // 使用新的webUtils.getPathForFile API获取文件路径
         const filePath = window.api.file.getPathForFile(file)
         if (filePath) {
+          if (onFoldersDropped && (/^[\\/]{2}/.test(filePath) || (await window.api.file.isDirectory(filePath))))
+            return filePath
           return window.api.file.get(filePath)
         }
         return null
@@ -28,13 +33,16 @@ export const getFilesFromDropEvent = async (e: React.DragEvent<HTMLDivElement>):
 
     const results = await Promise.allSettled(filePromises)
     const list: FileMetadata[] = []
+    const folders: string[] = []
     for (const result of results) {
       if (result.status === 'fulfilled' && result.value !== null) {
-        list.push(result.value)
+        if (typeof result.value === 'string') folders.push(result.value)
+        else list.push(result.value)
       } else if (result.status === 'rejected') {
         logger.error('getFilesFromDropEvent:', result.reason)
       }
     }
+    if (folders.length) await onFoldersDropped?.(folders)
     return list
   } else {
     return new Promise((resolve) => {

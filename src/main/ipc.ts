@@ -471,6 +471,15 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
     const { previewWorkspaceImage } = await import('./services/agents/services/opencode/previewWorkspaceImage')
     return previewWorkspaceImage(root, file).catch(() => null)
   })
+  ipcMain.handle(IpcChannel.Agent_ChangeAttachedFolders, async (event, sessionId: unknown, input: unknown) => {
+    if (!isMainFrame(event, getMainWindow()) || typeof sessionId !== 'string' || !sessionId || sessionId.length > 128)
+      return { status: 'unavailable', changed: [], rejected: [] }
+    const { validateFolderAttachmentChange } = await import('./services/agents/services/folderAttachments')
+    const change = validateFolderAttachmentChange(input)
+    return change
+      ? sessionService.changeAttachedFolders(sessionId, change)
+      : { status: 'unavailable', changed: [], rejected: [] }
+  })
   ipcMain.handle(IpcChannel.Agent_RecoveredOutputs, async (_, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) return []
     const current = await sessionService.getSession(DEFAULT_OPENCODE_AGENT_ID, sessionId)

@@ -95,6 +95,8 @@ export function getOpenCodeSharedInstructions(
       getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan' &&
       'For posters, illustrations or images, use execute to call tools.mcp__assistant_.generate_image or tools.mcp__assistant_.edit_image, then register the final file with tools.mcp__assistant_.present_files.',
     'Run all Python scripts via execute with tools.mcp__assistant_.python_execute (request dependencies with packages), never via shell using python, python3 or fc-list.',
+    getOpenCodeAgentMode(session.configuration?.permission_mode) === 'build' &&
+      'For requested batches of similar files in an authorized folder (invoices, resumes, reports or papers), use python_execute to enumerate and parse them and produce a formula-driven Excel summary or document without putting each file into context.',
     getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan' &&
       'For long multi-step work, briefly tell the user your first action in one sentence in their language before the first tools. Inspect exported PPTX previews, not just HTML. Use validate_file for final Word/PDF, spreadsheets and offline HTML/3D/SVG. Check actual images for overlap, clipping and occlusion. Allow at most two automatic visual repair rounds per output. If unavailable or exhausted, stop repairs immediately, disclose unverified items and remaining defects. Never claim unseen previews passed.',
     desktopEnabled &&

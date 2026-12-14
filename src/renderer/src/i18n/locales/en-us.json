@@ -3732,6 +3732,18 @@
     "creating_slides": "Creating the presentation",
     "deliverables": "Files and folders",
     "elapsed": "{{seconds}}s elapsed",
+    "folders": {
+      "add": "Add folder",
+      "added": "Folder access added ({{count}}).",
+      "already_added": "This folder is already accessible.",
+      "blocked": "This folder cannot be authorized: {{path}}. Choose a local subfolder. Drive roots, system folders, home folders and network paths are blocked.",
+      "busy": "Wait for the current task or folder update to finish before changing folder access.",
+      "mention": "Alt+click to mention this folder.",
+      "mention_named": "Mention folder {{name}}",
+      "remove": "Remove access to {{name}}",
+      "removed": "Folder access removed ({{count}}).",
+      "unavailable": "Could not update folder access. Make sure the local folder is available and try again."
+    },
     "history": {
       "busy": "Stop the current task before changing conversation history.",
       "failed": "The operation could not be completed. Stop any active task and retry; if the history did not refresh, reopen this conversation.",

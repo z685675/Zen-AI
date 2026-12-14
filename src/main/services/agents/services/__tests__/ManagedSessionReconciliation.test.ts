@@ -119,6 +119,36 @@ describe('SQLite model reconciliation at idle boundaries', () => {
     vi.spyOn(Date, 'now').mockReturnValue(1000)
   })
   afterEach(() => client.close())
+  it('persists a canonical folder grant in the current session without changing the primary workspace or the agent', async () => {
+    const workspace = await fs.realpath(process.cwd())
+    const folder = await fs.realpath(path.resolve('resources/skills/docx'))
+    await client.execute({
+      sql: 'UPDATE sessions SET accessible_paths=? WHERE id=?',
+      args: [JSON.stringify([workspace]), 'session']
+    })
+    const savedPaths = async () => {
+      const record = await client.execute("SELECT accessible_paths FROM sessions WHERE id='session'")
+      return JSON.parse(String(record.rows[0].accessible_paths)) as string[]
+    }
+    const release = acquireSessionActivity('session', 'run')
+    try {
+      await expect(service.changeAttachedFolders('session', { action: 'add', paths: [folder] })).resolves.toMatchObject(
+        { status: 'busy' }
+      )
+      expect(await savedPaths()).toEqual([workspace])
+    } finally {
+      release()
+    }
+    await expect(service.changeAttachedFolders('session', { action: 'add', paths: [folder] })).resolves.toMatchObject({
+      status: 'updated',
+      changed: [folder]
+    })
+    expect(await savedPaths()).toEqual([workspace, folder])
+    await service.changeAttachedFolders('session', { action: 'remove', paths: [workspace, folder] })
+    expect(await savedPaths()).toEqual([workspace])
+    const agent = await client.execute('SELECT accessible_paths FROM agents')
+    expect(agent.rows[0].accessible_paths).toBeNull()
+  })
   it('does not rewrite an active session, then repairs every model field and recovers after stability', async () => {
     mocks.inventory.mockResolvedValue(supply('B'))
     const release = acquireSessionActivity('session', 'run')

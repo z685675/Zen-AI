@@ -7,6 +7,7 @@ import { configManager } from '@main/services/ConfigManager'
 import { getCachedModelAvailability } from '@main/services/ModelAvailabilityService'
 import { toAsarUnpackedPath } from '@main/utils'
 import { parsePluginMetadata, parseSkillMetadata } from '@main/utils/markdownParser'
+import type { FolderAttachmentChange, FolderAttachmentResult } from '@shared/agents/folderAttachments'
 import { DEFAULT_DSH_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agents'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import type { AgentPersistedMessage, SlashCommand, UpdateSessionResponse } from '@types'
@@ -42,6 +43,7 @@ import {
 import type { AgentModelField } from '../errors'
 import { invalidateAutomationSession } from './automation/bridge'
 import { builtinSlashCommands } from './claudecode/commands'
+import { planFolderAttachmentChange } from './folderAttachments'
 import {
   forgetSessionModelIntent,
   getManagedRecoveryInventory,
@@ -831,6 +833,37 @@ export class SessionService extends BaseService {
     )
 
     return { results, total: result.total }
+  }
+
+  async changeAttachedFolders(id: string, change: FolderAttachmentChange): Promise<FolderAttachmentResult> {
+    if (hasSessionActivity(id)) return { status: 'busy', changed: [], rejected: [] }
+    const release = acquireSessionActivity(id, 'continuation')
+    try {
+      const database = await this.getDatabase()
+      const target = and(eq(sessionsTable.id, id), eq(sessionsTable.agent_id, DEFAULT_OPENCODE_AGENT_ID))
+      const [row] = await database
+        .select({ accessible_paths: sessionsTable.accessible_paths })
+        .from(sessionsTable)
+        .where(target)
+        .limit(1)
+      const session = row
+        ? (this.deserializeJsonFields(row) as Pick<GetAgentSessionResponse, 'accessible_paths'>)
+        : undefined
+      const result = await planFolderAttachmentChange(session?.accessible_paths ?? [], change)
+      if (result.status === 'updated' && result.paths) {
+        const { accessible_paths } = this.serializeJsonFields({ accessible_paths: result.paths })
+        await database
+          .update(sessionsTable)
+          .set({
+            accessible_paths,
+            updated_at: new Date().toISOString()
+          })
+          .where(target)
+      }
+      return result
+    } finally {
+      release()
+    }
   }
 
   async updateSession(

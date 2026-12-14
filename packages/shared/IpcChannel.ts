@@ -120,6 +120,7 @@ export enum IpcChannel {
   Agent_BootstrapBuiltins = 'agent:bootstrap-builtins',
   Agent_RecoveredUpdated = 'agent:recovered-updated',
   Agent_PreviewImage = 'agent:preview-image',
+  Agent_ChangeAttachedFolders = 'agent:change-attached-folders',
   Agent_RecoveredOutputs = 'agent:recovered-outputs',
   Agent_FileChanges = 'agent:file-changes',
   Agent_PreviewFileChange = 'agent:preview-file-change',

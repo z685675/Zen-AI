@@ -35,11 +35,15 @@ describe('new assistant task contract', () => {
     expect(build).toContain('register the final file with tools.mcp__assistant_.present_files')
     expect(build).toContain('execute with tools.mcp__assistant_.python_execute (request dependencies with packages)')
     expect(build).toContain('never via shell using python, python3 or fc-list')
+    expect(build).toContain('formula-driven Excel summary or document without putting each file into context')
     expect(build).toContain('Ask for a login handoff only if the page actually blocks access')
     expect(build).toContain('which pages you checked')
     expect(build).not.toContain('skill requires name')
     expect(getOpenCodeSharedInstructions({ ...session, configuration: { permission_mode: 'plan' } })).not.toContain(
       'first action in one sentence'
+    )
+    expect(getOpenCodeSharedInstructions({ ...session, configuration: { permission_mode: 'plan' } })).not.toContain(
+      'For requested batches of similar files'
     )
   })
 
