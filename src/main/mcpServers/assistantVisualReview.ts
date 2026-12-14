@@ -20,6 +20,9 @@ const turns = new WeakMap<object, Map<string, number>>()
 export const reviewRule =
   'Inspect actual rendered pages for overlap, clipping, occlusion and readability. At most two repair rounds. Stop immediately if unavailable or exhausted and disclose unchecked pages and remaining defects. Never claim visual success from structure alone.'
 
+const MAX_TOTAL_INLINE_IMAGE_BYTES = 180 * 1024
+const PER_PAGE_INLINE_IMAGE_BYTES = 45 * 1024
+
 export function startVisualReview(product: AssistantProductOptions, file: string, signal = product.signal) {
   const turn = product.signal ?? product
   const rounds = turns.get(turn) ?? new Map<string, number>()
@@ -35,6 +38,7 @@ export function startVisualReview(product: AssistantProductOptions, file: string
   const directory = path.join(product.workspace, '.zen-verify', randomUUID())
   const previews: Array<{ page: number | string; path: string }> = []
   const images: CallToolResult['content'] = []
+  let inlineImageBytes = 0
   const save = async (page: number | string, png: Buffer) => {
     signal?.throwIfAborted()
     if (previews.length >= 4) return
@@ -50,17 +54,37 @@ export function startVisualReview(product: AssistantProductOptions, file: string
       signal
     })
     previews.push({ page, path: saved.path })
-    if (product.vision === true) images.push({ type: 'image', data: data.toString('base64'), mimeType: 'image/png' })
+    if (product.vision === true && inlineImageBytes < MAX_TOTAL_INLINE_IMAGE_BYTES) {
+      let compact = await sharp(data)
+        .resize({ width: 960, height: 1200, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 72, mozjpeg: true })
+        .toBuffer()
+      if (compact.length > PER_PAGE_INLINE_IMAGE_BYTES) {
+        compact = await sharp(data)
+          .resize({ width: 768, height: 960, fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 58, mozjpeg: true })
+          .toBuffer()
+      }
+      if (inlineImageBytes + compact.length <= MAX_TOTAL_INLINE_IMAGE_BYTES) {
+        inlineImageBytes += compact.length
+        images.push({ type: 'image', data: compact.toString('base64'), mimeType: 'image/jpeg' })
+      }
+    }
   }
   function finish(payload: object, unavailable = false, isError = false): CallToolResult {
     if (unavailable) rounds.set(key, 3)
     const repairs = remaining()
+    const inlineNote =
+      images.length > 0
+        ? ' Rendered preview images are already attached inline; do NOT call read on rendered_previews paths.'
+        : ''
     const text = JSON.stringify({
       ...payload,
       rendered_previews: previews,
       vision_available: product.vision === true,
+      inline_images_attached: images.length,
       repairs_remaining: repairs,
-      guidance: (repairs ? '' : 'STOP repairs. ') + reviewRule
+      guidance: (repairs ? '' : 'STOP repairs. ') + reviewRule + inlineNote
     })
     return { content: [{ type: 'text', text }, ...images], ...(isError ? { isError: true } : {}) }
   }

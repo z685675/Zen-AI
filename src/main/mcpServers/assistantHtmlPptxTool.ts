@@ -114,11 +114,13 @@ export async function callHtmlPptxTool(
     const { pages } = parsed as z.infer<typeof previewArgs>
     const result = await auditAndPreviewHtmlSlides({ ...options, pages })
     const save = cacheWriter(workspace, '_preview', signal)
-    const previewImagePath = await save('contact-sheet.png', Buffer.from(result.contactSheetPngBase64, 'base64'))
+    const contactSheetBuffer = Buffer.from(result.contactSheetPngBase64, 'base64')
+    const previewImagePath = await save('contact-sheet.png', contactSheetBuffer)
     const pageImagePaths: Array<{ slide: number; path: string }> = []
     for (const { slide, base64 } of result.pagePngsBase64 ?? []) {
       pageImagePaths.push({ slide, path: await save('slide-' + slide + '.png', Buffer.from(base64, 'base64')) })
     }
+    const inlineAttached = product.vision === true
     const response = textResult({
       status: 'previewed',
       slide_count: result.slideCount,
@@ -127,16 +129,29 @@ export async function callHtmlPptxTool(
       preview_image_path: previewImagePath,
       ...(pages ? { page_image_paths: pageImagePaths } : {}),
       vision_available: product.vision,
+      inline_image_attached: inlineAttached,
       repairs_remaining: review.remaining(),
       guidance:
         reviewRule +
         ' ' +
         (product.vision === false
           ? 'Use the text audit to correct layout issues and continue to export.'
-          : 'Inspect preview_image_path (contact sheet) first with native read; only read individual page_image_paths when a specific slide has warnings or illegible details.')
+          : inlineAttached
+            ? 'The contact sheet image is already attached inline in this tool result. Inspect it directly and do NOT call read on preview_image_path. Only request specific pages via preview_html_slides(pages: [...]) if a slide has warnings or illegible details.'
+            : 'Inspect preview_image_path (contact sheet) first with native read; only read individual page_image_paths when a specific slide has warnings or illegible details.')
     })
-    if (product.vision === true) {
-      response.content.push({ type: 'image', data: result.contactSheetPngBase64, mimeType: 'image/png' })
+    if (inlineAttached) {
+      let inlineJpeg = await sharp(contactSheetBuffer)
+        .resize({ width: 1280, height: 960, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 75, mozjpeg: true })
+        .toBuffer()
+      if (inlineJpeg.length > 120 * 1024) {
+        inlineJpeg = await sharp(contactSheetBuffer)
+          .resize({ width: 1024, height: 768, fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 65, mozjpeg: true })
+          .toBuffer()
+      }
+      response.content.push({ type: 'image', data: inlineJpeg.toString('base64'), mimeType: 'image/jpeg' })
     }
     return response
   }

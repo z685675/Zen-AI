@@ -340,4 +340,19 @@ it('bounds direct PDF preview pages, keeps readable PNGs and returns individual 
   const png = await fs.readFile(result.data.rendered_previews[0].path)
   expect((await sharp(png).metadata()).width).toBeGreaterThanOrEqual(1200)
   expect(png.length).toBeLessThanOrEqual(1536 * 1024)
+  // Inline image blocks are compact JPEGs bounded by cumulative byte budget and explicitly warn against duplicate read.
+  const inlineImages = result.content.filter(
+    (c): c is { type: 'image'; data: string; mimeType: string } => c.type === 'image'
+  )
+  expect(inlineImages.every((img) => img.mimeType === 'image/jpeg')).toBe(true)
+  const totalInlineBytes = inlineImages.reduce((sum, img) => sum + Buffer.from(img.data, 'base64').length, 0)
+  expect(totalInlineBytes).toBeLessThanOrEqual(180 * 1024)
+  expect(result.data.guidance).toContain('do NOT call read')
+})
+it('attaches compact inline JPEG on preview_html_slides when vision is enabled and tells model not to re-read', async () => {
+  const client = await connect({ vision: true })
+  const res = await client.call('preview_html_slides', { html_path: 'deck.html' })
+  expect(res.data.inline_image_attached).toBe(true)
+  expect(res.data.guidance).toContain('do NOT call read on preview_image_path')
+  expect(res.content[1]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' })
 })
