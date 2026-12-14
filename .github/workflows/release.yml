@@ -288,25 +288,6 @@ jobs:
           artifacts: "dist/*.zip,dist/*.dmg,dist/latest*.yml,dist/*.blockmap"
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Upload macOS legacy DMG aliases
-        if: matrix.os == 'macos-latest'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          shopt -s nullglob
-          for dmg in dist/Zen-AI-*-macos-*.dmg; do
-            for legacy in "${dmg/Zen-AI-/Zen AI-}" "${dmg/Zen-AI-/Zen.AI-}"; do
-              if [ "$legacy" != "$dmg" ]; then
-                cp "$dmg" "$legacy"
-                gh release upload "${{ steps.get-tag.outputs.tag }}" "$legacy" \
-                  --repo "${{ github.repository }}" \
-                  --clobber
-                echo "Uploaded legacy macOS installer alias: $legacy"
-              fi
-            done
-          done
-
   python-runtime:
     needs: release
     uses: ./.github/workflows/build-python-runtime.yml
