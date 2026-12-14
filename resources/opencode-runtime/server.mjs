@@ -4,6 +4,14 @@ import { Plugin } from '@opencode/plugin'
 
 const fileTools = new Set(['edit', 'write', 'patch'])
 const exploreTools = new Set(['glob', 'grep', 'read'])
+const pinnedAssistantTools = [
+  'web_search', 'read_webpage', 'read_document',
+  'generate_image', 'edit_image',
+  'create_file', 'validate_file', 'present_files',
+  'preview_html_slides', 'export_html_to_pptx', 'python_execute',
+  'remember_preference', 'forget_preference', 'list_preferences',
+  'search_skills', 'install_skill'
+]
 const webGuidance = 'Use mcp__assistant__read_webpage for webpage text or mcp__assistant__read_paper for a PDF. Do not retry native webfetch.'
 // The native shell hook supplies parsed command resources, preserving executable casing.
 const deleteCommand = /(?:^|[;&|()])\s*(?:(?:cmd(?:\.exe)?\s+\/[ck]|(?:powershell|pwsh)(?:\.exe)?\s+-(?:command|c))\s+)?["']?(?:(?:[^"'\s]*[\\/])|(?:[^"']*[\\/](?=[a-z.-]+(?:\.exe)?["'])))?(?:rm|rmdir|del|erase|rd|remove-item|ri)(?:\.exe)?(?=$|[\s"';&|()])/i
@@ -80,6 +88,17 @@ export default Plugin.define({
     const pendingFiles = new Map()
     const lock = new Set()
     const eventController = new AbortController()
+
+    if (mode === 'build') {
+      await ctx.tool.transform((editor) => {
+        for (const name of pinnedAssistantTools) {
+          // update ignores missing tools, including image tools unavailable to this account.
+          editor.update('mcp__assistant__' + name, (tool) => {
+            tool.options = { ...tool.options, codemode: { ...tool.options?.codemode, pinned: true } }
+          })
+        }
+      })
+    }
 
     const followJobs = async () => {
       for await (const event of ctx.event.subscribe({

@@ -1,6 +1,6 @@
 import type { LanguageModelUsage, TextStreamPart } from 'ai'
 
-import { type HistoryEntry, type OpenCodeEvent, toolName, toolOutput } from './protocol'
+import { type HistoryEntry, nativeError, type OpenCodeEvent, toolName, toolOutput } from './protocol'
 
 export type NativeMessage = {
   id: string
@@ -49,6 +49,7 @@ export class OpenCodeStreamState {
   private readonly results = new Set<string>()
   private readonly emittedText = new Map<string, string>()
   hasVisibleOutput = false
+  contentFilterError?: NativeMessage['error']
 
   constructor(
     readonly sessionId: string,
@@ -85,6 +86,11 @@ export class OpenCodeStreamState {
     const info = this.messages.get(messageID)!
     if (event.type === 'session.step.ended' || event.type === 'session.step.failed') {
       info.tokens = data.tokens
+      info.finish = data.finish
+      if (data.finish === 'content-filter') {
+        info.error = nativeError(data.error, data.finish)
+        this.contentFilterError = info.error
+      }
       return []
     }
     const match = /^session\.(text|reasoning)\.(started|delta|ended)$/.exec(event.type)
@@ -189,12 +195,18 @@ export class OpenCodeStreamState {
       // An explicit null is the native shell's interrupted/timeout result.
       // Missing metadata on older snapshots is not evidence of a failed exit.
       const exitCode = commandExit === null || Number.isInteger(commandExit) ? commandExit : undefined
+      const nestedCalls =
+        part.tool === 'execute' && Array.isArray(state.metadata?.toolCalls)
+          ? state.metadata.toolCalls.slice(0, 128)
+          : []
+      const interruptedCalls = nestedCalls.filter((call) => call?.status === 'interrupted').length
       const toolMetadata = {
         ...metadata,
         opencode: {
           ...metadata.opencode,
           nativeToolName: part.tool,
           nativeToolCallId: part.callID,
+          ...(interruptedCalls ? { interruptedToolCalls: interruptedCalls } : {}),
           ...(exitCode === undefined ? {} : { toolExitCode: exitCode }),
           ...(Number.isFinite(state.time?.start) ? { toolStartedAt: state.time.start } : {}),
           ...(Number.isFinite(state.time?.end) ? { toolFinishedAt: state.time.end } : {})
@@ -213,11 +225,9 @@ export class OpenCodeStreamState {
       }
       if (['completed', 'error'].includes(state.status) && !this.results.has(part.id)) {
         this.results.add(part.id)
-        if (part.tool === 'execute' && Array.isArray(state.metadata?.toolCalls)) {
-          for (const [index, call] of state.metadata.toolCalls.slice(0, 128).entries()) {
-            if (typeof call?.tool === 'string' && call.status !== 'running' && call.input)
-              this.observeNested?.(toolCallId, index, call.tool, call.input)
-          }
+        for (const [index, call] of nestedCalls.entries()) {
+          if (typeof call?.tool === 'string' && ['completed', 'error'].includes(call.status) && call.input)
+            this.observeNested?.(toolCallId, index, call.tool, call.input)
         }
         // OpenCode retains the original MCP content in tool metadata. Preserve
         // it so Zen's file cards/images do not become plain console strings.

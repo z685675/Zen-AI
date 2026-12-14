@@ -14,7 +14,10 @@ import {
   OPENCODE_VERSION,
   type OpenCodeConfig
 } from '../src/main/services/agents/services/opencode/config'
-import { prepareOpenCodeOfflineConfig } from '../src/main/services/agents/services/opencode/offline'
+import {
+  prepareOpenCodeOfflineConfig,
+  registerOpenCodeCompletionGuard
+} from '../src/main/services/agents/services/opencode/offline'
 import {
   assertNoHostOpenCodeConfig,
   verifyOpenCodeConfigSources
@@ -71,13 +74,9 @@ export async function startSmokeRuntime(options: {
     root,
     resources ? path.join(resources, 'opencode-runtime') : path.resolve(__dirname, '../resources/opencode-runtime')
   )
-  config.plugins.push({
-    package: plugin,
-    options: {
-      mode: config.default_agent,
-      subagentConcurrency: options.subagentConcurrency ?? 2,
-      subagentTurnLimit: options.subagentTurnLimit ?? 16
-    }
+  registerOpenCodeCompletionGuard(config, plugin, {
+    subagentConcurrency: options.subagentConcurrency ?? 2,
+    subagentTurnLimit: options.subagentTurnLimit ?? 16
   })
   const env = buildOpenCodeEnvironment(
     process.env,
@@ -153,6 +152,11 @@ export async function startSmokeRuntime(options: {
     }
     const sources = await client.request('/api/config', 'GET', undefined, deadline)
     verifyOpenCodeConfigSources(sources, env.OPENCODE_CONFIG_DIR!, expectedConfig)
+    await assert.rejects(
+      client.request('/api/pair', 'POST', undefined, deadline),
+      (error: unknown) => (error as { status?: number }).status === 403,
+      'The local runtime must refuse to create a pairing code'
+    )
     for (;;) {
       const { data } = await client.request<{ data: { id: string; state: { status: string } }[] }>(
         '/api/plugin',
@@ -170,6 +174,7 @@ export async function startSmokeRuntime(options: {
       binary,
       client,
       password,
+      pluginStatus: 'active' as const,
       stop,
       startupMs: Math.round(performance.now() - started)
     }

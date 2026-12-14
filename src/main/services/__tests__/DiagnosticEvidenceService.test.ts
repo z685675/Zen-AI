@@ -10,7 +10,7 @@ vi.mock('node:fs', () => ({
     writeFileSync: (path: string, value: string) => mocks.files.set(path, value),
     readFileSync: (path: string) => {
       if (path.replaceAll('\\', '/').endsWith('opencode-runtime/package.json'))
-        return JSON.stringify({ version: '2.4.2' })
+        return JSON.stringify({ version: '2.5.1' })
       const value = mocks.files.get(path)
       if (value === undefined) throw new Error('ENOENT')
       return value
@@ -39,7 +39,7 @@ beforeEach(() => {
   mocks.files.clear()
   mocks.inspect
     .mockReset()
-    .mockReturnValue({ expectedVersion: '2.4.2', path: '/new/opencode', exists: true, snapshotTime: 'export-time' })
+    .mockReturnValue({ expectedVersion: '2.5.1', path: '/new/opencode', exists: true, snapshotTime: 'export-time' })
 })
 
 afterEach(() => vi.unstubAllGlobals())
@@ -50,17 +50,17 @@ describe('native diagnostic snapshot collection', () => {
     mod.beginMainDiagnostic('native-turn', { sessionId: 'session' })
     mod.recordMainDiagnostic('native-turn', 'runtime', 'process-health', {
       runtime: 'opencode',
-      expectedVersion: '2.4.2',
-      observedVersion: '2.4.2'
+      expectedVersion: '2.5.1',
+      observedVersion: '2.5.1'
     })
     const result = await mod.collectMainDiagnostic('native-turn')
     expect(result.environment.executables.opencode).toMatchObject({
-      expectedVersion: '2.4.2',
+      expectedVersion: '2.5.1',
       exists: true,
       snapshotTime: 'export-time'
     })
-    expect(result.environment.componentVersions['@opencode/cli']).toBe('2.4.2')
-    expect(result.evidence?.events[0].details?.observedVersion).toBe('2.4.2')
+    expect(result.environment.componentVersions['@opencode/cli']).toBe('2.5.1')
+    expect(result.evidence?.events[0].details?.observedVersion).toBe('2.5.1')
   })
 
   it('persists final pipe/exit evidence that arrives after the task failure, surviving a recorder restart', async () => {

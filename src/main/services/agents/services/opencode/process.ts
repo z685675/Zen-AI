@@ -45,7 +45,7 @@ import {
 import { resolveOpenCodeExecutable } from './executable'
 import { AssistantFileChangeStore, AssistantFileChangeTurn } from './fileChanges'
 import { createOpenCodeGateway } from './gateway'
-import { prepareOpenCodeOfflineConfig } from './offline'
+import { prepareOpenCodeOfflineConfig, registerOpenCodeCompletionGuard } from './offline'
 import { assertNoHostOpenCodeConfig, verifyOpenCodeConfigSources } from './startup'
 import { collectRuntimeSecrets, OpenCodeStderr } from './stderr'
 import { assertOpenCodeStorage, openCodeSessionDirectory } from './storage'
@@ -283,16 +283,9 @@ export class OpenCodeProcess {
     await Promise.all(
       [
         temporaryDirectory,
-        ...[
-          'home/AppData/Local',
-          'home/AppData/Roaming',
-          'config/opencode',
-          'managed',
-          'data',
-          'cache',
-          'state',
-          'run'
-        ].map((part) => path.join(this.root, part))
+        ...['home/AppData/Local', 'home/AppData/Roaming', 'config/opencode', 'data', 'cache', 'state', 'run'].map(
+          (part) => path.join(this.root, part)
+        )
       ].map((directory) => fs.mkdir(directory, { recursive: true }))
     )
     signal.throwIfAborted()
@@ -399,13 +392,9 @@ export class OpenCodeProcess {
       bundledSearchAvailable: Boolean(searchBinary)
     })
     const expected = structuredClone(runtimeConfig)
-    expected.plugins.push({
-      package: completionPlugin,
-      options: {
-        mode: expected.default_agent,
-        subagentConcurrency: OPENCODE_SUBAGENT_CONCURRENCY,
-        subagentTurnLimit: OPENCODE_SUBAGENT_TURN_LIMIT
-      }
+    registerOpenCodeCompletionGuard(expected, completionPlugin, {
+      subagentConcurrency: OPENCODE_SUBAGENT_CONCURRENCY,
+      subagentTurnLimit: OPENCODE_SUBAGENT_TURN_LIMIT
     })
     for (const id of integrationIds) {
       const integration = expected.mcp?.servers[assistantMcpAlias(id)]

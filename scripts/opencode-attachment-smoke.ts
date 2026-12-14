@@ -22,6 +22,20 @@ export const IMAGE_LIMIT = 5 * 1024 * 1024
 const EVENT_LIMIT = 64 * 1024 * 1024
 const TEMP_PREFIX = 'zen-opencode-attachments-'
 const MODEL = 'local-only'
+const PDF_MODEL = 'local-pdf'
+// A generated empty one-page Standard Security PDF with a nonempty user password.
+const LOCKED_PDF = Buffer.from(
+  'JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUg' +
+    'L1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAg' +
+    'UiAvTWVkaWFCb3ggWzAgMCAzMDAgMzAwXSA+PgplbmRvYmoKNCAwIG9iago8PCAvRmlsdGVyIC9TdGFuZGFyZCAvViAxIC9SIDIg' +
+    'L08gPGI4MDhlZWMxYWY0ZjUwNWQyNjc3MTJmNzU2YWUxMDgzNWE2MTUwZjVhMTE3Mjk2ZDU0OWIyZDA3ZWMyZDJjMDA+IC9VIDw2' +
+    'NTg0MDhhODIwNTkxMGY3NjA0Yzk5MjI2ZmY3ZTFhMmNkMGJmYTMxMzlhMjM1YzA5ZTVjM2U5ZDhmZTcyM2FjPiAvUCAtNCA+Pgpl' +
+    'bmRvYmoKeHJlZgowIDUKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAK' +
+    'MDAwMDAwMDExNSAwMDAwMCBuIAowMDAwMDAwMTg2IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNSAvUm9vdCAxIDAgUiAvRW5j' +
+    'cnlwdCA0IDAgUiAvSUQgWzxlYWMyYzIzZGYzZDFiMTU2NmQxNzk2YzgyZDYyODgxZD4gPGVhYzJjMjNkZjNkMWIxNTY2ZDE3OTZj' +
+    'ODJkNjI4ODFkPl0gPj4Kc3RhcnR4cmVmCjM4MQolJUVPRgo=',
+  'base64'
+)
 type Attachment = { data: string; mime: string }
 type AttachmentHistory = HistoryEntry['row'] & { files?: Attachment[] }
 type Audit = { kind: 'summary' | 'turn'; bytes: number; body: Record<string, any> }
@@ -143,7 +157,7 @@ async function main() {
       for await (const chunk of req) chunks.push(chunk)
       const raw = Buffer.concat(chunks)
       const body = JSON.parse(raw.toString())
-      assert.equal(body.model, MODEL)
+      assert([MODEL, PDF_MODEL].includes(body.model))
       const serialized = JSON.stringify(body.messages)
       const summary =
         serialized.includes('You MUST summarize the conversation above') ||
@@ -223,6 +237,12 @@ async function main() {
     // The attachment harness has no MCP fixture. Its native read is the only tool it requests.
     config.mcp = undefined
     const provider = config.providers['zen-selected']
+    const pdfModel = provider.models[MODEL]
+    provider.models[PDF_MODEL] = {
+      ...pdfModel,
+      modelID: PDF_MODEL,
+      capabilities: { ...pdfModel.capabilities, input: ['text', 'image', 'pdf'] }
+    }
     gateway = await createOpenCodeGateway(provider.settings.baseURL, () => {})
     gateway.setOperation('attachment-smoke')
     provider.settings.baseURL = gateway.baseURL
@@ -355,6 +375,25 @@ async function main() {
       writeFile(textPath, 'MULTI_FILE_TEXT_SENTINEL')
     ])
     const file = (filePath: string) => ({ name: path.basename(filePath), uri: pathToFileURL(filePath).href })
+    await check('password-protected PDF becomes a text notice and the session stays healthy', async () => {
+      const locked = path.join(workspace, 'password-protected.pdf')
+      await writeFile(locked, LOCKED_PDF)
+      const id = await session('Encrypted PDF')
+      await client.switchModel(id, { providerID: 'zen-selected', id: PDF_MODEL }, controller.signal)
+      const start = audits.length
+      const result = await turn(id, 'Inspect the encrypted file', [file(locked)])
+      const request = JSON.stringify(audits.slice(start).map(({ body }) => body.messages))
+      assert.match(request, /the PDF is password protected/i)
+      assert(!request.includes(LOCKED_PDF.toString('base64')))
+      assert(!result.events.some(({ type }) => type.startsWith('session.compaction.')))
+      await turn(id, 'Follow up without the encrypted PDF')
+      return {
+        notice: 'the PDF is password protected',
+        mediaSent: false,
+        compactionFailure: false,
+        nextTurnSucceeded: true
+      }
+    })
     for (const [name, source, mime, input] of [
       ['PNG file URL', png, 'image/png', file(pngPath)],
       [
@@ -400,6 +439,28 @@ async function main() {
         textRetained: true,
         requestBytes: requests.map((audit) => audit.bytes)
       }
+    })
+    await check('native cropped media keeps the stored images and completes the turn', async () => {
+      const inputs = await Promise.all(
+        Array.from({ length: 6 }, async (_, index) => {
+          const name = path.join(workspace, 'budget-image-' + index + '.jpg')
+          await writeFile(name, jpeg)
+          return file(name)
+        })
+      )
+      const id = await session('Media budget')
+      const start = audits.length
+      const result = await turn(id, 'Inspect the six images within the provider budget', inputs)
+      const request = audits.slice(start).find(({ kind }) => kind === 'turn')!
+      const retained = imageUrls(request.body)
+      const retainedBytes = retained.reduce((sum, uri) => sum + uri.slice(uri.indexOf(',') + 1).length, 0)
+      assert(retained.length > 0 && retained.length < inputs.length)
+      assert(retainedBytes <= 15 * 1024 * 1024)
+      assert.match(JSON.stringify(request.body.messages), /This image was removed to reduce the request size/)
+      const saved = (await history(id)).find(({ row }) => row.type === 'user')?.row as AttachmentHistory
+      assert.equal(saved.files?.length, 6)
+      assert(!result.events.some(({ type }) => type.startsWith('session.compaction.')))
+      return { stored: inputs.length, retained: retained.length, retainedBytes, compactionFailure: false }
     })
     const pdfSession = await session('Native PDF read and compaction')
     let pdfObservation: Awaited<ReturnType<typeof observed>> | undefined

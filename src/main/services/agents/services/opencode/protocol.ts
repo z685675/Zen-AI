@@ -96,7 +96,12 @@ export function subagentJob(event: OpenCodeEvent): SubagentJob | undefined {
   return undefined
 }
 
-export function nativeError(error?: NativeError): NativeMessage['error'] {
+export function nativeError(error?: NativeError, finish?: string): NativeMessage['error'] {
+  if (finish === 'content-filter')
+    return {
+      name: 'provider.content-filter',
+      data: { message: error?.message ?? 'Provider blocked the response.', statusCode: error?.status }
+    }
   if (!error) return
   return {
     name: error.type,
@@ -144,7 +149,12 @@ export function projectHistory(rows: NativeHistoryRow[]): HistoryEntry[] {
       parts.push({ type: 'text', text: row.text, synthetic: type === 'synthetic' })
     }
     if (type === 'assistant') {
-      Object.assign(info, { parentID, finish: row.finish, error: nativeError(row.error), tokens: row.tokens })
+      Object.assign(info, {
+        parentID,
+        finish: row.finish,
+        error: nativeError(row.error, row.finish),
+        tokens: row.tokens
+      })
       // The native ordinal is per content kind in an assistant step.
       const ordinals = { text: 0, reasoning: 0 }
       for (const item of row.content ?? []) {

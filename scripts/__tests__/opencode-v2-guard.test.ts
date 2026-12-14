@@ -27,7 +27,10 @@ async function loadGuard(parentID = 'another-parent') {
     event: { subscribe: async function* () {} },
     session: { hook: hook('session'), get: async () => ({ parentID }) },
     permission: { hook: hook('permission') },
-    tool: { hook: hook('tool') }
+    tool: {
+      hook: hook('tool'),
+      transform: async (callback: (...args: any[]) => void) => handlers.set('tool:transform', callback)
+    }
   })
   return { handlers, setup }
 }
@@ -37,6 +40,31 @@ afterEach(() => {
 })
 
 describe('OpenCode v2 native permission hooks', () => {
+  it('pins available primary assistant tools without adding tools or changing their permissions', async () => {
+    const { handlers, setup } = await loadGuard()
+    try {
+      const registry = new Map<string, { options?: Record<string, unknown> }>([
+        ['mcp__assistant__web_search', { options: { codemode: { idempotent: true } } }],
+        ['mcp__assistant__list_preferences', {}],
+        ['zen_external__generate_image', {}]
+      ])
+      await handlers.get('tool:transform')!({
+        update(id: string, update: (entry: { options?: Record<string, unknown> }) => void) {
+          const entry = registry.get(id)
+          if (entry) update(entry)
+        }
+      })
+      expect(registry.get('mcp__assistant__web_search')).toEqual({
+        options: { codemode: { idempotent: true, pinned: true } }
+      })
+      expect(registry.get('mcp__assistant__list_preferences')).toEqual({ options: { codemode: { pinned: true } } })
+      expect(registry.get('zen_external__generate_image')).toEqual({})
+      expect(registry.has('mcp__assistant__generate_image')).toBe(false)
+    } finally {
+      setup()
+    }
+  })
+
   it('removes inherited tool visibility and rejects a parent-granted edit in Explore', async () => {
     const { handlers, setup } = await loadGuard()
     try {

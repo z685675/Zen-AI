@@ -84,6 +84,8 @@ export function getOpenCodeSharedInstructions(
     getOpenCodeAgentMode(session.configuration?.permission_mode) === 'plan'
       ? 'Use mcp__assistant__search_skills for public specialty keywords only.'
       : 'For specialty gaps use execute with tools.mcp__assistant_.search_skills (public keywords, official then curated), then tools.mcp__assistant_.install_skill with user approval and apply skill_md immediately.',
+    getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan' &&
+      'Call known product tools in execute, for example tools.mcp__assistant_.web_search, tools.mcp__assistant_.create_file for Excel or PowerPoint, and tools.mcp__assistant_.export_html_to_pptx for HTML slides. For tools omitted from the catalog, use await search("read_document") inside execute with the tool name you need, then call its returned path.',
     'Prefer shell and file tools for command-line, file and SSH operations. Use the built-in mcp__browser_* for ordinary web tasks, including research, forms and sign-in to web admin or NAS panels. Use execute with tools.mcp__browser_ in Build. Open known search URLs directly and batch related read-only DOM or navigation checks.',
     'Inspect the page after open. Never assume an admin URL requires login. Ask for a login handoff only if the page actually blocks access.',
     'For web lists, visit numbered pages even without a Next button. Follow pagination or Load more within the requested scope, verify rows changed and combine matches before answering. If blocked, state which pages you checked.',

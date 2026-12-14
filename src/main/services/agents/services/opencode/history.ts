@@ -143,7 +143,7 @@ export async function editNativeHistory(
     const removesSuffix = firstRemoved >= 0 && copies.slice(firstRemoved).every(({ info }) => removed.has(info.id))
     let fork
     if (!entries.length) {
-      // OpenCode 2.4.2 has no fork boundary for a completely empty session.
+      // Create a fresh native session when the source has no message to fork at.
       fork = await runtime.client.createSession('Zen AI New Assistant', signal)
     } else if (firstRemoved >= 0 && !removesSuffix) {
       // Revert can truncate a suffix. Import a filtered copy for a middle deletion.

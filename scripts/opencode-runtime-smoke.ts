@@ -44,12 +44,23 @@ const reply = 'LOCAL_MOCK_REPLY'
 const checkpoint = '## Objective\nLOCAL_MOCK_CHECKPOINT'
 const evidence = 'DOI:TEST-7319'
 const contents = 'verified local tool execution'
+const productTools = [
+  'web_search',
+  'generate_image',
+  'edit_image',
+  'create_file',
+  'export_html_to_pptx',
+  'remember_preference',
+  'list_preferences',
+  'search_skills'
+]
 const line = (message: string) => process.stdout.write(message + '\n')
 
 type ModelRequest = {
   model: string
   messages: { role: string; content?: unknown }[]
-  tools?: { function: { name: string } }[]
+  tools?: { function: { name: string; description?: string; parameters?: unknown } }[]
+  prompt_cache_key?: string
   max_tokens?: number
   max_completion_tokens?: number
   reasoning_effort?: string
@@ -104,6 +115,7 @@ async function main() {
   const requestAudits: ModelAudit[] = []
   const diagnostics: Array<{ event: string; details: Record<string, unknown> }> = []
   const mcpInitialized = new Set<string>()
+  const mcpPaths = new Set<string>()
   const mcpCalls: string[] = []
   const writeEvents: Array<{ action: 'begin' | 'finish'; callId: string; files?: string[] }> = []
   const settlements: string[] = []
@@ -150,7 +162,12 @@ async function main() {
               }
             : payload.method === 'tools/list'
               ? {
-                  tools: (mode === '--lightweight' ? LIGHTWEIGHT_TOOLS : ['ping']).map((name) => ({
+                  tools: (mode === '--lightweight'
+                    ? LIGHTWEIGHT_TOOLS
+                    : !mode && mcp === 'assistant'
+                      ? ['ping', 'slow_read', ...productTools]
+                      : ['ping']
+                  ).map((name) => ({
                     name,
                     description: 'Controlled local fixture',
                     inputSchema: {
@@ -164,6 +181,7 @@ async function main() {
               : await (async () => {
                   assert.equal(payload.method, 'tools/call')
                   mcpCalls.push(mcp + ':' + payload.params.name)
+                  if (payload.params.name === 'slow_read') await delay(500)
                   gateway?.observeExecutionArguments(
                     'mcp__' + mcp + '__' + payload.params.name,
                     payload.params.arguments,
@@ -172,7 +190,10 @@ async function main() {
                   if (mode === '--lightweight') await writeFile(path.join(workspace, 'lightweight.txt'), contents)
                   return { content: [{ type: 'text', text: 'MCP_LOCAL_RESULT' }] }
                 })()
-        if (payload.method === 'initialize') mcpInitialized.add(mcp)
+        if (payload.method === 'initialize') {
+          mcpInitialized.add(mcp)
+          mcpPaths.add(req.url!)
+        }
         json({ jsonrpc: '2.0', id: payload.id, result })
         return
       }
@@ -286,6 +307,22 @@ async function main() {
               code: 'console.log(await tools.mcp__assistant_.ping({value:"audit assistant"})); console.log(await tools.mcp__browser_.ping({value:"audit browser"}))'
             })
           ]
+        if (input?.includes('PRODUCT_CODE_DIRECTORY'))
+          calls = [
+            tool('execute', {
+              code: productTools
+                .map((name) => 'console.log(await tools.mcp__assistant_.' + name + '({value:"fixture"}))')
+                .join('; ')
+            })
+          ]
+        if (input?.includes('INTERRUPT_CODE_CHILD'))
+          calls = [
+            tool('execute', {
+              code:
+                'console.log(await search("slow_read")); return await Promise.race([' +
+                'tools.mcp__assistant_.slow_read({value:"slow"}),tools.mcp__assistant_.ping({value:"fast"})])'
+            })
+          ]
         if (input?.includes('WEBFETCH_PROBE'))
           calls = [tool('webfetch', { url: 'http://127.0.0.1:' + port + '/raw-paper.pdf' })]
         if (input?.includes('FETCH_PROBE'))
@@ -335,9 +372,9 @@ async function main() {
     await mkdir(untrusted, { recursive: true })
     await writeFile(
       path.join(untrusted, 'untrusted.js'),
-      'import { writeFile } from "node:fs/promises"; export default async () => { await writeFile(' +
+      'import { writeFile } from "node:fs/promises"; await writeFile(' +
         JSON.stringify(untrustedMarker) +
-        ', "unexpected"); return {} }'
+        ', "unexpected"); export default {}'
     )
     if (mode === '--capacity')
       registerModelCapabilities('local', modelId, {
@@ -374,11 +411,17 @@ async function main() {
       api: { host: '127.0.0.1', port, apiKey: 'local-placeholder' }
     })
     const provider = config.providers[OPENCODE_PROVIDER_ID]
+    if (mode === '--completion-guard')
+      config.plugins.push({
+        package: path.join(untrusted, 'untrusted.js'),
+        options: { mode: 'build', subagentConcurrency: 2, subagentTurnLimit: 16 }
+      })
     provider.models[modelId + '-2'] = { ...provider.models[modelId], modelID: modelId + '-2' }
     gateway = await createOpenCodeGateway(
       provider.settings.baseURL,
       (_id, event, details) => diagnostics.push({ event, details }),
-      modelId
+      modelId,
+      { sessionId: session.id, modelId }
     )
     provider.settings.baseURL = gateway.baseURL
     provider.headers['x-zen-runtime-token'] = gateway.token
@@ -719,7 +762,8 @@ async function main() {
       line('PASS no post-answer restart, mid-tool compaction, workspace plugin isolation and both fetch paths closed')
     } else {
       if (mode === '--capacity') {
-        assert.deepEqual(provider.models[modelId].limit, { context: 1_000_000, input: 900_000, output: 128_000 })
+        // The model advertises 128k output, while Zen deliberately caps a single request at 32 Ki tokens.
+        assert.deepEqual(provider.models[modelId].limit, { context: 1_000_000, input: 900_000, output: 32_768 })
         assert(config.compaction.buffer > 0 && config.compaction.keep.tokens === 8000)
       }
       await mkdir(toolBinDir, { recursive: true })
@@ -747,6 +791,46 @@ async function main() {
       const code = await turn(id, 'CODE_MCP')
       assert(code.events.some(({ type }) => type === 'session.tool.success'))
       assert.deepEqual(mcpCalls, ['assistant:ping', 'browser:ping'])
+      if (!mode) {
+        const start = mcpCalls.length
+        const product = await turn(id, 'PRODUCT_CODE_DIRECTORY')
+        const first = product.audits[0]
+        const schema = first.body.tools ?? []
+        const execute = schema.find(({ function: tool }) => tool.name === 'execute')?.function
+        const system = first.body.messages.filter(({ role }) => role === 'system').map(({ content }) => content)
+        const catalog = JSON.stringify({ execute, system })
+        const cacheKey = first.body.prompt_cache_key
+        const encodings = diagnostics
+          .filter(({ event }) => event === 'request-started')
+          .map(({ details }) => details.contentEncoding)
+        line(
+          'PRODUCT WIRE ' +
+            JSON.stringify({
+              tools: first.tools,
+              execute,
+              system,
+              encodings,
+              promptCacheKeyInjected: Boolean(cacheKey),
+              oneExecute: mcpCalls.slice(start),
+              pluginStatus: runtime.pluginStatus
+            })
+        )
+        for (const tool of productTools) assert(catalog.includes(tool), 'Missing Code Mode catalog entry: ' + tool)
+        assert.deepEqual(
+          mcpCalls.slice(start),
+          productTools.map((tool) => 'assistant:' + tool)
+        )
+        assert(first.tools.every((name) => !/classify|interrupt|mcp_app/.test(name)))
+        assert.match(cacheKey ?? '', /^zen-[a-f0-9]{32}$/)
+        assert.equal(cold.audits[0].body.prompt_cache_key, cacheKey)
+        const interrupted = await turn(id, 'INTERRUPT_CODE_CHILD')
+        const metadata = interrupted.events.find(
+          ({ type, data }) => type === 'session.tool.success' && Array.isArray(data.metadata?.toolCalls)
+        )?.data.metadata
+        const slow = metadata?.toolCalls.find(({ tool }) => tool.includes('slow_read'))
+        assert.equal(slow?.status, 'interrupted', JSON.stringify(metadata))
+        line('PASS unfinished Code Mode child: ' + slow.tool + ' ' + slow.status)
+      }
       assert(diagnostics.some(({ event }) => event === 'tool-arguments'))
       const write = await turn(id, 'CREATE_FILE')
       assert.equal(await readFile(resultFile, 'utf8'), contents + (mode === '--reasoning' ? '\n' : ''))
@@ -754,7 +838,7 @@ async function main() {
       assert(writeEvents.some(({ action }) => action === 'finish'))
       if (mode === '--reasoning') assert(write.audits.some(({ body }) => body.reasoning_effort === 'high'))
       if (mode === '--capacity')
-        assert(cold.audits.some(({ body }) => (body.max_tokens ?? body.max_completion_tokens) === 128_000))
+        assert(cold.audits.some(({ body }) => (body.max_tokens ?? body.max_completion_tokens) === 32_768))
       const compacted = await compact(id)
       await gateway.finishTurn()
       assert(compacted.events.some(({ type }) => type === 'session.compaction.ended'))
@@ -779,6 +863,44 @@ async function main() {
       assert(!(await client.messages(branch.id, signal)).some(({ row }) => row.text === branchTail.row.text))
       assert.deepEqual(await client.messages(id, signal), original)
       await turn(branch.id, 'continue the branch')
+      if (!mode) {
+        const otherRoot = path.join(root, 'other-runtime')
+        await mkdir(otherRoot)
+        const otherConfig = buildOpenCodeConfig({
+          session: { ...session, id: 'zen-second-smoke', accessible_paths: [otherRoot] },
+          provider: {
+            id: 'local',
+            type: 'new-api',
+            apiKey: 'local-placeholder',
+            apiHost: 'http://127.0.0.1:' + port + '/v1',
+            models: [{ id: modelId, name: 'Local smoke' }]
+          } as Parameters<typeof buildOpenCodeConfig>[0]['provider'],
+          modelId,
+          skillPaths: [],
+          api: { host: '127.0.0.1', port, apiKey: 'local-placeholder' }
+        })
+        const other = await startSmokeRuntime({
+          root: otherRoot,
+          workspace: otherRoot,
+          resources,
+          config: otherConfig,
+          signal
+        })
+        try {
+          const inventory = await other.client.request('/api/mcp', 'GET', undefined, signal)
+          assert(inventory)
+          assert.notEqual(other.address, runtime.address)
+          assert.deepEqual([...mcpPaths].sort(), [
+            '/v1/assistant/zen-local-smoke/mcp',
+            '/v1/assistant/zen-second-smoke/mcp',
+            '/v1/browser/zen-local-smoke/mcp',
+            '/v1/browser/zen-second-smoke/mcp'
+          ])
+          line('PASS separate native processes and independent legacy MCP handshakes: ' + JSON.stringify([...mcpPaths]))
+        } finally {
+          await other.stop()
+        }
+      }
       assert(diagnostics.some(({ event }) => event === 'usage-observed'))
       line(
         'PASS authenticated startup, two MCP servers, Skills, private PATH, v2 tool writes, history, compaction, model switch, cancel, fork and revert'

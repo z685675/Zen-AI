@@ -4,7 +4,7 @@ const { createRequire } = require('node:module')
 const { Arch } = require('electron-builder')
 const { verifyNativeAgentBinary } = require('./agent-runtime-packaging')
 
-const VERSION = '2.4.2'
+const VERSION = '2.5.1'
 
 function copyOpenCodeRuntime(context, rootDir = path.join(__dirname, '..')) {
   const platform = context.packager.platform.name
@@ -63,7 +63,13 @@ function generateOpenCodeLicenses(rootDir = path.join(__dirname, '..')) {
   }
   const target = path.join(rootDir, 'resources', 'licenses', 'opencode-dependencies.txt')
   fs.mkdirSync(path.dirname(target), { recursive: true })
-  fs.writeFileSync(target, notices.join('\n\n----------------------------------------\n\n').replace(/[ \t]+$/gm, ''))
+  fs.writeFileSync(
+    target,
+    notices
+      .join('\n\n----------------------------------------\n\n')
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]+$/gm, '')
+  )
 }
 
 function copyOpenCodeOfflineRuntime(context, rootDir = path.join(__dirname, '..')) {

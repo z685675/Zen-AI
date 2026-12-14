@@ -36,7 +36,10 @@ vi.mock('node:fs/promises', () => ({
     copyFile: mocks.copyFile
   }
 }))
-vi.mock('../offline', () => ({ prepareOpenCodeOfflineConfig: vi.fn() }))
+vi.mock(import('../offline'), async (original) => ({
+  ...(await original()),
+  prepareOpenCodeOfflineConfig: vi.fn()
+}))
 
 beforeEach(() => {
   vi.resetModules()

@@ -19,7 +19,7 @@ import { getAgentProtocolBridgeTarget, modelDeclaresAnthropicProtocol } from '..
 import { resolveOpenCodeContext } from './context'
 import { getOpenCodeSharedInstructions, SCREEN_QUERY_AGENT } from './instructions'
 
-export const OPENCODE_VERSION = '2.4.2'
+export const OPENCODE_VERSION = '2.5.1'
 export const OPENCODE_DATA_DIRECTORY = 'OpenCodeV2'
 export const OPENCODE_PROVIDER_ID = 'zen-selected'
 
@@ -46,6 +46,7 @@ const blockedNativeTools = [
   'opencode_list_mcp_*',
   'opencode_read_mcp_resource',
   'automation_*',
+  'classify',
   'browser*',
   'generate_image',
   'generate_video',
@@ -53,7 +54,7 @@ const blockedNativeTools = [
   'webfetch',
   'cd'
 ]
-export const BLOCKED_OPENCODE_SKILLS = new Set(['customize-opencode', 'opencode'])
+export const BLOCKED_OPENCODE_SKILLS = new Set(['customize-opencode', 'opencode', 'report'])
 
 export function buildOpenCodeConfig(input: {
   session: GetAgentSessionResponse
@@ -196,6 +197,7 @@ export function buildOpenCodeConfig(input: {
         } as Record<string, string>,
         oauth: false as const,
         protocol: 'legacy' as const,
+        pool: false,
         codemode: build && route !== 'desktop',
         timeout: {
           execution:
@@ -251,6 +253,7 @@ export function buildOpenCodeConfig(input: {
     policies: [
       { action: 'provider.use', resource: '*', effect: 'deny' },
       { action: 'provider.use', resource: OPENCODE_PROVIDER_ID, effect: 'allow' },
+      { action: 'experimental.server.pair', resource: '*', effect: 'deny' },
       ...blockedNativeTools.map((tool) => ({ action: 'tool.use', resource: `${tool}:*`, effect: 'deny' })),
       { action: 'tool.use', resource: 'shell:opencode api *', effect: 'deny' },
       ...Array.from(BLOCKED_OPENCODE_SKILLS, (skill) => ({ action: 'skill.use', resource: skill, effect: 'deny' }))
@@ -259,6 +262,7 @@ export function buildOpenCodeConfig(input: {
       '-opencode.browser',
       '-opencode.tools',
       '-opencode.tool.artifact',
+      '-opencode.tool.classify',
       '-opencode.tool.machine',
       '-opencode.tool.session-search',
       '-opencode.tool.session-interrupt',
@@ -342,7 +346,13 @@ export function buildOpenCodeConfig(input: {
     lsp: false,
     warming: false,
     websearch: false,
-    experimental: { full_codemode: false, image_generate: false, video_generate: false, subagent_depth: 1 }
+    experimental: {
+      full_codemode: false,
+      mcp_apps: false,
+      image_generate: false,
+      video_generate: false,
+      subagent_depth: 1
+    }
   }
 }
 
@@ -380,7 +390,6 @@ export function buildOpenCodeEnvironment(
     USERPROFILE: path.join(root, 'home'),
     APPDATA: path.join(root, 'home', 'AppData', 'Roaming'),
     LOCALAPPDATA: path.join(root, 'home', 'AppData', 'Local'),
-    ProgramData: path.join(root, 'managed'),
     XDG_RUNTIME_DIR: path.join(root, 'run'),
     XDG_CONFIG_HOME: path.join(root, 'config'),
     XDG_DATA_HOME: path.join(root, 'data'),

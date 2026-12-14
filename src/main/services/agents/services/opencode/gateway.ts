@@ -186,7 +186,12 @@ export async function createOpenCodeGateway(
         headers.set(MODEL_DAILY_TURN_MODE_HEADER, MODEL_DAILY_TURN_INLINE_MODE)
       }
       started = Date.now()
-      transport('request-started', { runtime: 'opencode', url: upstream.href, method: req.method })
+      transport('request-started', {
+        runtime: 'opencode',
+        url: upstream.href,
+        method: req.method,
+        contentEncoding: headers.get('content-encoding') || 'identity'
+      })
       let body = req.method === 'GET' || req.method === 'HEAD' ? undefined : boundedBody(req, toolAudit)
       let injected = false
       if (

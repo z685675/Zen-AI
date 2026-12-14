@@ -167,12 +167,12 @@ describe('OpenCode HTTP/SSE client', () => {
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response('{"version":"2.4.2"}', { headers: { 'content-type': 'application/json; charset=utf-8' } })
+        new Response('{"version":"2.5.1"}', { headers: { 'content-type': 'application/json; charset=utf-8' } })
       )
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
     vi.stubGlobal('fetch', fetch)
     const client = new OpenCodeClient('http://127.0.0.1:1', 'password', '/workspace')
-    await expect(client.request('/api/info')).resolves.toEqual({ version: '2.4.2' })
+    await expect(client.request('/api/info')).resolves.toEqual({ version: '2.5.1' })
     await expect(client.request('/api/example', 'DELETE')).resolves.toBeUndefined()
   })
 

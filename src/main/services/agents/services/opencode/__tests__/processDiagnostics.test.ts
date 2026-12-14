@@ -7,6 +7,7 @@ import { getOpenCodeTempDirectory } from '../workspace'
 
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
+  execFile: vi.fn(),
   access: vi.fn(),
   lstat: vi.fn(),
   read: vi.fn(),
@@ -20,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   executionArguments: vi.fn(),
   approve: vi.fn()
 }))
-vi.mock('node:child_process', () => ({ spawn: mocks.spawn }))
+vi.mock('node:child_process', () => ({ spawn: mocks.spawn, execFile: mocks.execFile }))
 vi.mock('node:fs/promises', () => ({
   default: { access: mocks.access, readFile: mocks.read, mkdir: mocks.mkdir, lstat: mocks.lstat }
 }))
@@ -43,7 +44,10 @@ vi.mock('@main/apiServer/routes/browser-mcp', () => ({
   cleanupBrowserMcpContext: vi.fn(),
   touchBrowserMcpContext: () => true
 }))
-vi.mock('../offline', () => ({ prepareOpenCodeOfflineConfig: vi.fn(async () => '/owned/zen-runtime') }))
+vi.mock(import('../offline'), async (original) => ({
+  ...(await original()),
+  prepareOpenCodeOfflineConfig: vi.fn(async () => '/owned/zen-runtime')
+}))
 vi.mock('../executable', () => ({ resolveOpenCodeExecutable: mocks.resolve }))
 vi.mock('../gateway', () => ({ createOpenCodeGateway: mocks.gateway }))
 vi.mock('../fileApproval', () => ({ confirmAssistantFileOverwrite: mocks.approve }))
@@ -142,8 +146,11 @@ beforeEach(() => {
     })
     return spawned
   })
+  mocks.execFile.mockImplementation((_file, _args, _options, callback) => {
+    callback(null, '\r\n    SystemRoot    REG_SZ    C:\\Windows\r\n')
+  })
   mocks.request.mockImplementation(async (route: string) => {
-    if (route === '/api/info') return { pid: child.pid, version: '2.4.2' }
+    if (route === '/api/info') return { pid: child.pid, version: '2.5.1' }
     if (route === '/api/plugin') return { data: [{ id: 'zen.completion-guard', state: { status: 'active' } }] }
     if (route === '/api/config') {
       const { env } = mocks.spawn.mock.calls.filter((call) => call[0] !== 'taskkill').at(-1)![2]
@@ -243,8 +250,40 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     expect(mocks.read).not.toHaveBeenCalled()
   })
 
+  it.each(['', 'opencode.json', 'opencode.jsonc'])(
+    'blocks a Windows managed directory or file (%j) on the registry system drive',
+    async (name) => {
+      const { assertNoHostOpenCodeConfig } = await import('../startup')
+      vi.stubEnv('ProgramData', 'X:\\private')
+      try {
+        mocks.execFile.mockImplementationOnce((_file, _args, _options, callback) =>
+          callback(null, '    SystemRoot    REG_SZ    D:\\Windows\r\n')
+        )
+        const candidate = 'D:\\ProgramData\\opencode' + (name ? '\\' + name : '')
+        mocks.lstat.mockImplementation(async (file) => {
+          if (file === candidate) return {}
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+        })
+        await expect(assertNoHostOpenCodeConfig('win32')).rejects.toThrow('cannot isolate')
+        expect(mocks.lstat).toHaveBeenCalledWith(candidate)
+        expect(mocks.lstat).not.toHaveBeenCalledWith('X:\\private\\opencode\\' + name)
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
+  it('fails closed when Windows system configuration cannot be verified', async () => {
+    const { assertNoHostOpenCodeConfig } = await import('../startup')
+    mocks.execFile.mockImplementationOnce((_file, _args, _options, callback) =>
+      callback(new Error('Registry unavailable'))
+    )
+    await expect(assertNoHostOpenCodeConfig('win32')).rejects.toThrow('Could not verify isolation')
+    expect(mocks.lstat).not.toHaveBeenCalled()
+  })
+
   it('rejects a listener when its pid doesn’t match the owned native child', async () => {
-    mocks.request.mockResolvedValueOnce({ pid: 987653, version: '2.4.2' })
+    mocks.request.mockResolvedValueOnce({ pid: 987653, version: '2.5.1' })
     await expect(start()).rejects.toThrow('runtime version or process identity')
     expect(mocks.request).not.toHaveBeenCalledWith('/api/config', expect.anything(), undefined, expect.anything())
   })
@@ -468,8 +507,8 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     child.stdout.write('PRIVATE_STDOUT_CONTENT\n')
     runtime.flushDiagnostic()
     expect(events('turn-1').find((event) => event[2] === 'process-health')?.[3]).toMatchObject({
-      observedVersion: '2.4.2',
-      expectedVersion: '2.4.2',
+      observedVersion: '2.5.1',
+      expectedVersion: '2.5.1',
       healthy: true
     })
     expect(

@@ -459,21 +459,32 @@ describe('AssistantServer runtime tools', () => {
       readNativeSkills,
       approveOverwrite: async () => false
     }
-    for (const options of [undefined, product]) {
+    const studioRequest = vi.fn(async () => new Response(null, { status: 403 }))
+    const imageStudio = {
+      provider: { id: 'zen', name: 'Local fixture', apiHost: 'http://127.0.0.1:1', apiKey: 'fixture', models: [] },
+      session: 'fixture',
+      directory: root,
+      availableModels: ['gpt-image-2.6'] as const,
+      request: studioRequest
+    }
+    for (const options of [undefined, product, { ...product, imageStudio }]) {
+      readNativeSkills.mockClear()
       const { assistant, client } = await createClient(root, options)
       try {
         const names = (await client.listTools()).tools.map((tool) => tool.name)
+        for (const name of ['generate_image', 'edit_image'])
+          expect(names.includes(name)).toBe(Boolean(options?.imageStudio))
         for (const name of [
-          'generate_image',
-          'edit_image',
           'inline_three',
           'web_search',
           'remember_preference',
-          'forget_preference'
+          'forget_preference',
+          'list_preferences'
         ])
           expect(names.includes(name)).toBe(Boolean(options))
         expect(names.includes('prepare_file_copy')).toBe(Boolean(options))
         expect(readNativeSkills).not.toHaveBeenCalled()
+        expect(studioRequest).not.toHaveBeenCalled()
         if (options) {
           const status = await client.callTool({ name: 'skill_status', arguments: {} })
           expect(JSON.stringify(status)).toContain('/native/winner/SKILL.md')

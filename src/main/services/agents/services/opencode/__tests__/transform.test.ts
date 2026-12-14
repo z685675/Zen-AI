@@ -38,6 +38,44 @@ function pushPart(state: OpenCodeStreamState, value: Record<string, any>) {
 }
 
 describe('OpenCode event translation', () => {
+  it('recognizes provider refusal in live step events and replayed history', () => {
+    const state = new OpenCodeStreamState('native', 'zen', new Set())
+    const error = { type: 'provider.invalid-request', message: 'Refusal from provider' }
+    state.consume(event('session.step.failed', { assistantMessageID: 'reply', finish: 'content-filter', error }))
+    expect(state.contentFilterError).toMatchObject({
+      name: 'provider.content-filter',
+      data: { message: error.message }
+    })
+    expect(
+      projectHistory([{ id: 'reply', type: 'assistant', time: { created: 1 }, finish: 'content-filter', error }])[0]
+        .info.error
+    ).toEqual(state.contentFilterError)
+  })
+
+  it('does not treat an interrupted Code Mode subcall as a completed read or a parent tool failure', () => {
+    const observed: string[] = []
+    const state = new OpenCodeStreamState('native', 'zen', new Set(), (_id, _index, tool) => observed.push(tool))
+    const chunks = pushPart(state, {
+      type: 'tool',
+      callID: 'run',
+      tool: 'execute',
+      state: {
+        status: 'completed',
+        input: {},
+        metadata: {
+          toolCalls: [
+            { tool: 'mcp__assistant__read_document', input: { file_path: './not-read.pdf' }, status: 'interrupted' },
+            { tool: 'mcp__assistant__list_preferences', input: {}, status: 'completed' }
+          ]
+        },
+        output: 'Available results'
+      }
+    })
+    expect(chunks.map((chunk) => chunk.type)).toEqual(['tool-call', 'tool-result'])
+    expect(chunks[1]).toMatchObject({ providerMetadata: { opencode: { interruptedToolCalls: 1 } } })
+    expect(observed).toEqual(['mcp__assistant__list_preferences'])
+  })
+
   it.each([1, 127, -1, null])(
     'reports a completed native command with exit %s as a tool failure without ending the task',
     (exit) => {

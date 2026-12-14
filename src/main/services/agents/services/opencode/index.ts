@@ -514,6 +514,8 @@ export default class OpenCodeService implements AgentServiceInterface {
         }
         const current = messages.slice(Math.max(0, turnStart))
         const lastIdle = current.findLast(({ row }) => row.type === 'idle')?.row
+        const refusal = current.findLast(({ row }) => row.type === 'assistant')
+        if (refusal?.row.finish === 'content-filter') throw this.nativeError(refusal.info.error)
         if (lastIdle?.outcome === 'failed') throw this.nativeError(nativeError(lastIdle.error))
         if (lastIdle?.outcome === 'interrupted' && !loopRecovery.latestMessageId)
           throw this.nativeError(
@@ -769,7 +771,7 @@ export default class OpenCodeService implements AgentServiceInterface {
             if (observedBusy && admitted) noteIdle()
             break
           case 'session.execution.failed':
-            throw this.nativeError(nativeError(props.error))
+            throw this.nativeError(state.contentFilterError ?? nativeError(props.error))
           case 'session.execution.interrupted':
             if (loopRecovery.waiting) noteIdle()
             else
@@ -1122,6 +1124,7 @@ export default class OpenCodeService implements AgentServiceInterface {
     return Object.assign(new Error(diagnosticText(error?.data?.message || 'OpenCode native task failed')), {
       name: error?.name || 'OpenCodeError',
       status: error?.data?.statusCode,
+      ...(error?.name === 'provider.content-filter' ? { finishReason: 'content-filter' } : {}),
       zenFailureStage: isNativePermissionRejection(error) ? 'local-permission' : 'agent-runtime',
       ...(isNativePermissionRejection(error) ? { code: 'agent_permission_denied' } : {}),
       zenRuntimeId: 'opencode'

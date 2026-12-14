@@ -117,7 +117,7 @@
     "@libsql/client": "0.14.0",
     "@napi-rs/canvas": "0.1.80",
     "@napi-rs/system-ocr": "1.0.2",
-    "@opencode/cli": "2.4.2",
+    "@opencode/cli": "2.5.1",
     "@paymoapp/electron-shutdown-handler": "1.1.2",
     "@pdf-lib/fontkit": "^1.1.1",
     "cron-parser": "^5.0.8",

@@ -1,7 +1,23 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import { OPENCODE_VERSION } from './config'
+import { OPENCODE_VERSION, type OpenCodeConfig } from './config'
+
+export function registerOpenCodeCompletionGuard(
+  config: OpenCodeConfig,
+  directory: string,
+  limits: { subagentConcurrency: number; subagentTurnLimit: number }
+): void {
+  config.plugins.push({ package: directory, options: { mode: config.default_agent, ...limits } })
+  // OpenCode matches absolute plugin targets as wildcard patterns. Keep its
+  // existing isolated discovery path when an OS path cannot be matched exactly.
+  if (/[*?]/.test(directory) || (process.platform !== 'win32' && directory.includes('\\'))) return
+  config.policies ??= []
+  config.policies.push(
+    { action: 'plugin.use', resource: '*', effect: 'deny' },
+    { action: 'plugin.use', resource: directory, effect: 'allow' }
+  )
+}
 
 /** Prepare a real bundled installation: no runtime npm registry downloads. */
 export async function prepareOpenCodeOfflineConfig(root: string, bundle: string): Promise<string> {
