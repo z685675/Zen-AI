@@ -157,7 +157,8 @@ export const resolveAssistantFallbackModel = (
   models: ApiModel[],
   currentModelId: string | undefined,
   policy?: ModelPolicy,
-  developerMode = false
+  developerMode = false,
+  agentDefaultModelId?: string
 ): ApiModel | undefined => {
   const preferredProviderId = getAgentModelProviderId(currentModelId)
   const availableModels = models.filter(
@@ -165,6 +166,7 @@ export const resolveAssistantFallbackModel = (
   )
   const candidates = [
     currentModelId,
+    agentDefaultModelId,
     // An unavailable session must be repaired even when release-level default
     // overwriting is disabled. That flag controls preferences, not availability.
     policy?.defaults.assistantNewSession,

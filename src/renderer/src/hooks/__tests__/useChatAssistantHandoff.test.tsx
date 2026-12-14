@@ -186,3 +186,78 @@ it('dismisses just this reply and keeps the manual action available', () => {
   rerender({ message: next })
   expect(result.current.recommend).toBe(true)
 })
+
+it('copies attachments into the workspace when user confirms yes', async () => {
+  const copyHandoffAttachments = vi.fn().mockResolvedValue({
+    copied: [
+      {
+        name: 'budget.xlsx',
+        relativePath: 'handoff-attachments/budget.xlsx',
+        workspacePath: 'C:/ws/handoff-attachments/budget.xlsx'
+      }
+    ],
+    failed: []
+  })
+  vi.stubGlobal('modal', {
+    confirm: vi.fn((opts: { onOk?: () => void }) => {
+      opts.onOk?.()
+    })
+  })
+  vi.stubGlobal('api', { agentLifecycle: { copyHandoffAttachments } })
+
+  const { result } = renderHook(() => useChatAssistantHandoff(reply, topic, assistant))
+  await act(async () => {
+    await result.current.transfer('edit')
+  })
+
+  expect(copyHandoffAttachments).toHaveBeenCalledWith('session', [{ name: 'budget.xlsx', path: 'C:/work/budget.xlsx' }])
+  expect(mocks.saveDraft).toHaveBeenCalledWith(
+    DEFAULT_OPENCODE_AGENT_ID,
+    'session',
+    expect.stringContaining('handoff-attachments/budget.xlsx')
+  )
+  expect(mocks.toast.info).toHaveBeenCalledWith('assistantHandoff.attachmentsCopied')
+})
+
+it('falls back to user assistant default model when chat model is disallowed in assistant', async () => {
+  const userDefault = { ...model, id: 'assistant-default' }
+  mocks.getState.mockReturnValue({
+    messages: { loadingByTopic: {} },
+    llm: {
+      providers: [{ id: model.provider, enabled: true, models: [model, fallback, userDefault] }],
+      modelPolicy: {
+        policy: {
+          assistant: { blockedModels: ['chat'], nonDeveloperAllowlist: [], fallbackModels: ['fallback'] },
+          defaults: { assistant: 'fallback', assistantNewSession: 'fallback' }
+        }
+      }
+    },
+    settings: { enableDeveloperMode: false }
+  })
+  mocks.getModels.mockResolvedValue({
+    data: [
+      { id: 'provider:chat', provider: 'provider', name: 'Chat' },
+      { id: 'provider:fallback', provider: 'provider', name: 'Fallback' },
+      { id: 'provider:assistant-default', provider: 'provider', name: 'User Default' }
+    ]
+  })
+  mocks.getAgent.mockResolvedValue({
+    model: 'provider:assistant-default',
+    configuration: { permission_mode: 'default' }
+  })
+  vi.stubGlobal('modal', {
+    confirm: vi.fn((opts: { onCancel?: () => void }) => {
+      opts.onCancel?.()
+    })
+  })
+
+  const { result } = renderHook(() => useChatAssistantHandoff(reply, topic, assistant))
+  await act(async () => {
+    await result.current.transfer('edit')
+  })
+
+  expect(mocks.createSession).toHaveBeenCalledWith(
+    DEFAULT_OPENCODE_AGENT_ID,
+    expect.objectContaining({ model: 'provider:assistant-default' })
+  )
+})

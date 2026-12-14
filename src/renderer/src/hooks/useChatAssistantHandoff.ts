@@ -88,15 +88,38 @@ export function useChatAssistantHandoff(message: Message, topic: Topic, assistan
       const user = getHandoffUserMessage(history, latestCopy)
       const request = user ? getMainTextContent(user) : ''
       const reply = getMainTextContent(latestCopy)
-      const attachments = user
-        ? [...findFileBlocks(user), ...findImageBlocks(user)].flatMap((block) =>
-            block.file ? [`- ${block.file.origin_name || block.file.name} (${getMessageAttachmentPath(block)})`] : []
-          )
+      const attachmentItems = user
+        ? [...findFileBlocks(user), ...findImageBlocks(user)].flatMap((block) => {
+            if (!block.file) return []
+            const filePath = getMessageAttachmentPath(block)
+            const name = block.file.origin_name || block.file.name
+            return [{ name, path: filePath }]
+          })
         : []
+      const attachments = attachmentItems.map((item) => `- ${item.name} (${item.path})`)
       if (!request.trim() && !reply.trim() && !attachments.length) {
         window.toast.info(t('assistantHandoff.empty'))
         return
       }
+
+      let copyAttachments = false
+      const copyableAttachments = attachmentItems.filter((item) => Boolean(item.path?.trim()))
+      if (copyableAttachments.length > 0 && typeof window.modal?.confirm === 'function') {
+        copyAttachments = await new Promise<boolean>((resolve) => {
+          window.modal.confirm({
+            title: t('assistantHandoff.copyAttachmentsTitle'),
+            content: t('assistantHandoff.copyAttachmentsDesc', { count: copyableAttachments.length }),
+            okText: t('assistantHandoff.copyAttachmentsYes'),
+            cancelText: t('assistantHandoff.copyAttachmentsNo'),
+            centered: true,
+            maskClosable: false,
+            closable: false,
+            onOk: () => resolve(true),
+            onCancel: () => resolve(false)
+          })
+        })
+      }
+
       const end = user ? history.indexOf(user) : history.indexOf(latestCopy)
       const recent = history.slice(Math.max(0, end - 4), end).flatMap((turn) => {
         if (turn.role !== 'user' && turn.role !== 'assistant') return []
@@ -105,18 +128,8 @@ export function useChatAssistantHandoff(message: Message, topic: Topic, assistan
           ? [`${t(turn.role === 'user' ? 'assistantHandoff.request' : 'assistantHandoff.reply')}\n${content}`]
           : []
       })
-      const bounded = boundHandoffContext({ request, reply, attachments, recent }, t('assistantHandoff.omission'))
-      const prompt = [
-        t('assistantHandoff.prompt'),
-        bounded.request && `## ${t('assistantHandoff.request')}\n${bounded.request}`,
-        bounded.reply && `## ${t('assistantHandoff.reply')}\n${bounded.reply}`,
-        bounded.recent.length && `## ${t('assistantHandoff.context')}\n${bounded.recent.join('\n')}`,
-        bounded.attachments.length && `## ${t('assistantHandoff.attachments')}\n${bounded.attachments.join('\n')}`
-      ]
-        .filter(Boolean)
-        .join('\n\n')
 
-      const { data } = await client.getModels()
+      const [{ data }, defaults] = await Promise.all([client.getModels(), client.getAgent(agentId)])
       const current = store.getState()
       const localModels = new Map<string, Model>(
         current.llm.providers
@@ -128,14 +141,14 @@ export function useChatAssistantHandoff(message: Message, topic: Topic, assistan
         data.filter((entry) => localModels.has(entry.id)),
         preferred && `${preferred.provider}:${preferred.id}`,
         current.llm.modelPolicy?.policy,
-        current.settings.enableDeveloperMode
+        current.settings.enableDeveloperMode,
+        defaults?.model
       )
       const selectedModel = selected && localModels.get(selected.id)
       if (!selected || !selectedModel) {
         window.toast.warning(t('agent.modelPolicy.noFallback'))
         return
       }
-      const defaults = await client.getAgent(agentId)
       const session = await client.createSession(agentId, {
         ...defaults,
         id: undefined,
@@ -149,6 +162,41 @@ export function useChatAssistantHandoff(message: Message, topic: Topic, assistan
           reasoning_effort: AGENT_DEFAULT_REASONING_EFFORT
         }
       })
+
+      let finalAttachments = attachments
+      let copiedCount = 0
+      let failedCopyCount = 0
+      if (copyAttachments && copyableAttachments.length > 0 && window.api?.agentLifecycle?.copyHandoffAttachments) {
+        const copyRes = await window.api.agentLifecycle.copyHandoffAttachments(session.id, copyableAttachments)
+        copiedCount = copyRes.copied.length
+        failedCopyCount = copyRes.failed.length
+        const copiedLines = copyRes.copied.map((item) => `- ${item.name} (${item.relativePath})`)
+        const copiedNames = new Set(copyRes.copied.map((item) => item.name))
+        const remainingLines = attachmentItems
+          .filter((item) => !copiedNames.has(item.name) && copyRes.failed.some((f) => f.name === item.name))
+          .map((item) => `- ${item.name} (${item.path})`)
+        if (copiedLines.length > 0 || remainingLines.length > 0) {
+          finalAttachments = [...copiedLines, ...remainingLines]
+        }
+      }
+
+      const bounded = boundHandoffContext(
+        { request, reply, attachments: finalAttachments, recent },
+        t('assistantHandoff.omission')
+      )
+      const promptIntro = copiedCount > 0 ? t('assistantHandoff.promptWithCopiedFiles') : t('assistantHandoff.prompt')
+      const attachmentsHeading =
+        copiedCount > 0 ? t('assistantHandoff.copiedAttachments') : t('assistantHandoff.attachments')
+      const prompt = [
+        promptIntro,
+        bounded.request && `## ${t('assistantHandoff.request')}\n${bounded.request}`,
+        bounded.reply && `## ${t('assistantHandoff.reply')}\n${bounded.reply}`,
+        bounded.recent.length && `## ${t('assistantHandoff.context')}\n${bounded.recent.join('\n')}`,
+        bounded.attachments.length && `## ${attachmentsHeading}\n${bounded.attachments.join('\n')}`
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+
       const topicId = buildAgentSessionTopicId(session.id)
       markLocallyVerifiedEmptyConversation(topicId)
       if (mode === 'edit') saveAgentSessionDraft(agentId, session.id, prompt)
@@ -156,7 +204,17 @@ export function useChatAssistantHandoff(message: Message, topic: Topic, assistan
       dispatch(setActiveAgentId(agentId))
       dispatch(setActiveSessionIdAction({ agentId, sessionId: session.id }))
       window.navigate('/new-assistant')
-      if (attachments.length) window.toast.info(t('assistantHandoff.attachmentNotice'))
+      if (copiedCount > 0 && failedCopyCount === 0) {
+        window.toast.info(t('assistantHandoff.attachmentsCopied', { count: copiedCount }))
+      } else if (copiedCount > 0 && failedCopyCount > 0) {
+        window.toast.warning(
+          t('assistantHandoff.attachmentsPartiallyCopied', { copied: copiedCount, failed: failedCopyCount })
+        )
+      } else if (copyAttachments && failedCopyCount > 0) {
+        window.toast.warning(t('assistantHandoff.attachmentsCopyFailed'))
+      } else if (attachments.length) {
+        window.toast.info(t('assistantHandoff.attachmentNotice'))
+      }
       if (mode === 'edit') return
 
       const id = uuid()

@@ -480,6 +480,20 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
       ? sessionService.changeAttachedFolders(sessionId, change)
       : { status: 'unavailable', changed: [], rejected: [] }
   })
+  ipcMain.handle(IpcChannel.Agent_CopyHandoffAttachments, async (event, sessionId: unknown, input: unknown) => {
+    if (!isMainFrame(event, getMainWindow()) || typeof sessionId !== 'string' || !sessionId || sessionId.length > 128)
+      return { copied: [], failed: [] }
+    const { validateHandoffAttachmentsInput, copyHandoffAttachmentsToWorkspace } = await import(
+      './services/agents/services/handoffAttachments'
+    )
+    const items = validateHandoffAttachmentsInput(input)
+    if (!items) return { copied: [], failed: [] }
+    const session = await sessionService.getSession(DEFAULT_OPENCODE_AGENT_ID, sessionId)
+    const root = session?.accessible_paths?.[0]
+    if (!root)
+      return { copied: [], failed: items.map((item) => ({ name: item.name ?? item.path, reason: 'no_workspace' })) }
+    return copyHandoffAttachmentsToWorkspace(root, items)
+  })
   ipcMain.handle(IpcChannel.Agent_RecoveredOutputs, async (_, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) return []
     const current = await sessionService.getSession(DEFAULT_OPENCODE_AGENT_ID, sessionId)

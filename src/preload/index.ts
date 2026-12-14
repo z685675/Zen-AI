@@ -547,6 +547,13 @@ const api = {
       ipcRenderer.invoke(IpcChannel.Agent_PreviewImage, sessionId, file),
     changeAttachedFolders: (sessionId: string, change: FolderAttachmentChange): Promise<FolderAttachmentResult> =>
       ipcRenderer.invoke(IpcChannel.Agent_ChangeAttachedFolders, sessionId, change),
+    copyHandoffAttachments: (
+      sessionId: string,
+      items: Array<{ path: string; name?: string }>
+    ): Promise<{
+      copied: Array<{ name: string; relativePath: string; workspacePath: string }>
+      failed: Array<{ name: string; reason: string }>
+    }> => ipcRenderer.invoke(IpcChannel.Agent_CopyHandoffAttachments, sessionId, items),
     bootstrapBuiltins: (): Promise<void> => ipcRenderer.invoke(IpcChannel.Agent_BootstrapBuiltins),
     probeMcp: (id: string): Promise<string[]> => ipcRenderer.invoke(IpcChannel.Agent_ProbeMcp, id),
     recoveredOutputs: (sessionId: string): Promise<string[]> =>
