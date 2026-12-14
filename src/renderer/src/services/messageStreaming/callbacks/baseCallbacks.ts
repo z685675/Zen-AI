@@ -103,6 +103,8 @@ export const createBaseCallbacks = (deps: BaseCallbacksDependencies) => {
       if (!isTodoWriteBlock(block)) continue
 
       const toolResponse = block.metadata.rawMcpToolResponse
+      // The native planner is the source of truth for OpenCode task status.
+      if (toolResponse.tool.name !== 'TodoWrite') continue
       const todos = toolResponse.arguments.todos
       if (!todos.some((todo) => todo.status === 'in_progress')) continue
 

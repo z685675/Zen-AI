@@ -29,6 +29,7 @@ import type {
 import { WEB_SEARCH_SOURCE } from '@renderer/types'
 import type { CitationMessageBlock, MessageBlock, ToolMessageBlock } from '@renderer/types/newMessage'
 import { MessageBlockType } from '@renderer/types/newMessage'
+import { isTodoWriteToolName } from '@renderer/utils/todoWrite'
 
 import type { RootState } from './index' // 确认 RootState 从 store/index.ts 导出
 
@@ -366,7 +367,7 @@ export const selectFormattedCitationsByBlockId = createSelector([selectBlockEnti
 
 // --- Active TodoWrite Block Selector ---
 export interface TodoWriteNormalToolResponse extends Omit<NormalToolResponse, 'tool' | 'arguments'> {
-  tool: BaseTool & { name: 'TodoWrite' }
+  tool: BaseTool
   arguments: TodoWriteToolInput
 }
 
@@ -377,46 +378,44 @@ export interface TodoWriteToolMessageBlock extends Omit<ToolMessageBlock, 'metad
 }
 
 /**
- * Check if todos have any incomplete items
- */
-const hasIncompleteTodos = (todos: TodoItem[]): boolean =>
-  todos.some((todo) => todo.status === 'pending' || todo.status === 'in_progress')
-
-/**
  * Check if a block is a TodoWrite tool block
  */
 export const isTodoWriteBlock = (block: MessageBlock | undefined): block is TodoWriteToolMessageBlock => {
   if (!block || block.type !== MessageBlockType.TOOL) return false
   const toolResponse = block.metadata?.rawMcpToolResponse
-  if (toolResponse?.tool?.name !== 'TodoWrite') return false
+  if (!toolResponse || !isTodoWriteToolName(toolResponse.tool?.name)) return false
   // Defensive: validate todos is actually an array to prevent dirty data from crashing selectors (#12804)
   const args = toolResponse.arguments
   if (!args || typeof args !== 'object' || Array.isArray(args)) return false
-  return Array.isArray(args.todos)
+  return (
+    Array.isArray(args.todos) &&
+    args.todos.every(
+      (todo) =>
+        typeof todo?.content === 'string' &&
+        ['pending', 'in_progress', 'completed', 'cancelled'].includes(todo.status) &&
+        (todo.activeForm === undefined || typeof todo.activeForm === 'string')
+    )
+  )
 }
 
 /**
  * Information about active todos for PinnedTodoPanel
  */
 export interface ActiveTodoInfo {
-  /** All todos from the latest block with incomplete items */
   todos: TodoItem[]
-  /** Current active todo (in_progress or first pending) */
   activeTodo: TodoItem | undefined
-  /** Number of completed todos */
+  activeText: string | undefined
   completedCount: number
-  /** Total number of todos */
   totalCount: number
-  /** All TodoWrite blocks grouped by messageId (for batch deletion) */
-  blockIdsByMessage: Record<string, string[]>
+  cancelledCount: number
+  blockId: string
+  turnId: string
 }
 
-/**
- * Select active todo info for a topic in a single pass.
- * Returns undefined if no TodoWrite block with incomplete todos exists.
- *
- * Used by PinnedTodoPanel to display current task progress above the inputbar.
- */
+export const todoDisplayText = (todo: TodoItem) =>
+  todo.status === 'in_progress' && todo.activeForm ? todo.activeForm : todo.content
+
+/** Read the latest snapshot in the current turn, including a finished plan. */
 export const selectActiveTodoInfo = createSelector(
   [
     (state: RootState) => state.messages.entities,
@@ -428,36 +427,32 @@ export const selectActiveTodoInfo = createSelector(
     const topicMessageIds = messageIdsByTopic[topicId]
     if (!topicMessageIds?.length) return undefined
 
-    const blockIdsByMessage: Record<string, string[]> = {}
     let latestBlock: TodoWriteToolMessageBlock | undefined
-
-    for (const messageId of topicMessageIds) {
-      const message = messageEntities[messageId]
-      if (!message?.blocks?.length) continue
-
-      for (const blockId of message.blocks) {
-        const block = blockEntities[blockId]
-        if (isTodoWriteBlock(block)) {
-          const ids = (blockIdsByMessage[messageId] ??= [])
-          ids.push(blockId)
-          const todos = block.metadata.rawMcpToolResponse?.arguments?.todos
-          if (todos && hasIncompleteTodos(todos)) {
-            latestBlock = block
-          }
-        }
+    let turnId = topicId
+    for (let index = topicMessageIds.length - 1; index >= 0; index--) {
+      const message = messageEntities[topicMessageIds[index]]
+      if (message?.role === 'user') {
+        turnId = message.id
+        break
+      }
+      if (!latestBlock && message?.role === 'assistant') {
+        latestBlock = message.blocks.map((id) => blockEntities[id]).findLast(isTodoWriteBlock)
       }
     }
     if (!latestBlock) return undefined
-    const todos = latestBlock.metadata.rawMcpToolResponse?.arguments?.todos
-    if (!todos) return undefined
+    const todos = latestBlock.metadata.rawMcpToolResponse.arguments.todos
+    if (!todos.length) return undefined
     const activeTodo =
       todos.find((todo) => todo.status === 'in_progress') ?? todos.find((todo) => todo.status === 'pending')
     return {
       todos,
       activeTodo,
+      activeText: activeTodo && todoDisplayText(activeTodo),
       completedCount: todos.filter((todo) => todo.status === 'completed').length,
       totalCount: todos.length,
-      blockIdsByMessage
+      cancelledCount: todos.filter((todo) => todo.status === 'cancelled').length,
+      blockId: latestBlock.id,
+      turnId
     }
   }
 )

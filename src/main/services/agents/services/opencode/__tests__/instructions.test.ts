@@ -80,6 +80,7 @@ describe('new assistant task contract', () => {
     expect(prompt).toContain('Current mode: Plan')
     expect(prompt).toContain('Do not create deliverables, modify user files or execute the task')
     expect(prompt).toContain('never switch modes yourself')
+    expect(prompt).not.toContain('todowrite')
   })
   it.each([undefined, 'default', 'acceptEdits', 'bypassPermissions'])(
     'uses the same bounded Build contract for legacy mode %s',
@@ -87,6 +88,9 @@ describe('new assistant task contract', () => {
       const prompt = getOpenCodeModeInstructions(mode)
       expect(prompt.length).toBeLessThan(700)
       expect(prompt).toContain('Current mode: Build')
+      expect(prompt).toContain('For three or more coordinated tool steps, use todowrite')
+      expect(prompt).toContain('update their status')
+      expect(prompt).toContain('Skip it for simple questions and single-step work')
       expect(prompt).toContain('without repeated approval requests')
       expect(prompt).toContain('offline/no-install')
       expect(prompt).toContain('confirmed overwrites still require a verified backup')

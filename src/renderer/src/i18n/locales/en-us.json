@@ -29,6 +29,7 @@
       "next": "Next",
       "noQuestions": "No questions available",
       "other": "Other",
+      "pendingSummary": "Waiting for an answer",
       "previous": "Previous",
       "submit": "Submit",
       "title": "Questions from Agent"
@@ -703,9 +704,15 @@
     "task_limit": "Task limit reached: the new and deprecated assistants can run {{limit}} task(s) in total at once. Finish or stop another task before sending again.",
     "todo": {
       "panel": {
+        "completed": "All done · {{completed}}/{{total}}",
+        "dismiss": "Hide this plan",
+        "progress": "Task progress",
+        "progressWithSkipped": "{{completed}}/{{total}} completed, {{skipped}} skipped",
+        "settled": "Plan finished · {{completed}}/{{total}} completed · {{skipped}} skipped",
         "title": "{{completed}}/{{total}} tasks completed"
       },
       "status": {
+        "cancelled": "Skipped",
         "completed": "Completed",
         "in_progress": "In Progress",
         "pending": "Pending"
@@ -1784,6 +1791,10 @@
       "view_full_content": "View Full Content"
     },
     "input": {
+      "attachment_mention": {
+        "hint": "Alt-click to mention this attachment",
+        "menu": "Mention an attachment"
+      },
       "auto_resize": "Auto resize height",
       "clear": {
         "content": "Do you want to clear all messages of the current topic?",

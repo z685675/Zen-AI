@@ -1,168 +1,233 @@
-import { useAppDispatch } from '@renderer/store'
-import { removeBlocksThunk } from '@renderer/store/thunk/messageThunk'
-import { Typography } from 'antd'
-import { CheckCircle, ChevronDown, ChevronUp, Circle, Loader2, X } from 'lucide-react'
-import type { FC } from 'react'
-import { useCallback, useState } from 'react'
+import { todoDisplayText } from '@renderer/store/messageBlock'
+import { CheckCircle2, ChevronDown, Circle, Loader2, MinusCircle, X } from 'lucide-react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 import type { TodoItem } from '../../Messages/Tools/MessageAgentTools/types'
 import { useActiveTodos } from '../hooks/useActiveTodos'
 
-const { Text } = Typography
+const statusLabels = {
+  pending: 'agent.todo.status.pending',
+  in_progress: 'agent.todo.status.in_progress',
+  completed: 'agent.todo.status.completed',
+  cancelled: 'agent.todo.status.cancelled'
+} as const
 
-const TodoStatusIcon: FC<{ status: TodoItem['status'] }> = ({ status }) => {
+function TodoStatusIcon({ status }: { status: TodoItem['status'] }) {
   switch (status) {
     case 'completed':
-      return <CheckCircle size={14} className="text-green-500" />
+      return <CheckCircle2 size={14} aria-hidden className="text-(--color-status-success)" />
+    case 'cancelled':
+      return <MinusCircle size={14} aria-hidden className="text-(--color-text-3)" />
     case 'in_progress':
-      return <Loader2 size={14} className="animate-spin text-blue-500" />
-    case 'pending':
+      return <Loader2 size={14} aria-hidden className="text-(--color-primary) motion-safe:animate-spin" />
     default:
-      return <Circle size={14} className="text-gray-400" />
+      return <Circle size={14} aria-hidden className="text-(--color-text-3)" />
   }
 }
 
-interface PinnedTodoPanelProps {
-  topicId: string
-}
-
-export const PinnedTodoPanel: FC<PinnedTodoPanelProps> = ({ topicId }) => {
+export function PinnedTodoPanel({ topicId }: { topicId: string }) {
   const { t } = useTranslation()
-  const dispatch = useAppDispatch()
-  const activeTodoInfo = useActiveTodos(topicId)
-  const [isCollapsed, setIsCollapsed] = useState(true)
+  const plan = useActiveTodos(topicId)
+  const listId = useId()
+  const [dismissed, setDismissed] = useState<Record<string, string>>({})
+  const [openKey, setOpenKey] = useState<string>()
 
-  const handleClose = useCallback(
-    async (e: React.MouseEvent) => {
-      e.stopPropagation()
-      if (activeTodoInfo) {
-        // Batch all removals with Promise.all to ensure they complete before unmounting
-        await Promise.all(
-          Object.entries(activeTodoInfo.blockIdsByMessage).map(([messageId, blockIds]) =>
-            dispatch(removeBlocksThunk(topicId, messageId, blockIds))
-          )
-        )
-      }
-    },
-    [dispatch, topicId, activeTodoInfo]
-  )
+  if (!plan || dismissed[topicId] === plan.blockId) return null
 
-  if (!activeTodoInfo) {
-    return null
-  }
-
-  const { todos, activeTodo, completedCount, totalCount } = activeTodoInfo
+  const { todos, activeTodo, activeText, completedCount, cancelledCount, totalCount, turnId, blockId } = plan
+  const settled = completedCount + cancelledCount
+  const done = settled === totalCount
+  const layoutKey = JSON.stringify([topicId, turnId, done ? 'done' : 'working'])
+  const expanded = openKey === layoutKey
+  const counts = { completed: completedCount, skipped: cancelledCount, total: totalCount }
+  const summary = done
+    ? t(cancelledCount ? 'agent.todo.panel.settled' : 'agent.todo.panel.completed', counts)
+    : activeText || t('agent.todo.panel.title', counts)
 
   return (
-    <Container>
-      <PanelBody>
-        <PanelHeader onClick={() => setIsCollapsed(!isCollapsed)}>
-          <HeaderLeft>
-            {isCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-            {isCollapsed && activeTodo ? (
-              <>
-                <TodoStatusIcon status={activeTodo.status} />
-                <HeaderTitle>
-                  {activeTodo.status === 'in_progress' ? activeTodo.activeForm : activeTodo.content}
-                </HeaderTitle>
-              </>
-            ) : (
-              <HeaderTitle>{t('agent.todo.panel.title', { completed: completedCount, total: totalCount })}</HeaderTitle>
-            )}
-          </HeaderLeft>
-          <CloseButton onClick={handleClose}>
-            <X size={14} />
-          </CloseButton>
-        </PanelHeader>
-        <TodoList $collapsed={isCollapsed}>
+    <Panel>
+      <Header>
+        <Toggle
+          type="button"
+          aria-controls={listId}
+          aria-expanded={expanded}
+          onClick={() => setOpenKey(expanded ? undefined : layoutKey)}>
+          <ChevronDown size={15} aria-hidden data-expanded={expanded} />
+          <TodoStatusIcon status={activeTodo?.status ?? (cancelledCount ? 'cancelled' : 'completed')} />
+          <Summary title={summary} aria-live="polite">
+            {summary}
+          </Summary>
+        </Toggle>
+        <Progress
+          role="progressbar"
+          aria-label={t('agent.todo.panel.progress')}
+          aria-valuetext={t(cancelledCount ? 'agent.todo.panel.progressWithSkipped' : 'agent.todo.panel.title', counts)}
+          aria-valuemin={0}
+          aria-valuenow={settled}
+          aria-valuemax={totalCount}>
+          <Fill
+            $completedPercent={(100 * completedCount) / totalCount}
+            $settledPercent={(100 * settled) / totalCount}
+            $done={done && !cancelledCount}
+          />
+        </Progress>
+        {!done && (
+          <Ratio aria-hidden>
+            {completedCount}/{totalCount}
+          </Ratio>
+        )}
+        <Close
+          type="button"
+          aria-label={t('agent.todo.panel.dismiss')}
+          onClick={() => setDismissed((previous) => ({ ...previous, [topicId]: blockId }))}>
+          <X size={14} aria-hidden />
+        </Close>
+      </Header>
+      <ListRegion id={listId} $expanded={expanded} aria-hidden={!expanded}>
+        <List>
           {todos.map((todo, index) => (
-            <TodoItemRow key={`${todo.content}-${index}`} $completed={todo.status === 'completed'}>
+            <Row
+              key={todo.id ?? index}
+              $active={todo.status === 'in_progress'}
+              $muted={todo.status === 'cancelled' || todo.status === 'completed'}>
               <TodoStatusIcon status={todo.status} />
-              <TodoContent $completed={todo.status === 'completed'}>
-                {todo.status === 'in_progress' ? todo.activeForm : todo.content}
-              </TodoContent>
-            </TodoItemRow>
+              <span className={todo.status === 'cancelled' ? 'line-through' : undefined}>{todoDisplayText(todo)}</span>
+              <span className="sr-only">{t(statusLabels[todo.status])}</span>
+            </Row>
           ))}
-        </TodoList>
-      </PanelBody>
-    </Container>
+        </List>
+      </ListRegion>
+    </Panel>
   )
 }
 
-const Container = styled.div`
+const Panel = styled.div`
   width: 100%;
-`
-
-const PanelBody = styled.div`
-  border-radius: 17px;
-  border: 0.5px solid var(--color-border);
+  border: 1px solid color-mix(in srgb, var(--color-border) 88%, transparent);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--color-background-soft) 90%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  color: var(--color-text-1);
   overflow: hidden;
-  background-color: var(--color-background-opacity);
-
-  body[theme-mode='dark'] & {
-    background-color: var(--color-background-mute);
-  }
 `
 
-const PanelHeader = styled.div`
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 12px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--color-text-2);
-`
-
-const HeaderLeft = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 6px;
-`
-
-const CloseButton = styled.div`
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px;
-  border-radius: 4px;
-  cursor: pointer;
-  color: var(--color-text-3);
-  transition: all 0.15s ease;
-
-  &:hover {
-    color: var(--color-text-1);
-    background-color: var(--color-fill-2);
-  }
-`
-
-const HeaderTitle = styled(Text)`
-  font-weight: 500;
-  font-size: 12px;
-`
-
-const TodoList = styled.div<{ $collapsed: boolean }>`
-  max-height: ${(props) => (props.$collapsed ? '0px' : '200px')};
-  overflow-y: auto;
-  transition: max-height 0.2s ease;
-`
-
-const TodoItemRow = styled.div<{ $completed: boolean }>`
+const Header = styled.div`
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
-  font-size: 13px;
-  border-top: 0.5px solid var(--color-border);
-  opacity: ${(props) => (props.$completed ? 0.6 : 1)};
+  padding: 4px 8px;
 `
 
-const TodoContent = styled.span<{ $completed: boolean }>`
+const Toggle = styled.button`
+  min-width: 0;
   flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+
+  > svg { flex-shrink: 0; }
+  > svg[data-expanded] {
+    color: var(--color-text-3);
+    transition: transform 160ms ease;
+  }
+  > svg[data-expanded='true'] { transform: rotate(180deg); }
+  &:hover { background: var(--color-hover); }
+`
+
+const Summary = styled.span`
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-decoration: ${(props) => (props.$completed ? 'line-through' : 'none')};
+`
+
+const Progress = styled.span`
+  flex: 0 1 76px;
+  min-width: 28px;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-border) 75%, transparent);
+`
+
+const Fill = styled.span<{ $completedPercent: number; $settledPercent: number; $done: boolean }>`
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    ${({ $done }) => ($done ? 'var(--color-status-success)' : 'var(--color-primary)')}
+      ${({ $completedPercent }) => $completedPercent}%,
+    var(--color-text-3) ${({ $completedPercent }) => $completedPercent}%,
+    var(--color-text-3) ${({ $settledPercent }) => $settledPercent}%,
+    transparent ${({ $settledPercent }) => $settledPercent}%
+  );
+  transition: background 200ms ease;
+`
+
+const Ratio = styled.span`
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-background-mute);
+  color: var(--color-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+`
+
+const Close = styled.button`
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--color-text-3);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+  &:hover {
+    color: var(--color-text-1);
+    background: var(--color-hover);
+  }
+`
+
+const ListRegion = styled.div<{ $expanded: boolean }>`
+  display: grid;
+  grid-template-rows: ${({ $expanded }) => ($expanded ? '1fr' : '0fr')};
+  transition: grid-template-rows 160ms ease;
+  @media (prefers-reduced-motion: reduce) { transition: none; }
+`
+
+const List = styled.ul`
+  min-height: 0;
+  max-height: 200px;
+  overflow-y: auto;
+`
+
+const Row = styled.li<{ $active: boolean; $muted: boolean }>`
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 14px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  font-size: 12.5px;
+  font-weight: ${({ $active }) => ($active ? 500 : 400)};
+  background: ${({ $active }) =>
+    $active ? 'color-mix(in srgb, var(--color-primary) 7%, transparent)' : 'transparent'};
+  color: ${({ $muted }) => ($muted ? 'var(--color-text-3)' : 'var(--color-text-1)')};
+  > svg { flex-shrink: 0; align-self: flex-start; margin-top: 2px; }
+  > span { overflow-wrap: anywhere; }
 `

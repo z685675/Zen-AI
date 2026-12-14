@@ -29,6 +29,7 @@
       "next": "下一个",
       "noQuestions": "暂无问题",
       "other": "其他",
+      "pendingSummary": "等待回答",
       "previous": "上一个",
       "submit": "提交",
       "title": "来自 Agent 的问题"
@@ -703,9 +704,15 @@
     "task_limit": "任务名额已满：新版和弃用助手合计最多同时运行 {{limit}} 个任务。请先完成或停止其他任务，再发送。",
     "todo": {
       "panel": {
+        "completed": "全部完成 · {{completed}}/{{total}}",
+        "dismiss": "隐藏当前计划",
+        "progress": "任务进度",
+        "progressWithSkipped": "已完成 {{completed}}/{{total}}，已跳过 {{skipped}} 项",
+        "settled": "计划已结束 · 完成 {{completed}}/{{total}} · 跳过 {{skipped}} 项",
         "title": "已完成 {{completed}}/{{total}} 个任务"
       },
       "status": {
+        "cancelled": "已跳过",
         "completed": "已完成",
         "in_progress": "进行中",
         "pending": "待处理"
@@ -1784,6 +1791,10 @@
       "view_full_content": "查看完整内容"
     },
     "input": {
+      "attachment_mention": {
+        "hint": "按住 Alt 点击可提及此附件",
+        "menu": "提及附件"
+      },
       "auto_resize": "自动调整高度",
       "clear": {
         "content": "确定要清除当前会话所有消息吗？",

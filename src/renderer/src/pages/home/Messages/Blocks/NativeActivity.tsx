@@ -2,6 +2,7 @@ import { ErrorBoundary } from '@renderer/components/ErrorBoundary'
 import { createModelLatencyFormatter } from '@renderer/pages/model-status/modelLatency'
 import type { MessageBlock, ThinkingMessageBlock, ToolMessageBlock } from '@renderer/types/newMessage'
 import { MessageBlockType } from '@renderer/types/newMessage'
+import { isTodoWriteToolName } from '@renderer/utils/todoWrite'
 import type { OpenCodeSubagentProgress } from '@shared/agents/opencodeSubagents'
 import { ChevronRight, Sparkles } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
@@ -22,7 +23,9 @@ export type NativeActivityBlock = ThinkingMessageBlock | ToolMessageBlock
 export function collectNativeActivity(blocks: readonly MessageBlock[]): NativeActivityBlock[] {
   return blocks.filter(
     (block): block is NativeActivityBlock =>
-      (block.type === MessageBlockType.TOOL && Boolean(block.metadata?.rawMcpToolResponse)) ||
+      (block.type === MessageBlockType.TOOL &&
+        Boolean(block.metadata?.rawMcpToolResponse) &&
+        !isTodoWriteToolName(block.metadata?.rawMcpToolResponse?.tool?.name)) ||
       (block.type === MessageBlockType.THINKING && block.content.trim().length > 0)
   )
 }

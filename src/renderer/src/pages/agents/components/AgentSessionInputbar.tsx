@@ -6,6 +6,7 @@ import { isGenerateImageModel, isVisionModel } from '@renderer/config/models'
 import { useSession } from '@renderer/hooks/agents/useSession'
 import { selectNewTopicLoading } from '@renderer/hooks/useMessageOperations'
 import { useSettings } from '@renderer/hooks/useSettings'
+import { useStopClickGuard } from '@renderer/hooks/useStopClickGuard'
 import { useTextareaResize } from '@renderer/hooks/useTextareaResize'
 import { InputbarCore } from '@renderer/pages/home/Inputbar/components/InputbarCore'
 import ScrollToBottomButton from '@renderer/pages/home/Inputbar/components/ScrollToBottomButton'
@@ -379,6 +380,7 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
   }, [topicMessages])
 
   const canAbort = loading && streamingAskIds.length > 0
+  const { markSent, canStop } = useStopClickGuard(sessionTopicId)
 
   const abortAgentSession = useCallback(async () => {
     inbox.pause(sessionId)
@@ -428,6 +430,7 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
       return
     }
 
+    if (!loading) markSent()
     logger.info('Starting to send message')
     submittingRef.current = true
     setSubmitting(true)
@@ -558,6 +561,7 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
       setSubmitting(false)
     }
   }, [
+    markSent,
     sendDisabled,
     agentId,
     dispatch,
@@ -681,7 +685,9 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
       focusTextarea={focusTextarea}
       placeholder={placeholderText}
       supportedExts={supportedExts}
-      onPause={abortAgentSession}
+      onPause={() => {
+        if (canStop()) void abortAgentSession()
+      }}
       isLoading={canAbort}
       allowSendWhileLoading
       sendDisabled={sendDisabled || submitting}
@@ -709,6 +715,7 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
         )
       }
       forceEnableQuickPanelTriggers
+      enableAttachmentMentionMenu
       enableRootMenuTrigger={false}
       minimal={isHero}
     />

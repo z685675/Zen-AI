@@ -29,6 +29,7 @@ interface Props {
   files: FileMetadata[]
   setFiles: (files: FileMetadata[]) => void
   onAttachmentContextMenu?: (file: FileMetadata, event: MouseEvent<HTMLDivElement>) => void
+  onMention?: (file: FileMetadata) => void
 }
 
 const MAX_FILENAME_DISPLAY_LENGTH = 20
@@ -85,8 +86,12 @@ export const getFileIcon = (type?: string) => {
   return <FileUnknownFilled />
 }
 
-export const FileNameRender: FC<{ file: FileMetadata }> = ({ file }) => {
+export const FileNameRender: FC<{ file: FileMetadata; onMention?: (file: FileMetadata) => void }> = ({
+  file,
+  onMention
+}) => {
   const { preview } = useAttachment()
+  const { t } = useTranslation()
   const [visible, setVisible] = useState<boolean>(false)
   const isImage = (ext: string) => {
     return ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp'].includes(ext.toLocaleLowerCase())
@@ -118,10 +123,20 @@ export const FileNameRender: FC<{ file: FileMetadata }> = ({ file }) => {
           )}
           <span style={{ wordBreak: 'break-all' }}>{fullName}</span>
           {formatFileSize(file.size)}
+          {onMention && <span>{t('chat.input.attachment_mention.hint')}</span>}
         </Flex>
       }>
       <FileName
-        onClick={() => {
+        onMouseDown={(event) => {
+          if (event.altKey && onMention) event.preventDefault()
+        }}
+        onClick={(event) => {
+          if (event.altKey && onMention) {
+            event.preventDefault()
+            event.stopPropagation()
+            onMention(file)
+            return
+          }
           if (isImage(file.ext)) {
             setVisible(true)
             return
@@ -137,7 +152,7 @@ export const FileNameRender: FC<{ file: FileMetadata }> = ({ file }) => {
   )
 }
 
-const AttachmentPreview: FC<Props> = ({ files, setFiles, onAttachmentContextMenu }) => {
+const AttachmentPreview: FC<Props> = ({ files, setFiles, onAttachmentContextMenu, onMention }) => {
   const { t } = useTranslation()
   const [contextMenu, setContextMenu] = useState<{
     file: FileMetadata
@@ -207,7 +222,7 @@ const AttachmentPreview: FC<Props> = ({ files, setFiles, onAttachmentContextMenu
             onContextMenu={(event) => {
               void handleContextMenu(file, event)
             }}>
-            <FileNameRender file={file} />
+            <FileNameRender file={file} onMention={onMention} />
           </CustomTag>
         ))}
       </ContentContainer>

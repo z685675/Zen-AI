@@ -123,11 +123,12 @@ export interface TodoItem {
   /**
    * The task status
    */
-  status: 'pending' | 'in_progress' | 'completed'
+  status: 'pending' | 'in_progress' | 'completed' | 'cancelled'
   /**
    * Active form of the task description
    */
-  activeForm: string
+  activeForm?: string
+  id?: string
 }
 
 export type TodoWriteToolInput = {

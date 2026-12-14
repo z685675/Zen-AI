@@ -4,9 +4,9 @@ import { selectPendingPermission, toolPermissionsActions } from '@renderer/store
 import type { NormalToolResponse } from '@renderer/types'
 import { cn } from '@renderer/utils'
 import { Button, Checkbox, Input, Radio, Tag } from 'antd'
-import { CheckCircle, CheckCircle2, ChevronLeft, ChevronRight, HelpCircle, Send } from 'lucide-react'
+import { CheckCircle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, HelpCircle, Send } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SkeletonValue } from './MessageAgentTools/GenericTools'
@@ -23,21 +23,36 @@ interface CardHeaderProps {
   currentIndex: number
   totalQuestions: number
   extra?: ReactNode
+  summary?: string
+  collapsed: boolean
+  bodyId: string
+  onToggle: () => void
 }
 
-function CardHeader({ currentIndex, totalQuestions, extra }: CardHeaderProps) {
+function CardHeader({ currentIndex, totalQuestions, extra, summary, collapsed, bodyId, onToggle }: CardHeaderProps) {
   const { t } = useTranslation()
   return (
-    <div className="flex items-center justify-between">
-      <div className="flex items-center gap-2">
-        <HelpCircle className="h-5 w-5 text-(--color-primary)" />
-        <span className="font-semibold text-default-700">{t('agent.askUserQuestion.title')}</span>
-      </div>
-      <span className="text-default-500 text-xs">
+    <button
+      type="button"
+      aria-expanded={!collapsed}
+      aria-controls={bodyId}
+      onClick={onToggle}
+      className="-mx-2 -my-1 flex w-[calc(100%+1rem)] cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-start transition-colors hover:bg-(--color-hover)">
+      <HelpCircle aria-hidden className="h-4.5 w-4.5 shrink-0 text-(--color-primary)" />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="font-semibold text-default-700 text-sm">{t('agent.askUserQuestion.title')}</span>
+        {summary && <span className="truncate text-default-500 text-xs">{summary}</span>}
+      </span>
+      <span className="shrink-0 text-default-500 text-xs tabular-nums">
         <SkeletonValue value={totalQuestions > 0 ? `${currentIndex + 1} / ${totalQuestions}` : null} width="40px" />
         {extra}
       </span>
-    </div>
+      <ChevronDown
+        aria-hidden
+        size={14}
+        className={cn('shrink-0 text-default-400 motion-safe:transition-transform', !collapsed && 'rotate-180')}
+      />
+    </button>
   )
 }
 
@@ -74,20 +89,34 @@ interface OptionItemProps {
   /** The form control element (Radio or Checkbox) to render */
   control: ReactNode
   onClick?: () => void
+  index?: number
 }
 
-function OptionItem({ label, description, isSelected, control, onClick }: OptionItemProps) {
+function OptionItem({ label, description, isSelected, control, onClick, index }: OptionItemProps) {
   return (
     <div
       className={cn(
-        'flex cursor-pointer items-start gap-2 rounded-lg border p-2 transition-colors',
+        'flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 transition-all',
         'hover:border-(--color-primary) hover:bg-primary/10',
-        isSelected ? 'border-(--color-primary) bg-primary/10' : 'border-default-200 bg-default-50'
+        isSelected ? 'border-(--color-primary) bg-primary/10 shadow-xs' : 'border-default-200 bg-default-50'
       )}
-      onClick={onClick}>
+      onClick={(event) => {
+        if (!(event.target instanceof Element) || !event.target.closest('label')) onClick?.()
+      }}>
       {control}
+      {index !== undefined && (
+        <kbd
+          className={cn(
+            'grid h-5 min-w-5 shrink-0 place-items-center rounded-md border font-medium text-[11px] tabular-nums transition-colors',
+            isSelected
+              ? 'border-(--color-primary) bg-(--color-primary) text-white'
+              : 'border-(--color-border) bg-(--color-background-mute) text-(--color-text-2)'
+          )}>
+          {index + 1}
+        </kbd>
+      )}
       <div className="min-w-0 flex-1">
-        <div className="text-sm">{label}</div>
+        <div className={cn('text-sm', isSelected && 'font-medium')}>{label}</div>
         {description && <div className="mt-0.5 text-default-500 text-xs">{description}</div>}
       </div>
     </div>
@@ -113,7 +142,8 @@ function OptionsList({
   otherLabel,
   allowCustom = true
 }: OptionsListProps) {
-  const renderOptionItem = (option: { label: string; description?: string }, isOther = false) => {
+  const renderOptionItem = (option: { label: string; description?: string }, index?: number) => {
+    const isOther = index === undefined
     const label = isOther ? otherLabel : option.label
     const value = isOther ? OTHER_OPTION_VALUE : option.label
     const isSelected = isOther ? hasCustomInput : selected.includes(option.label)
@@ -121,14 +151,20 @@ function OptionsList({
     return (
       <OptionItem
         key={value}
+        index={index}
         label={label}
         description={isOther ? undefined : option.description}
         isSelected={isSelected}
         control={
           multiSelect ? (
-            <Checkbox checked={isSelected} className="mt-0.5" />
+            <Checkbox
+              aria-label={label}
+              checked={isSelected}
+              className="mt-0.5"
+              onChange={(event) => onSelect(value, event.target.checked)}
+            />
           ) : (
-            <Radio value={value} className="mt-0.5" />
+            <Radio aria-label={label} value={value} className="mt-0.5" />
           )
         }
         onClick={() => onSelect(value, multiSelect ? !isSelected : undefined)}
@@ -138,8 +174,8 @@ function OptionsList({
 
   const optionItems = (
     <>
-      {options.map((option) => renderOptionItem(option))}
-      {allowCustom && renderOptionItem({ label: '' }, true)}
+      {options.map((option, index) => renderOptionItem(option, index))}
+      {allowCustom && renderOptionItem({ label: '' })}
     </>
   )
 
@@ -307,6 +343,10 @@ export function AskUserQuestionCard({ toolResponse }: { toolResponse: NormalTool
   const [customInputs, setCustomInputs] = useState<Record<number, string>>({})
   const [showCustomInput, setShowCustomInput] = useState<Record<number, boolean>>({})
   const [submittedAnswers, setSubmittedAnswers] = useState<Record<string, string>>({})
+  const [collapsed, setCollapsed] = useState(false)
+  const cardRef = useRef<HTMLDivElement>(null)
+  const responding = useRef(false)
+  const bodyId = useId()
 
   const displayAnswers = Object.keys(answers).length > 0 ? answers : submittedAnswers
 
@@ -368,7 +408,8 @@ export function AskUserQuestionCard({ toolResponse }: { toolResponse: NormalTool
   }, [isLastQuestion])
 
   const handleSubmit = useCallback(async () => {
-    if (!request) return
+    if (request?.status !== 'pending' || !allAnswered || !questions.length || responding.current) return
+    responding.current = true
 
     const collectedAnswers: Record<string, string> = {}
     const nativeAnswers: string[][] = []
@@ -403,11 +444,14 @@ export function AskUserQuestionCard({ toolResponse }: { toolResponse: NormalTool
       logger.error('Failed to submit AskUserQuestion answers', { error })
       window.toast?.error?.(t('agent.toolPermission.error.sendFailed'))
       dispatch(toolPermissionsActions.submissionFailed({ requestId: request.requestId }))
+    } finally {
+      responding.current = false
     }
-  }, [dispatch, request, questions, selectedAnswers, customInputs, showCustomInput, t])
+  }, [allAnswered, dispatch, request, questions, selectedAnswers, customInputs, showCustomInput, t])
 
   const handleDismiss = async () => {
-    if (!request || request.status !== 'pending') return
+    if (request?.status !== 'pending' || responding.current) return
+    responding.current = true
     dispatch(toolPermissionsActions.submissionSent({ requestId: request.requestId, behavior: 'deny' }))
     try {
       const response = await window.api.agentTools.respondToPermission({
@@ -421,8 +465,63 @@ export function AskUserQuestionCard({ toolResponse }: { toolResponse: NormalTool
       logger.error('Failed to dismiss question', { error })
       dispatch(toolPermissionsActions.submissionFailed({ requestId: request.requestId }))
       window.toast?.error?.(t('agent.toolPermission.error.sendFailed'))
+    } finally {
+      responding.current = false
     }
   }
+
+  useEffect(() => {
+    if (!isPending || request?.status !== 'pending' || !currentQuestion) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return
+      const target = event.target instanceof Element ? event.target : document.activeElement
+      if (
+        target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')
+      )
+        return
+      const pendingCards = document.querySelectorAll('[data-question-shortcuts]')
+      const owner = target?.closest('[data-question-shortcuts]') ?? pendingCards.item(pendingCards.length - 1)
+      if (owner !== cardRef.current) return
+
+      if (/^[1-9]$/.test(event.key)) {
+        const option = currentQuestion.options[Number(event.key) - 1]
+        if (!option) return
+        event.preventDefault()
+        handleSelect(currentIndex, option.label, !(selectedAnswers[currentIndex] ?? []).includes(option.label))
+      } else if (event.key === 'Enter' && isCurrentAnswered) {
+        const action = target?.closest('button, a[href], [role="button"]')
+        if (action && action.getAttribute('aria-controls') !== bodyId) return
+        if (isLastQuestion && !allAnswered) return
+        event.preventDefault()
+        if (isLastQuestion) void handleSubmit()
+        else handleNext()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [
+    allAnswered,
+    bodyId,
+    currentIndex,
+    currentQuestion,
+    handleNext,
+    handleSelect,
+    handleSubmit,
+    isCurrentAnswered,
+    isLastQuestion,
+    isPending,
+    request?.status,
+    selectedAnswers
+  ])
 
   if (isPending && (questions.length === 0 || !currentQuestion)) {
     return (
@@ -433,6 +532,13 @@ export function AskUserQuestionCard({ toolResponse }: { toolResponse: NormalTool
   }
 
   const answeredCount = Object.keys(displayAnswers).length
+  const currentAnswer = currentQuestion ? displayAnswers[currentQuestion.question] : undefined
+  const selectedSummary = [
+    ...(selectedAnswers[currentIndex] ?? []),
+    showCustomInput[currentIndex] ? customInputs[currentIndex]?.trim() : undefined
+  ]
+    .filter(Boolean)
+    .join(', ')
 
   const submitButton = (
     <Button
@@ -474,46 +580,58 @@ export function AskUserQuestionCard({ toolResponse }: { toolResponse: NormalTool
   }
 
   return (
-    <div className="w-full max-w-xl rounded-xl border border-default-200 bg-default-100 px-4 py-3 shadow-sm">
+    <div
+      ref={cardRef}
+      data-question-shortcuts={isPending && request?.status === 'pending' ? '' : undefined}
+      className="w-full max-w-xl rounded-xl border border-default-200 bg-default-100 px-4 py-3 shadow-sm">
       <div className="flex flex-col gap-3">
-        {isPending && toolResponse.tool.name === 'question' && (
-          <Button size="small" className="self-end" disabled={request?.status !== 'pending'} onClick={handleDismiss}>
-            {t('common.cancel')}
-          </Button>
-        )}
         <CardHeader
           currentIndex={currentIndex}
           totalQuestions={totalQuestions}
+          collapsed={collapsed}
+          bodyId={bodyId}
+          onToggle={() => setCollapsed((previous) => !previous)}
+          summary={
+            collapsed
+              ? isPending
+                ? selectedSummary || t('agent.askUserQuestion.pendingSummary')
+                : currentAnswer
+              : undefined
+          }
           extra={
             !isPending && answeredCount > 0 ? ` · ${answeredCount} ${t('agent.askUserQuestion.answered')}` : undefined
           }
         />
+        <div id={bodyId} hidden={collapsed} className={cn(!collapsed && 'flex flex-col gap-3')}>
+          {isPending && toolResponse.tool.name === 'question' && (
+            <Button size="small" className="self-end" disabled={request?.status !== 'pending'} onClick={handleDismiss}>
+              {t('common.cancel')}
+            </Button>
+          )}
 
-        {isPending ? (
-          <PendingContent
-            question={currentQuestion}
-            selected={selectedAnswers[currentIndex] ?? []}
-            hasCustomInput={showCustomInput[currentIndex] ?? false}
-            customInputValue={customInputs[currentIndex] ?? ''}
-            isAnswered={isCurrentAnswered}
-            onSelect={(label, checked) => handleSelect(currentIndex, label, checked)}
-            onCustomInputChange={(value) => setCustomInputs((prev) => ({ ...prev, [currentIndex]: value }))}
-          />
-        ) : (
-          <CompletedContent
-            question={currentQuestion}
-            answer={currentQuestion ? displayAnswers[currentQuestion.question] : undefined}
-          />
-        )}
+          {isPending ? (
+            <PendingContent
+              question={currentQuestion}
+              selected={selectedAnswers[currentIndex] ?? []}
+              hasCustomInput={showCustomInput[currentIndex] ?? false}
+              customInputValue={customInputs[currentIndex] ?? ''}
+              isAnswered={isCurrentAnswered}
+              onSelect={(label, checked) => handleSelect(currentIndex, label, checked)}
+              onCustomInputChange={(value) => setCustomInputs((prev) => ({ ...prev, [currentIndex]: value }))}
+            />
+          ) : (
+            <CompletedContent question={currentQuestion} answer={currentAnswer} />
+          )}
 
-        {(totalQuestions > 1 || isPending) && (
-          <Navigation
-            showPrevious={totalQuestions > 1}
-            isFirst={isFirstQuestion}
-            onPrevious={handlePrevious}
-            rightButton={totalQuestions === 1 ? submitButton : renderRightButton()}
-          />
-        )}
+          {(totalQuestions > 1 || isPending) && (
+            <Navigation
+              showPrevious={totalQuestions > 1}
+              isFirst={isFirstQuestion}
+              onPrevious={handlePrevious}
+              rightButton={renderRightButton()}
+            />
+          )}
+        </div>
       </div>
     </div>
   )

@@ -17,8 +17,15 @@ export class VisualCheckError extends Error {
 }
 
 const turns = new WeakMap<object, Map<string, number>>()
-export const reviewRule =
-  'Inspect actual rendered pages for overlap, clipping, occlusion and readability. At most two repair rounds. Stop immediately if unavailable or exhausted and disclose unchecked pages and remaining defects. Never claim visual success from structure alone.'
+export const reviewRule = [
+  'Inspect actual rendered pages, contact sheets, screenshots or previews against these five checks:',
+  '1. Text: no overlap, clipping or overflow outside its box.',
+  '2. Contrast: text and table headers remain legible against their fills, including transparent or white backgrounds.',
+  '3. Layout: cards, tables and charts have aligned edges and balanced spacing, with room between KPI labels and values.',
+  '4. Data: values, totals and labels match the source, with no placeholders or garbled text.',
+  '5. Imagery: images and 3D views are sharp, with no obvious jagged edges or occlusion.',
+  'If all checks pass, deliver immediately. Fix only material defects and recheck the affected views. At most two repair rounds. If previews are unavailable or the budget is exhausted, stop and disclose unchecked views and remaining defects. Never claim visual success from structure alone.'
+].join('\n')
 
 const MAX_TOTAL_INLINE_IMAGE_BYTES = 180 * 1024
 const PER_PAGE_INLINE_IMAGE_BYTES = 45 * 1024

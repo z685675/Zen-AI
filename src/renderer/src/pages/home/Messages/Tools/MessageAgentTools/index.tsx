@@ -1,6 +1,7 @@
 import { useAppSelector } from '@renderer/store'
 import { selectPendingPermission } from '@renderer/store/toolPermissions'
 import type { NormalToolResponse } from '@renderer/types'
+import { isTodoWriteToolName } from '@renderer/utils/todoWrite'
 import type { CollapseProps } from 'antd'
 import { Collapse } from 'antd'
 import { parse as parsePartialJson } from 'partial-json'
@@ -181,7 +182,7 @@ export function MessageAgentTools({ toolResponse }: { toolResponse: NormalToolRe
   }
 
   // TodoWrite tools are always shown in PinnedTodoPanel, never in message stream
-  if (tool?.name === AgentToolsType.TodoWrite) {
+  if (isTodoWriteToolName(tool?.name)) {
     return null
   }
 

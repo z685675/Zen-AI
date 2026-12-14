@@ -4,7 +4,7 @@ import type {
   QuickPanelTriggerInfo
 } from '@renderer/components/QuickPanel/types'
 import { QuickPanelReservedSymbol } from '@renderer/components/QuickPanel/types'
-import { TopicType } from '@renderer/types'
+import { type FileMetadata, TopicType } from '@renderer/types'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { TextAreaRef } from 'antd/lib/input/TextArea'
 import type { PropsWithChildren, Ref, TextareaHTMLAttributes } from 'react'
@@ -48,11 +48,23 @@ vi.mock('antd/es/input/TextArea', async () => {
       ref,
       value,
       onChange,
-      className
+      className,
+      onKeyDown,
+      onBlur
     }: TextareaHTMLAttributes<HTMLTextAreaElement> & { ref?: Ref<TextAreaRef> }) {
       const element = useRef<HTMLTextAreaElement>(null)
       useImperativeHandle(ref, () => ({ resizableTextArea: { textArea: element.current } }) as TextAreaRef)
-      return <textarea ref={element} aria-label="message" className={className} value={value} onChange={onChange} />
+      return (
+        <textarea
+          ref={element}
+          aria-label="message"
+          className={className}
+          value={value}
+          onChange={onChange}
+          onKeyDown={onKeyDown}
+          onBlur={onBlur}
+        />
+      )
     }
   }
 })
@@ -62,7 +74,14 @@ vi.mock('@ant-design/icons', () => ({ HolderOutlined: () => null }))
 vi.mock('@renderer/components/Buttons', () => ({ ActionIconButton: () => null }))
 vi.mock('@renderer/components/TranslateButton', () => ({ default: () => null }))
 vi.mock('../../../Messages/NarrowLayout', () => ({ default: ({ children }: PropsWithChildren) => children }))
-vi.mock('../../AttachmentPreview', () => ({ default: () => null }))
+vi.mock('../../AttachmentPreview', () => ({
+  default: ({ files, onMention }: { files: FileMetadata[]; onMention: (file: FileMetadata) => void }) => (
+    <button type="button" onClick={() => onMention(files[0])}>
+      Insert attachment chip
+    </button>
+  ),
+  getFileIcon: () => null
+}))
 vi.mock('../../SendMessageButton', () => ({ default: () => null }))
 
 vi.mock('@renderer/hooks/useRuntime', () => ({ useRuntime: () => ({ searching: false }) }))
@@ -122,7 +141,7 @@ type ObservedRegistry = ReturnType<typeof observeRegistry>
 
 // Keep the production provider and its registry/dispatch implementation intact.
 // These contributions stand in for toolbar tools, not InputbarCore's handlers.
-function RegistryProbe({ capture }: { capture: (registry: ObservedRegistry) => void }) {
+function RegistryProbe({ capture, files }: { capture: (registry: ObservedRegistry) => void; files?: FileMetadata[] }) {
   const dispatch = useInputbarToolsDispatch()
   useEffect(() => {
     const disposeMenu = dispatch.toolsRegistry.registerRootMenu('test-root-tool', [rootItem])
@@ -144,6 +163,9 @@ function RegistryProbe({ capture }: { capture: (registry: ObservedRegistry) => v
       disposeMenu()
     }
   }, [capture, dispatch])
+  useEffect(() => {
+    if (files) dispatch.setFiles(files)
+  }, [dispatch, files])
   return null
 }
 
@@ -151,13 +173,17 @@ type HarnessOptions = {
   scope?: InputbarScope
   enableRootMenuTrigger?: boolean
   initialText?: string
+  attachments?: FileMetadata[]
+  enableAttachmentMentionMenu?: boolean
 }
 
 function Harness({
   capture,
   scope = TopicType.Chat,
   enableRootMenuTrigger,
-  initialText = ''
+  initialText = '',
+  attachments,
+  enableAttachmentMentionMenu
 }: HarnessOptions & { capture: (registry: ObservedRegistry) => void }) {
   const [text, setText] = useState(initialText)
   const textareaRef = useRef<TextAreaRef>(null)
@@ -167,10 +193,11 @@ function Harness({
   }, [])
   return (
     <InputbarToolsProvider actions={actions}>
-      <RegistryProbe capture={capture} />
+      <RegistryProbe capture={capture} files={attachments} />
       <InputbarCore
         scope={scope}
         enableRootMenuTrigger={enableRootMenuTrigger}
+        enableAttachmentMentionMenu={enableAttachmentMentionMenu}
         text={text}
         onTextChange={onTextChange}
         textareaRef={textareaRef}
@@ -254,7 +281,11 @@ describe('InputbarCore root and resource triggers', () => {
   })
 
   it.each(['@', '@resource'])('still emits and opens resources for %j with the root trigger disabled', (text) => {
-    const { change, registry } = renderInputbar({ scope: TopicType.Session, enableRootMenuTrigger: false })
+    const { change, registry } = renderInputbar({
+      scope: TopicType.Session,
+      enableRootMenuTrigger: false,
+      enableAttachmentMentionMenu: true
+    })
     change(text)
 
     const triggerInfo = { type: 'input', position: 0, originalText: text }
@@ -268,6 +299,46 @@ describe('InputbarCore root and resource triggers', () => {
       list: [resourceItem],
       triggerInfo
     })
+  })
+
+  const attachments = [
+    { id: 'one', origin_name: 'cost detail.xlsx', ext: '.xlsx' },
+    { id: 'two', origin_name: 'notes.pdf', ext: '.pdf' }
+  ] as FileMetadata[]
+
+  it('filters attached files and inserts at the caret on keyboard or mouse selection', () => {
+    const { change, registry } = renderInputbar({
+      scope: TopicType.Session,
+      enableAttachmentMentionMenu: true,
+      attachments
+    })
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'message' })
+    change('use @')
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(screen.getByRole('option', { name: 'notes.pdf' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input).toHaveValue('use @notes.pdf ')
+    expect(input.selectionStart).toBe(input.value.length)
+    expect(registry.emit).not.toHaveBeenCalledWith('@', expect.anything())
+    fireEvent.change(input, { target: { value: 'use @cos next', selectionStart: 8, selectionEnd: 8 } })
+    expect(screen.getAllByRole('option')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('option', { name: 'cost detail.xlsx' }))
+    expect(input).toHaveValue('use @cost detail.xlsx next')
+    expect(input.selectionStart).toBe('use @cost detail.xlsx '.length)
+  })
+
+  it('keeps the chat @ model trigger and inserts chip mentions without opening it', () => {
+    const { change } = renderInputbar({ scope: TopicType.Chat, attachments })
+    change('@')
+    expect(mocks.resourceTrigger).toHaveBeenCalled()
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    change('use next')
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'message' })
+    input.setSelectionRange(4, 4)
+    fireEvent.click(screen.getByRole('button', { name: 'Insert attachment chip' }))
+    expect(input).toHaveValue('use @cost detail.xlsx next')
+    expect(input.selectionStart).toBe('use @cost detail.xlsx '.length)
   })
 
   it('keeps the default chat slash trigger registered and opening its root menu', () => {

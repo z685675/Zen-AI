@@ -18,14 +18,15 @@ import { getSendMessageShortcutLabel, isSendMessageKeyPressed } from '@renderer/
 import { IpcChannel } from '@shared/IpcChannel'
 import TextArea from 'antd/es/input/TextArea'
 import type { TextAreaRef } from 'antd/lib/input/TextArea'
-import { Languages } from 'lucide-react'
+import { AtSign, Languages } from 'lucide-react'
 import type { FC } from 'react'
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 
 import NarrowLayout from '../../Messages/NarrowLayout'
-import AttachmentPreview from '../AttachmentPreview'
+import { type AttachmentMentionQuery, getAttachmentMentionQuery, insertAttachmentMention } from '../attachmentMention'
+import AttachmentPreview, { getFileIcon } from '../AttachmentPreview'
 import {
   useInputbarToolsDispatch,
   useInputbarToolsInternalDispatch,
@@ -75,6 +76,7 @@ export interface InputbarCoreProps {
   forceEnableQuickPanelTriggers?: boolean
   // Disable only '/' menus, keeping resource mentions and explicit buttons available.
   enableRootMenuTrigger?: boolean
+  enableAttachmentMentionMenu?: boolean
   minimal?: boolean
   sendDisabled?: boolean
 }
@@ -126,6 +128,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   pinnedContent,
   forceEnableQuickPanelTriggers,
   enableRootMenuTrigger = true,
+  enableAttachmentMentionMenu = false,
   minimal = false,
   sendDisabled = false
 }) => {
@@ -162,6 +165,22 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   // 全局 QuickPanel Hook (用于控制面板显示状态)
   const quickPanel = useQuickPanel()
   const quickPanelOpen = quickPanel.open
+  const mentionListId = useId()
+  const [mentionQuery, setMentionQuery] = useState<AttachmentMentionQuery>()
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const mentionCaret = useRef<{ text: string; caret: number }>(null)
+  const visibleMentionQuery =
+    enableAttachmentMentionMenu &&
+    mentionQuery &&
+    text.slice(mentionQuery.start, mentionQuery.end) === '@' + mentionQuery.query
+      ? mentionQuery
+      : undefined
+  const attachmentMatches = useMemo(() => {
+    if (!visibleMentionQuery) return []
+    const query = visibleMentionQuery.query.toLowerCase()
+    return files.filter((file) => (file.origin_name || file.name)?.toLowerCase().includes(query))
+  }, [files, visibleMentionQuery])
+  const activeMentionIndex = Math.min(mentionIndex, attachmentMatches.length - 1)
 
   const textRef = useRef(text)
   useEffect(() => {
@@ -174,6 +193,47 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       onTextChange(newText)
     },
     [onTextChange]
+  )
+
+  useLayoutEffect(() => {
+    const next = mentionCaret.current
+    if (!next) return
+    mentionCaret.current = null
+    if (next.text !== text) return
+    const textarea = textareaRef.current?.resizableTextArea?.textArea
+    textarea?.focus()
+    textarea?.setSelectionRange(next.caret, next.caret)
+  }, [text, textareaRef])
+
+  useEffect(() => {
+    if (activeMentionIndex >= 0)
+      document.getElementById(`${mentionListId}-${activeMentionIndex}`)?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeMentionIndex, mentionListId])
+
+  const insertMention = useCallback(
+    (file: FileMetadata, fromMenu = false) => {
+      const textarea = textareaRef.current?.resizableTextArea?.textArea
+      if (!textarea || textarea.disabled || !files.some(({ id }) => id === file.id)) return
+      const name = file.origin_name || file.name
+      if (!name) return
+      let start = textarea.selectionStart
+      const end = textarea.selectionEnd
+      if (fromMenu) {
+        const query = start === end && getAttachmentMentionQuery(textarea.value, start)
+        if (!query || query.start !== visibleMentionQuery?.start) return
+        start = query.start
+      }
+      const next = insertAttachmentMention(textarea.value, name, start, end)
+      setMentionQuery(undefined)
+      if (quickPanel.isVisible) quickPanel.close('outsideclick')
+      if (next.text === textarea.value) {
+        textarea.focus()
+        return
+      }
+      mentionCaret.current = next
+      setText(next.text)
+    },
+    [files, quickPanel, setText, textareaRef, visibleMentionQuery]
   )
 
   const { handlePaste } = usePasteHandler(text, setText, {
@@ -275,6 +335,25 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (attachmentMatches.length && !event.nativeEvent.isComposing) {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          const step = event.key === 'ArrowDown' ? 1 : -1
+          setMentionIndex((activeMentionIndex + step + attachmentMatches.length) % attachmentMatches.length)
+          return
+        }
+        if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault()
+          insertMention(attachmentMatches[activeMentionIndex], true)
+          return
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          setMentionQuery(undefined)
+          return
+        }
+      }
       if (event.key === 'Tab' && inputFocus) {
         event.preventDefault()
         const textArea = textareaRef.current?.resizableTextArea?.textArea
@@ -343,6 +422,9 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       }
     },
     [
+      activeMentionIndex,
+      attachmentMatches,
+      insertMention,
       inputFocus,
       autoTranslateWithSpace,
       isExpanded,
@@ -368,6 +450,16 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
 
       const textArea = textareaRef.current?.resizableTextArea?.textArea
       const cursorPosition = textArea?.selectionStart ?? newText.length
+      const query =
+        enableAttachmentMentionMenu && files.length && !(e.nativeEvent as InputEvent).isComposing
+          ? getAttachmentMentionQuery(newText, cursorPosition)
+          : undefined
+      setMentionQuery(query)
+      if (query) {
+        setMentionIndex(0)
+        if (quickPanel.isVisible) quickPanel.close('outsideclick')
+        return
+      }
       const lastSymbol = newText[cursorPosition - 1]
       const previousChar = newText[cursorPosition - 2]
       const isCursorAtTextStart = cursorPosition <= 1
@@ -461,6 +553,8 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       quickPanelTriggersEnabled,
       config.enableQuickPanel,
       enableRootMenuTrigger,
+      enableAttachmentMentionMenu,
+      files.length,
       quickPanel,
       triggers
     ]
@@ -649,10 +743,33 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             </DragHandle>
           )}
           {files.length > 0 && (
-            <AttachmentPreview files={files} setFiles={setFiles} onAttachmentContextMenu={appendTxtContentToInput} />
+            <AttachmentPreview
+              files={files}
+              setFiles={setFiles}
+              onAttachmentContextMenu={appendTxtContentToInput}
+              onMention={insertMention}
+            />
           )}
           {topContent}
 
+          {attachmentMatches.length > 0 && (
+            <MentionMenu id={mentionListId} role="listbox" aria-label={t('chat.input.attachment_mention.menu')}>
+              {attachmentMatches.map((file, index) => (
+                <MentionOption
+                  id={`${mentionListId}-${index}`}
+                  key={file.id}
+                  role="option"
+                  aria-selected={activeMentionIndex === index}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setMentionIndex(index)}
+                  onClick={() => insertMention(file, true)}>
+                  {getFileIcon(file.ext)}
+                  <span title={file.origin_name || file.name}>{file.origin_name || file.name}</span>
+                  {activeMentionIndex === index && <AtSign size={13} aria-hidden />}
+                </MentionOption>
+              ))}
+            </MentionMenu>
+          )}
           <Textarea
             ref={textareaRef}
             value={text}
@@ -660,7 +777,21 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             onKeyDown={handleKeyDown}
             onPaste={(e) => handlePaste(e.nativeEvent)}
             onFocus={handleFocus}
-            onBlur={() => setInputFocus(false)}
+            onBlur={() => {
+              setInputFocus(false)
+              setMentionQuery(undefined)
+            }}
+            onSelect={(event) => {
+              const target = event.currentTarget
+              if (
+                visibleMentionQuery &&
+                (target.selectionStart !== visibleMentionQuery.end || target.selectionEnd !== target.selectionStart)
+              )
+                setMentionQuery(undefined)
+            }}
+            aria-controls={attachmentMatches.length ? mentionListId : undefined}
+            aria-autocomplete={enableAttachmentMentionMenu && files.length > 0 ? 'list' : undefined}
+            aria-activedescendant={activeMentionIndex >= 0 ? `${mentionListId}-${activeMentionIndex}` : undefined}
             placeholder={isTranslating ? t('chat.input.translating') : placeholder}
             autoFocus
             variant="borderless"
@@ -674,6 +805,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             }}
             disabled={isTranslating || searching}
             onClick={() => {
+              setMentionQuery(undefined)
               searching && dispatch(setSearching(false))
               quickPanel.close()
             }}
@@ -705,6 +837,49 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
 }
 
 // Styled Components
+const MentionMenu = styled.div`
+  position: absolute;
+  z-index: 3;
+  inset-inline: 12px;
+  bottom: calc(100% + 6px);
+  max-width: 360px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 90%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-background) 94%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.12),
+    0 1px 3px rgba(0, 0, 0, 0.06);
+`
+
+const MentionOption = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  color: var(--color-text-1);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+  &[aria-selected='true'] {
+    background: color-mix(in srgb, var(--color-primary) 11%, transparent);
+    > svg:last-child {
+      color: var(--color-primary);
+    }
+  }
+  > span:not(.anticon) {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+`
+
 const DragHandle = styled.div`
   position: absolute;
   top: -3px;

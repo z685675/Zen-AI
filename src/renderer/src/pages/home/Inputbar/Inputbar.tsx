@@ -7,6 +7,7 @@ import { useInputText } from '@renderer/hooks/useInputText'
 import { useMessageOperations, useTopicLoading } from '@renderer/hooks/useMessageOperations'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { useShortcut } from '@renderer/hooks/useShortcuts'
+import { useStopClickGuard } from '@renderer/hooks/useStopClickGuard'
 import { useTextareaResize } from '@renderer/hooks/useTextareaResize'
 import { useTimer } from '@renderer/hooks/useTimer'
 import {
@@ -315,6 +316,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
           })
         })
 
+  const { markSent, canStop } = useStopClickGuard(topic.id)
   const sendMessage = useCallback(async () => {
     if (checkRateLimit(assistant)) {
       return
@@ -355,6 +357,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
       return
     }
 
+    markSent()
     logger.info('Starting to send message')
 
     const parent = spanManagerService.startTrace(
@@ -398,6 +401,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
       parent?.recordException(error as Error)
     }
   }, [
+    markSent,
     assistant,
     topic,
     text,
@@ -448,6 +452,9 @@ const InputbarInner: FC<InputbarInnerProps> = ({
   const onPause = useCallback(async () => {
     await pauseMessages()
   }, [pauseMessages])
+  const onStopClick = useCallback(() => {
+    if (canStop()) void onPause()
+  }, [canStop, onPause])
 
   const clearTopic = useCallback(async () => {
     if (loading) {
@@ -654,7 +661,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
       focusTextarea={focusTextarea}
       isLoading={loading}
       supportedExts={supportedExts}
-      onPause={onPause}
+      onPause={onStopClick}
       handleSendMessage={sendMessage}
       leftToolbar={leftToolbar}
       rightToolbar={rightToolbar}

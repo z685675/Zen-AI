@@ -7,6 +7,7 @@ import type { ImageMessageBlock, Message, MessageBlock } from '@renderer/types/n
 import { MessageBlockType } from '@renderer/types/newMessage'
 import { getMessageTimingStats } from '@renderer/utils/messageTiming'
 import { isMainTextBlock, isMessageProcessing, isToolBlock, isVideoBlock } from '@renderer/utils/messageUtils/is'
+import { isTodoWriteToolName } from '@renderer/utils/todoWrite'
 import { AnimatePresence, motion, type Variants } from 'motion/react'
 import React, { useMemo } from 'react'
 import { shallowEqual, useSelector } from 'react-redux'
@@ -123,7 +124,12 @@ const MessageBlockRenderer: React.FC<Props> = ({ blocks, message, isStreaming })
     (state: RootState) =>
       blocks
         .map((blockId) => messageBlocksSelectors.selectById(state, blockId))
-        .filter((block): block is MessageBlock => Boolean(block)),
+        .filter(
+          (block): block is MessageBlock =>
+            Boolean(block) &&
+            (block?.type !== MessageBlockType.TOOL ||
+              !isTodoWriteToolName(block.metadata?.rawMcpToolResponse?.tool?.name))
+        ),
     shallowEqual
   )
   // 根据blocks类型处理渲染数据

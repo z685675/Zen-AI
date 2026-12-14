@@ -209,6 +209,12 @@ describe('MessageAgentTools', () => {
     ...overrides
   })
 
+  it.each(['TodoWrite', 'todowrite', 'functions.ToDoWrItE'])('keeps %s plans out of the message stream', (name) => {
+    const toolResponse = createToolResponse({ tool: { ...createToolResponse().tool, name } })
+    const { container } = render(<MessageAgentTools toolResponse={toolResponse} />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
   describe('isValidAgentToolsType', () => {
     it('keeps native product error guidance visible outside collapsed tool details after reload', () => {
       const failure = createAssistantToolFailure('create_file', 'Office quality validation failed')
