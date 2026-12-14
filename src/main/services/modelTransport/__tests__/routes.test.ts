@@ -91,16 +91,38 @@ describe('centrally managed client connection routes', () => {
     expect(s.send.mock.calls[1][0]).toBe(url)
   })
 
-  it('requires two spaced successes after cooldown before returning to direct', async () => {
+  it('returns to direct immediately after cooldown once health check succeeds', async () => {
     const s = setup()
     s.check.mockRejectedValueOnce(new Error('offline'))
     await s.router.fetch(url, options, s.send)
+    expect(s.send.mock.calls[0][0]).toBe(url)
     s.advance(120_001)
     await s.router.fetch(url, options, s.send)
-    expect(s.send.mock.calls[1][0]).toBe(url)
-    s.advance(30_001)
+    expect(s.send.mock.calls[1][0]).toBe(IP + '/v1/chat/completions')
+  })
+
+  it('renews health on gateway responses and does not mark direct unhealthy on upstream stream errors', async () => {
+    const s = setup()
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    s.send.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(c) {
+            stream = c
+          }
+        }),
+        { headers: { 'x-oneapi-request-id': '20261214063000123456' } }
+      )
+    )
+    const response = await s.router.fetch(url, options, s.send)
+    const reader = response.body!.getReader()
+    stream.error(new Error('upstream model reset'))
+    await expect(reader.read()).rejects.toThrow('upstream model reset')
+    // Advancing 120s is still within the 5-minute renewed health window and must stay on direct without re-probing.
+    s.advance(120_000)
     await s.router.fetch(url, options, s.send)
-    expect(s.send.mock.calls[2][0]).toBe(IP + '/v1/chat/completions')
+    expect(s.send.mock.calls[1][0]).toBe(IP + '/v1/chat/completions')
+    expect(s.check).toHaveBeenCalledOnce()
   })
 
   it('accepts forced CF and discovers a changed IP through the stable domain', async () => {
