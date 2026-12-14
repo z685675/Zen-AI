@@ -44,9 +44,11 @@ SSH_CMD="ssh -p ${PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o 
 ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "mkdir -p '${ALI_DEPLOY_PATH}' '${ALI_DEPLOY_PATH}/.rsync-partial'"
 
 # Categorize files:
-# 1. Skip duplicate legacy macOS DMG aliases locally (we create zero-byte hardlinks on the server).
-# 2. Upload versioned binary/payload files in parallel with resume & size-only skip.
-# 3. Upload mutable metadata files (latest*.yml, release-history.json) last using checksum verification.
+# 1. Keep only needed cloud installers:
+#    - Windows: x64 setup installer only (skip arm64 and portable builds)
+#    - macOS: canonical arm64/x64 DMG only (skip .zip/.blockmap; legacy DMG names are hardlinked on server)
+#    - Shared Python runtime archives + checksums
+#    - Mutable metadata files (latest*.yml, release-history.json), published last via checksum.
 payload_files=()
 metadata_files=()
 canonical_dmgs=()
@@ -56,26 +58,25 @@ for file_path in "${SOURCE_DIR}"/*; do
   [[ -f "$file_path" ]] || continue
   base_name="$(basename "$file_path")"
 
-  if [[ "$base_name" == Zen-AI-*-macos-*.dmg ]]; then
+  if [[ "$base_name" == Zen-AI-*-macos-arm64.dmg || "$base_name" == Zen-AI-*-macos-x64.dmg ]]; then
     canonical_dmgs+=("$base_name")
     payload_files+=("$file_path")
     continue
   fi
 
-  if [[ "$base_name" == "Zen AI-"*-macos-*.dmg ]]; then
-    canonical_name="Zen-AI-${base_name#Zen AI-}"
-    if [[ -f "${SOURCE_DIR}/${canonical_name}" ]]; then
-      echo "[skip-duplicate] ${base_name} (will hardlink from ${canonical_name} on server)"
-      continue
-    fi
+  if [[ "$base_name" == "Zen AI-"*-macos-*.dmg || "$base_name" == "Zen.AI-"*-macos-*.dmg ]]; then
+    echo "[skip-duplicate] ${base_name} (hardlinked from canonical DMG on server)"
+    continue
   fi
 
-  if [[ "$base_name" == "Zen.AI-"*-macos-*.dmg ]]; then
-    canonical_name="Zen-AI-${base_name#Zen.AI-}"
-    if [[ -f "${SOURCE_DIR}/${canonical_name}" ]]; then
-      echo "[skip-duplicate] ${base_name} (will hardlink from ${canonical_name} on server)"
-      continue
-    fi
+  if [[ "$base_name" == Zen-AI-*-macos-*.zip || "$base_name" == *.blockmap ]]; then
+    echo "[skip-unused] ${base_name} (not required by cloud updater)"
+    continue
+  fi
+
+  if [[ "$base_name" == Zen-AI-*-windows-*-portable.exe || "$base_name" == Zen-AI-*-windows-arm64-*.exe ]]; then
+    echo "[skip-unused] ${base_name} (cloud hosts Windows x64 setup only)"
+    continue
   fi
 
   case "$base_name" in
