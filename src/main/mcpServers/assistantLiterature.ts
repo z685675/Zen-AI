@@ -216,7 +216,7 @@ export async function searchLiterature(
             async () => {
               pending.throwIfAborted()
               if ((cooldowns.get(database) ?? 0) > Date.now()) return { outcome: unavailable('rate_limit'), works: [] }
-              const signal = AbortSignal.any([pending, AbortSignal.timeout(7500)])
+              const signal = AbortSignal.any([pending, AbortSignal.timeout(database === 'arxiv' ? 5000 : 7500)])
               const url = sourceUrl(database, query, count, sort as LiteratureSort, from, to)
               const response = await request(url.href, {
                 signal,

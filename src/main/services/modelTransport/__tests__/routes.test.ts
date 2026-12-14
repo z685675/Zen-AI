@@ -96,9 +96,35 @@ describe('centrally managed client connection routes', () => {
     s.check.mockRejectedValueOnce(new Error('offline'))
     await s.router.fetch(url, options, s.send)
     expect(s.send.mock.calls[0][0]).toBe(url)
-    s.advance(120_001)
+    // First failure uses a 30s stepped cooldown so brief blips recover fast without stalling.
+    s.advance(30_001)
     await s.router.fetch(url, options, s.send)
     expect(s.send.mock.calls[1][0]).toBe(IP + '/v1/chat/completions')
+  })
+
+  it('backs off cooldown 30s -> 60s -> 120s on consecutive failures and routes new gateway endpoints', async () => {
+    const s = setup()
+    s.check.mockRejectedValueOnce(new Error('blip-1'))
+    await s.router.fetch(url, options, s.send)
+    expect(s.send.mock.calls[0][0]).toBe(url)
+
+    s.advance(30_001)
+    s.check.mockRejectedValueOnce(new Error('blip-2'))
+    await s.router.fetch(url, options, s.send)
+    expect(s.send.mock.calls[1][0]).toBe(url)
+
+    // Still inside 60s cooldown at +35s -> stays on fallback without re-probing
+    s.advance(35_000)
+    await s.router.fetch(url, options, s.send)
+    expect(s.send.mock.calls[2][0]).toBe(url)
+    expect(s.check).toHaveBeenCalledTimes(2)
+
+    // After 60s total cooldown -> recovers to direct and routes /v1/audio/transcribe & /v1/skills/catalog
+    s.advance(25_001)
+    await s.router.fetch(CF + '/v1/audio/transcribe', { method: 'POST' }, s.send)
+    expect(s.send.mock.calls[3][0]).toBe(IP + '/v1/audio/transcribe')
+    await s.router.fetch(CF + '/v1/skills/catalog', { method: 'GET' }, s.send)
+    expect(s.send.mock.calls[4][0]).toBe(IP + '/v1/skills/catalog')
   })
 
   it('renews health on gateway responses and does not mark direct unhealthy on upstream stream errors', async () => {

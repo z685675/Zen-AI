@@ -11,9 +11,10 @@ import type { ConnectionRecord } from './connection'
 
 const REFRESH_MS = 60_000
 const PROBE_MS = 30_000
-const PROBE_TIMEOUT_MS = 4_000
-const COOLDOWN_MS = 120_000
-const HEALTH_VALID_MS = 300_000
+const PROBE_TIMEOUT_MS = 3_000
+const COOLDOWN_STEPS_MS = [30_000, 60_000, 120_000] as const
+const HEALTH_VALID_MS = 600_000
+const RENEW_AHEAD_MS = 60_000
 
 type RouteMetadata = { route: 'ip-direct' | 'cloudflare'; connectionOrigin: string; policyVersion?: number }
 const responseRoutes = new WeakMap<Response, RouteMetadata>()
@@ -35,6 +36,7 @@ export class ClientConnectionRouter {
   private lastProbe = -Infinity
   private healthyUntil = 0
   private failedUntil = 0
+  private consecutiveFailures = 0
   private now: () => number
 
   constructor(private deps: Dependencies) {
@@ -73,6 +75,7 @@ export class ClientConnectionRouter {
         ) {
           this.healthyUntil = 0
           this.failedUntil = 0
+          this.consecutiveFailures = 0
           this.lastProbe = -Infinity
         }
         this.deps.save(next)
@@ -107,9 +110,10 @@ export class ClientConnectionRouter {
     }
   }
 
-  private async probe(): Promise<boolean> {
+  private async probe(background = false): Promise<boolean> {
     if (this.probePending) return this.probePending
-    if (this.now() < this.failedUntil || this.now() - this.lastProbe < PROBE_MS) return false
+    if (!background && this.now() < this.failedUntil) return false
+    if (this.now() - this.lastProbe < PROBE_MS) return false
     const policy = this.policy!
     this.lastProbe = this.now()
     this.probePending = (async () => {
@@ -128,6 +132,8 @@ export class ClientConnectionRouter {
         if (health.schemaVersion !== 1 || health.deploymentId !== policy.deploymentId)
           throw new Error('Service identity mismatch')
         if (policy !== this.policy) return false
+        this.consecutiveFailures = 0
+        this.failedUntil = 0
         this.healthyUntil = this.now() + HEALTH_VALID_MS
         return true
       } catch {
@@ -142,8 +148,10 @@ export class ClientConnectionRouter {
 
   private fail(policy: ClientConnectionPolicy) {
     if (this.policy !== policy) return
+    const cooldown = COOLDOWN_STEPS_MS[Math.min(this.consecutiveFailures, COOLDOWN_STEPS_MS.length - 1)]
+    this.consecutiveFailures++
     this.healthyUntil = 0
-    this.failedUntil = this.now() + COOLDOWN_MS
+    this.failedUntil = this.now() + cooldown
   }
 
   async fetch(
@@ -159,7 +167,15 @@ export class ClientConnectionRouter {
     else void this.refresh()
     let policy = this.policy
     let direct = false
-    if (policy?.mode === 'auto') direct = this.now() < this.healthyUntil || (await this.probe())
+    if (policy?.mode === 'auto') {
+      const now = this.now()
+      if (now < this.healthyUntil) {
+        direct = true
+        if (this.healthyUntil - now <= RENEW_AHEAD_MS) void this.probe(true)
+      } else {
+        direct = await this.probe()
+      }
+    }
     // Configuration may change while a probe is pending.
     if (policy !== this.policy || this.policy?.mode !== 'auto') direct = false
     policy = this.policy
@@ -199,6 +215,8 @@ export class ClientConnectionRouter {
       const gatewayResponded = response.headers.has('x-oneapi-request-id')
       if (direct && policy && gatewayResponded) {
         // Direct NAS gateway answered; renew health and do not blame NAS for later upstream stream errors.
+        this.consecutiveFailures = 0
+        this.failedUntil = 0
         this.healthyUntil = Math.max(this.healthyUntil, this.now() + HEALTH_VALID_MS)
         cleanup()
       } else if (direct && policy && [502, 503, 504].includes(response.status)) {

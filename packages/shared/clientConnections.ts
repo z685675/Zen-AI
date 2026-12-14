@@ -83,7 +83,12 @@ export function isRoutableApiRequest(value: string, method = 'GET'): boolean {
     if (u.origin !== CLIENT_CONNECTION_ORIGIN || u.username || u.password || u.hash) return false
     const verb = method.toUpperCase()
     if (!['GET', 'HEAD', 'POST', 'DELETE'].includes(verb)) return false
-    if (u.pathname === '/v1/web-search') return verb === 'POST'
+    if (u.pathname === '/v1/web-search' || u.pathname === '/v1/audio/transcribe') return verb === 'POST'
+    if (
+      u.pathname === '/v1/skills/catalog' ||
+      /^\/v1\/skills\/archives\/[a-z0-9][a-z0-9-]{0,63}\.zip$/i.test(u.pathname)
+    )
+      return ['GET', 'HEAD'].includes(verb)
     if (
       /^\/api\/image-studio\/(?:bootstrap|models|jobs(?:\/(?:by-submission\/)?[a-zA-Z0-9_-]+)?|assets(?:\/[a-f0-9]+)?)\/?$/.test(
         u.pathname
