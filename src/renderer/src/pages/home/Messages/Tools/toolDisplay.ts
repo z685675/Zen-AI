@@ -97,6 +97,13 @@ export const getToolDisplayInfo = (toolName?: string, tool?: Pick<MCPTool, 'serv
       doneLabel: t('message.tools.read_paper.done')
     }
   }
+  if (normalizedName === 'transcribeaudio') {
+    return {
+      label: t('message.tools.transcribe_audio.label'),
+      activeLabel: t('message.tools.transcribe_audio.active'),
+      doneLabel: t('message.tools.transcribe_audio.done')
+    }
+  }
 
   if (normalizedServer.includes('browser')) {
     if (normalizedName.includes('waitforuser')) {

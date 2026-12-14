@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+import { managedApiFetch } from '@main/services/modelTransport/apiFetch'
+
 export const DEFAULT_CURATED_CATALOG_URL = 'https://download.925636.xyz/zen-ai/skill-catalog.json'
 const trustedArchiveOrigin = new URL(DEFAULT_CURATED_CATALOG_URL).origin
 const isLoopback = (url: URL) => url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
@@ -106,27 +108,66 @@ export type SkillSource = ReturnType<typeof parseSkillSource>
 
 let directSkillSession: Promise<Electron.Session> | undefined
 
-export async function skillBytes(url: string, limit: number, signal: AbortSignal, direct = false) {
+export type SkillFetchAuth = { apiKey: string }
+export type ManagedSkillGateway = { baseURL: string; apiKey: string }
+
+let activeManagedSkillGateway: ManagedSkillGateway | undefined
+let activeManagedSkillGatewayVersion = 0
+
+export function setManagedSkillGateway(gateway?: ManagedSkillGateway) {
+  if (
+    activeManagedSkillGateway?.baseURL === gateway?.baseURL &&
+    activeManagedSkillGateway?.apiKey === gateway?.apiKey
+  ) {
+    return
+  }
+  activeManagedSkillGateway = gateway
+  activeManagedSkillGatewayVersion++
+}
+
+export function getManagedSkillGateway() {
+  return { gateway: activeManagedSkillGateway, version: activeManagedSkillGatewayVersion }
+}
+
+export async function skillBytes(
+  url: string,
+  limit: number,
+  signal: AbortSignal,
+  direct = false,
+  auth?: SkillFetchAuth
+) {
   signal.throwIfAborted()
-  const electron = await import('electron')
-  const needsDirectSession = direct && new URL(url).protocol === 'https:'
-  if (needsDirectSession) {
-    directSkillSession ??= (async () => {
-      const isolated = electron.session.fromPartition('zen-curated-public')
-      await isolated.setProxy({ mode: 'direct' })
-      return isolated
-    })().catch((error) => {
-      directSkillSession = undefined
-      throw error
+  const headers: Record<string, string> = { 'User-Agent': 'Zen-AI' }
+  if (auth?.apiKey) headers.Authorization = 'Bearer ' + auth.apiKey
+  let response: Response
+  if (auth?.apiKey) {
+    response = await managedApiFetch(url, {
+      signal,
+      credentials: 'omit',
+      redirect: 'error',
+      headers
+    })
+  } else {
+    const electron = await import('electron')
+    const needsDirectSession = direct && new URL(url).protocol === 'https:'
+    if (needsDirectSession) {
+      directSkillSession ??= (async () => {
+        const isolated = electron.session.fromPartition('zen-curated-public')
+        await isolated.setProxy({ mode: 'direct' })
+        return isolated
+      })().catch((error) => {
+        directSkillSession = undefined
+        throw error
+      })
+    }
+    const network = needsDirectSession ? await directSkillSession! : electron.net
+    response = await network.fetch(url, {
+      signal,
+      credentials: 'omit',
+      redirect: 'error',
+      headers
     })
   }
-  const network = needsDirectSession ? await directSkillSession! : electron.net
-  const response = await network.fetch(url, {
-    signal,
-    credentials: 'omit',
-    redirect: 'error',
-    headers: { 'User-Agent': 'Zen-AI' }
-  })
   if (!response.ok || !response.body || response.redirected || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel()
     throw new Error('Skill download rejected (HTTP ' + response.status + ')')
@@ -147,17 +188,32 @@ export async function skillBytes(url: string, limit: number, signal: AbortSignal
     await reader.cancel().catch(() => undefined)
   }
 }
-export async function skillJson(url: string, signal = AbortSignal.timeout(8000), direct = false): Promise<unknown> {
-  return JSON.parse((await skillBytes(url, 4 * 1024 * 1024, signal, direct)).toString('utf8'))
+export async function skillJson(
+  url: string,
+  signal = AbortSignal.timeout(8000),
+  direct = false,
+  auth?: SkillFetchAuth
+): Promise<unknown> {
+  return JSON.parse((await skillBytes(url, 4 * 1024 * 1024, signal, direct, auth)).toString('utf8'))
 }
 
-export async function downloadSkill(source: SkillSource, task?: AbortSignal, listing?: { url: string; catalog: URL }) {
+export async function downloadSkill(
+  source: SkillSource,
+  task?: AbortSignal,
+  listing?: { url: string; catalog: URL; auth?: SkillFetchAuth }
+) {
   const deadline = AbortSignal.timeout(60000)
   const signal = task ? AbortSignal.any([task, deadline]) : deadline
   const fetchZip = (url: string) => skillBytes(url, 64 * 1024 * 1024, signal)
   if (source.kind === 'curated-archive') {
     if (!listing) throw new Error('Unverified curated listing')
-    const bytes = await skillBytes(curatedArchiveUrl(listing.url, listing.catalog), 64 * 1024 * 1024, signal, true)
+    const bytes = await skillBytes(
+      curatedArchiveUrl(listing.url, listing.catalog),
+      64 * 1024 * 1024,
+      signal,
+      !listing.auth,
+      listing.auth
+    )
     if (createHash('sha256').update(bytes).digest('hex') !== source.digest)
       throw new Error('Curated ZIP SHA-256 verification failed')
     return bytes

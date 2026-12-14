@@ -11,8 +11,10 @@ import {
   curatedArchiveUrl,
   curatedCatalogUrl,
   DEFAULT_CURATED_CATALOG_URL,
+  getManagedSkillGateway,
   officialRepos,
   parseSkillSource,
+  type SkillFetchAuth,
   skillJson
 } from './skillSource'
 
@@ -239,10 +241,37 @@ export class SkillDiscoveryService {
     }
     return results.flatMap((row) => (row.status === 'fulfilled' ? row.value : []))
   }
+  private catalogAuth?: SkillFetchAuth
+  private lastGatewayVersion = -1
   private async curated() {
+    const { gateway, version } = getManagedSkillGateway()
+    if (this.lastGatewayVersion !== version) {
+      this.lastGatewayVersion = version
+      this.selection = undefined
+      this.catalogAuth = undefined
+    }
     if (this.selection && this.selection.until > Date.now()) return this.selection.items
+    const explicit = process.env.ZEN_SKILL_CATALOG_URL?.trim()
+    if (!explicit && gateway?.baseURL && gateway.apiKey) {
+      try {
+        const gatewayUrl = curatedCatalogUrl(new URL('/v1/skills/catalog', gateway.baseURL).href)
+        const auth: SkillFetchAuth = { apiKey: gateway.apiKey }
+        const items = curatedCatalogSchema(gatewayUrl).parse(await skillJson(gatewayUrl.href, undefined, false, auth))
+        if (items.length > 0) {
+          for (const item of items) {
+            if (item.archive_url) item.archive_url = curatedArchiveUrl(item.archive_url, gatewayUrl)
+          }
+          this.catalogUrl = gatewayUrl
+          this.catalogAuth = auth
+          this.selection = { items, until: Date.now() + 300_000 }
+          return items
+        }
+      } catch {
+        // Fall through to the static fallback catalog.
+      }
+    }
     try {
-      const url = curatedCatalogUrl(process.env.ZEN_SKILL_CATALOG_URL || DEFAULT_CURATED_CATALOG_URL)
+      const url = curatedCatalogUrl(explicit || DEFAULT_CURATED_CATALOG_URL)
       const items = curatedCatalogSchema(url).parse(
         await skillJson(url.href, undefined, url.href === DEFAULT_CURATED_CATALOG_URL)
       )
@@ -250,10 +279,12 @@ export class SkillDiscoveryService {
         if (item.archive_url) item.archive_url = curatedArchiveUrl(item.archive_url, url)
       }
       this.catalogUrl = url
+      this.catalogAuth = undefined
       this.selection = { items, until: Date.now() + 1800_000 }
       return items
     } catch {
       this.selection = { items: [], until: Date.now() + 60_000 }
+      this.catalogAuth = undefined
       return []
     }
   }
@@ -261,7 +292,7 @@ export class SkillDiscoveryService {
   curatedArchive(id: string) {
     if (!this.catalogUrl || !this.isCurated(id)) return undefined
     const url = this.selection?.items.find((item) => item.install_source === id)?.archive_url
-    return url ? { url, catalog: this.catalogUrl } : undefined
+    return url ? { url, catalog: this.catalogUrl, auth: this.catalogAuth } : undefined
   }
   isCurated(id: string) {
     return Boolean(

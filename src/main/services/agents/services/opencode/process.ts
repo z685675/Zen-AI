@@ -305,6 +305,10 @@ export class OpenCodeProcess {
       selected?.apiKey && (dailyModel || isZenManagedApiHost(selected.baseURL))
         ? { baseURL: selected.baseURL, apiKey: selected.apiKey }
         : undefined
+    if (managed) {
+      const { setManagedSkillGateway } = await import('../../skills/skillSource')
+      setManagedSkillGateway(managed)
+    }
     const imageProvider =
       !lightweight && !readOnly && managed
         ? { id: 'zen', name: 'Zen API', apiHost: managed.baseURL, apiKey: managed.apiKey, models: [] }

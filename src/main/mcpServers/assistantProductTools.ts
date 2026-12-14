@@ -4,6 +4,7 @@ import type { PackageApproval } from '@main/services/python/ManagedPythonPackage
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { app } from 'electron'
 
+import { TRANSCRIBE_AUDIO_TOOL, transcribeAssistantAudio } from './assistantAudioTranscription'
 import type { AssistantDelivery } from './assistantDelivery'
 import { type AssistantFileWriteObserver, backupAssistantFile, prepareAssistantFileCopy } from './assistantFileSafety'
 import { LITERATURE_TOOLS, readPaper, searchLiterature } from './assistantLiterature'
@@ -110,6 +111,7 @@ export const ASSISTANT_PRODUCT_TOOLS: Tool[] = [
     }
   },
   ...LITERATURE_TOOLS,
+  TRANSCRIBE_AUDIO_TOOL,
   READ_WEBPAGE_TOOL,
   {
     name: 'web_search',
@@ -209,6 +211,7 @@ export async function callAssistantProductTool(
       : { removed: await forgetPreference(args.keyword) }
   }
   if (name === 'literature_search') return searchLiterature(args, signal)
+  if (name === 'transcribe_audio') return transcribeAssistantAudio(args, roots, options.managedSearch, signal)
   if (name === 'read_webpage')
     return readAssistantWebpage(args, options.temporaryDirectory ?? options.workspace, signal)
   if (name === 'read_paper') {

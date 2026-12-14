@@ -23,4 +23,18 @@ describe('assistant attachments', () => {
     expect(isSpatialModelExtension(ext)).toBe(true)
     expect(getAgentMediaIssue([{ ext, size: 100 }], 'openai-chat')).toBeUndefined()
   })
+  it('allows audio on non-Gemini models when gateway ASR is enabled, while keeping video Gemini-only', () => {
+    expect(
+      getAgentMediaIssue([{ ext: '.mp3', size: 100 }], 'openai-chat', undefined, { allowGatewayAudio: true })
+    ).toBeUndefined()
+    expect(
+      getAgentMediaIssue([{ ext: '.wav', size: 100 }], 'anthropic', undefined, { allowGatewayAudio: true })
+    ).toBeUndefined()
+    expect(
+      getAgentMediaIssue([{ ext: '.mp4', size: 100 }], 'openai-chat', undefined, { allowGatewayAudio: true })
+    ).toMatchObject({
+      kind: 'model',
+      modality: 'video'
+    })
+  })
 })

@@ -27,7 +27,7 @@ import { EVENT_NAMES, EventEmitter } from '@renderer/services/EventService'
 import FileManager from '@renderer/services/FileManager'
 import { pauseTrace } from '@renderer/services/SpanManagerService'
 import { estimateUserPromptUsage } from '@renderer/services/TokenService'
-import { useAppDispatch, useAppSelector } from '@renderer/store'
+import store, { useAppDispatch, useAppSelector } from '@renderer/store'
 import { newMessagesActions, selectMessagesForTopic } from '@renderer/store/newMessage'
 import { sendMessage as dispatchSendMessage } from '@renderer/store/thunk/messageThunk'
 import type { Assistant, FileMetadata, Message, ThinkingOption } from '@renderer/types'
@@ -493,19 +493,39 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
     const mediaIssue = getAgentMediaIssue(
       files,
       getAgentProtocolBridgeTarget(provider, assistant.model),
-      getModelCapabilities(assistant.model)?.input_modalities
+      getModelCapabilities(assistant.model)?.input_modalities,
+      { allowGatewayAudio: true }
     )
     if (mediaIssue) {
-      window.toast.warning(
-        t(
-          {
-            format: 'new_assistant.media_attachment.unsupported_format',
-            size: 'new_assistant.media_attachment.too_large',
-            model: 'new_assistant.media_attachment.gemini_required'
-          }[mediaIssue.kind],
-          { name: mediaIssue.file.origin_name }
+      let key: string =
+        mediaIssue.kind === 'format'
+          ? 'new_assistant.media_attachment.unsupported_format'
+          : mediaIssue.kind === 'size'
+            ? 'new_assistant.media_attachment.too_large'
+            : 'new_assistant.media_attachment.gemini_required'
+      if (mediaIssue.kind === 'model' && mediaIssue.modality === 'video') {
+        const hasPermittedGeminiVideo = store.getState().llm.providers.some(
+          (candidateProvider) =>
+            candidateProvider.enabled &&
+            candidateProvider.models.some(
+              (candidateModel) =>
+                getAgentProtocolBridgeTarget(candidateProvider, candidateModel) === 'gemini' &&
+                isAssistantModelAllowed(
+                  {
+                    id: `${candidateProvider.id}:${candidateModel.id}`,
+                    provider_model_id: candidateModel.id,
+                    name: candidateModel.name
+                  },
+                  enableDeveloperMode,
+                  modelPolicy
+                )
+            )
         )
-      )
+        key = hasPermittedGeminiVideo
+          ? 'new_assistant.media_attachment.video_gemini_required'
+          : 'new_assistant.media_attachment.video_permission_required'
+      }
+      window.toast.warning(t(key, { name: mediaIssue.file.origin_name }))
       return
     }
 

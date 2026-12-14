@@ -3415,6 +3415,11 @@
         "done": "本段读取完成",
         "label": "阅读论文"
       },
+      "transcribe_audio": {
+        "active": "正在转写语音内容",
+        "done": "语音转写完成",
+        "label": "语音转写"
+      },
       "runningCount": "{{count}} 个工具运行中",
       "search_limited": "搜索受限 · 未执行",
       "sections": {
@@ -3761,7 +3766,9 @@
     "media_attachment": {
       "gemini_required": "智能助手需要支持对应音视频类型的 Gemini 模型才能读取 {{name}}。请切换模型后发送。",
       "too_large": "{{name}} 超过音视频附件的单文件上限 60 MiB。",
-      "unsupported_format": "{{name}} 的媒体格式暂不支持。请选择 MP3、WAV、M4A、AAC、OGG、FLAC、MP4、MOV 或 WebM。"
+      "unsupported_format": "{{name}} 的媒体格式暂不支持。请选择 MP3、WAV、M4A、AAC、OGG、FLAC、MP4、MOV 或 WebM。",
+      "video_gemini_required": "读取视频画面 {{name}} 需要切换到支持视频的 Gemini 模型。",
+      "video_permission_required": "当前账号在智能助手中未开放支持视频画面的 Gemini 模型，暂不支持读取视频 {{name}}。"
     },
     "memory_notice": "使用独立的原生会话记忆，换模型仍保留历史。支持重试、分支和单条删除；暂不支持直接编辑或批量删除。",
     "outputting": "模型正在输出",

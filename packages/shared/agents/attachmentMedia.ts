@@ -16,7 +16,8 @@ export const isMediaExtension = (ext: string) =>
 export function getAgentMediaIssue<T extends { ext: string; size: number }>(
   files: readonly T[],
   endpoint: string | undefined,
-  declared?: string[]
+  declared?: string[],
+  options?: { allowGatewayAudio?: boolean }
 ) {
   const modalities = getAgentInputModalities(endpoint, declared)
   for (const file of files) {
@@ -25,7 +26,8 @@ export function getAgentMediaIssue<T extends { ext: string; size: number }>(
     if (!agentMediaExts.includes(ext)) return { kind: 'format' as const, file }
     if (file.size > AGENT_MEDIA_MAX_BYTES) return { kind: 'size' as const, file }
     const modality = audioExts.includes(ext) ? 'audio' : 'video'
-    if (endpoint !== 'gemini' || !modalities.includes(modality)) return { kind: 'model' as const, file }
+    if (modality === 'audio' && options?.allowGatewayAudio) continue
+    if (endpoint !== 'gemini' || !modalities.includes(modality)) return { kind: 'model' as const, modality, file }
   }
   return undefined
 }

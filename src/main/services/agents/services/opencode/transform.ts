@@ -29,7 +29,8 @@ export function toolStage(name: string, input?: unknown): string {
   if (tool === 'validate_file') return file.endsWith('xlsx') ? 'checking_formulas' : 'reviewing_layout'
   if (tool === 'preview_html_slides' || tool === 'render_output') return 'reviewing_layout'
   if (tool === 'export_html_to_pptx' || (tool === 'create_file' && file.endsWith('pptx'))) return 'creating_slides'
-  if (/^(?:read|read_document|ocr_file|read_paper|glob|grep|list|read_webpage)$/.test(tool)) return 'reading_materials'
+  if (/^(?:read|read_document|ocr_file|read_paper|transcribe_audio|glob|grep|list|read_webpage)$/.test(tool))
+    return 'reading_materials'
   if (tool === 'execute' && typeof args?.code === 'string') {
     const nested = args.code.match(/mcp__assistant_(?:_|\.)\s*(\w+)/)?.[1]
     if (nested) return toolStage(nested)

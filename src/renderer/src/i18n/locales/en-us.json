@@ -3415,6 +3415,11 @@
         "done": "Finished reading this section",
         "label": "Read paper"
       },
+      "transcribe_audio": {
+        "active": "Transcribing audio",
+        "done": "Audio transcription complete",
+        "label": "Transcribe audio"
+      },
       "runningCount": "{{count}} tools running",
       "search_limited": "Search limited · not executed",
       "sections": {
@@ -3761,7 +3766,9 @@
     "media_attachment": {
       "gemini_required": "Audio or video in {{name}} needs a Gemini model with native support for that media type. Switch models to send it.",
       "too_large": "{{name}} exceeds the 60 MiB limit per audio or video attachment.",
-      "unsupported_format": "{{name}} uses an unsupported media format. Choose MP3, WAV, M4A, AAC, OGG, FLAC, MP4, MOV or WebM."
+      "unsupported_format": "{{name}} uses an unsupported media format. Choose MP3, WAV, M4A, AAC, OGG, FLAC, MP4, MOV or WebM.",
+      "video_gemini_required": "Reading video frames in {{name}} requires switching to a Gemini model with video support.",
+      "video_permission_required": "Native video analysis for {{name}} is only available to accounts with Gemini enabled in the Smart Assistant."
     },
     "memory_notice": "Independent native memory survives model changes. Retry, branching and individual deletion are supported; direct editing and bulk deletion are not yet supported.",
     "outputting": "The model is producing output",

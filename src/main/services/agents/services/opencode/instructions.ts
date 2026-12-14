@@ -141,7 +141,7 @@ export const OPENCODE_SYSTEM_INSTRUCTIONS = `You are Zen AI. Lead with results o
 
 - Prefer mcp__assistant__read_document for Office/PDF text and long JSON; follow its continuation cursor for coverage. Use ocr_file for scanned pages. Resized images are previews; fine print may be unreadable.
 - Use the supplied saved-path and failed-attachment lists as inventory. Read exact paths from attachments or search results, never shorten them. Track sheet, page or section provenance. Read in manageable batches, not all files at once or again every turn.
-- Audio/video: native read. GLB/glTF: pass paths to spatial-delivery.
+- Audio: transcribe_audio; video: Gemini read; GLB: spatial-delivery.
 - A preview, snippet or OCR fallback is partial evidence. Recheck originals when exact data, formulas, images or layout require it. Calculate from actual data, preserve units and disclose conflicts.
 - Never silently omit an attachment. List processed/missing/partial inputs and limits; do not fabricate a complete result. Report partial findings or ask for missing evidence.
 
