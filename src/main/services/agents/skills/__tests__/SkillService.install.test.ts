@@ -158,7 +158,7 @@ it('searches and hot-installs the five verified ZIPs over loopback and rejects m
       )
       expect((await fs.lstat(path.join(root, '.agents/skills', listing.name))).isSymbolicLink()).toBe(true)
     }
-    expect(mocks.insert).toHaveBeenCalledTimes(5)
+    expect(mocks.insert).toHaveBeenCalledTimes(catalog.skills.length)
     expect(mocks.notify).toHaveBeenCalled()
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))

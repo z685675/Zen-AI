@@ -23,6 +23,8 @@ const manifest = z
   })
   .strict()
 
+const ALLOWED_CURATED_EXTENSIONS = new Set(['.md', '.py', '.json', '.txt'])
+
 export async function buildCuratedSkillCatalog(directory = path.join(root, 'resources/curated-skills')) {
   const entries = (await readdir(directory)).sort()
   const artifacts: Array<{
@@ -42,12 +44,15 @@ export async function buildCuratedSkillCatalog(directory = path.join(root, 'reso
       for (const child of children.sort((left, right) =>
         left.name < right.name ? -1 : left.name > right.name ? 1 : 0
       )) {
+        if (child.name === '__pycache__' || child.name === '.DS_Store') continue
         if (!validSegment(child.name)) throw new Error('Unsafe curated skill path ' + child.name)
         const target = relative ? relative + '/' + child.name : child.name
         if (child.isDirectory()) {
           await add(target)
         } else {
-          if (!child.isFile() || !target.endsWith('.md')) throw new Error('Expected Markdown skill files')
+          const ext = path.extname(target).toLowerCase()
+          if (!child.isFile() || !ALLOWED_CURATED_EXTENSIONS.has(ext))
+            throw new Error('Unsupported curated skill file type: ' + target)
           // Normalize source line endings so CRLF and LF checkouts produce identical archives.
           const bytes = Buffer.from((await readFile(path.join(folder, target), 'utf8')).replaceAll('\r\n', '\n'))
           totalBytes += bytes.length
@@ -73,7 +78,7 @@ export async function buildCuratedSkillCatalog(directory = path.join(root, 'reso
     }
     artifacts.push({ listing, bytes })
   }
-  if (artifacts.length !== 5) throw new Error('Expected five curated skill bundles')
+  if (artifacts.length < 5) throw new Error('Expected at least five curated skill bundles')
   const catalog = { version: 1, skills: artifacts.map(({ listing }) => listing) }
   curatedCatalogSchema(new URL(DEFAULT_CURATED_CATALOG_URL)).parse(catalog)
   return { catalog, artifacts }
