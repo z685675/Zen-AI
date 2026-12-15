@@ -1,5 +1,6 @@
 import { getEffectiveModelEndpointType, isNotSupportTextDeltaModel } from '@renderer/config/models'
 import type { Model, Provider } from '@renderer/types'
+import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { uniqBy } from 'lodash'
 
 const normalizeSyncSourceValue = (value: string | undefined) => (value ?? '').trim().replace(/\/+$/, '')
@@ -61,12 +62,12 @@ const mergeExistingModelMetadata = (
   existingModel: Model,
   remoteModel: Model,
   remoteDeclaresEndpoint: boolean,
-  gateway: boolean
+  provider: Provider
 ): Model => {
   // Legacy profiles have no selection provenance. Preserve a stored text endpoint
   // rather than resetting a manual choice when the remote list changes order.
   const keepSelection =
-    gateway &&
+    provider.type === 'new-api' &&
     existingModel.endpoint_type &&
     ['openai', 'openai-response', 'gemini', 'anthropic'].includes(existingModel.endpoint_type) &&
     remoteModel.endpoint_type !== 'image-generation' &&
@@ -79,7 +80,11 @@ const mergeExistingModelMetadata = (
       remoteDeclaresEndpoint && !keepSelection
         ? (remoteModel.endpoint_type ?? existingModel.endpoint_type)
         : (existingModel.endpoint_type ?? remoteModel.endpoint_type),
-    supported_endpoint_types: remoteModel.supported_endpoint_types ?? existingModel.supported_endpoint_types,
+    supported_endpoint_types:
+      remoteModel.supported_endpoint_types ??
+      (isZenManagedApiHost(provider.apiHost) && /^gemini-/i.test(remoteModel.id)
+        ? undefined
+        : existingModel.supported_endpoint_types),
     contextWindowTokens: preserveUserCapacity
       ? (existingModel.contextWindowTokens ?? remoteModel.contextWindowTokens)
       : (remoteModel.contextWindowTokens ?? existingModel.contextWindowTokens),
@@ -152,7 +157,7 @@ export const mergeSyncedProviderModels = (
             model,
             remoteModel,
             remoteEndpointDeclarations.get(remoteModel.id) === true,
-            provider.type === 'new-api'
+            provider
           )
         : model
     })

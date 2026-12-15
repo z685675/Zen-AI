@@ -12,6 +12,7 @@ import {
   isSupportEnableThinkingProvider
 } from '@renderer/utils/provider'
 
+import { prefersManagedGemini } from '../provider/managedGemini'
 import type { AiSdkMiddlewareConfig } from '../types/middlewareConfig'
 import { getReasoningTagName } from '../utils/reasoning'
 import { createAnthropicCachePlugin } from './anthropicCachePlugin'
@@ -68,7 +69,17 @@ export function buildPlugins({
   // === PDF Compatibility ===
   // Must run before other plugins (e.g., Anthropic cache token estimation)
   // so that PDF FileParts are converted to TextParts for unsupported providers.
-  plugins.push(createPdfCompatibilityPlugin(provider, model, runtimeProviderId))
+  // The managed Gemini-to-Chat bridge cannot assume native PDF support.
+  // Preserve the original Chat model's text extraction before switching protocols.
+  const original = config.assistant.model
+  const pdfModel =
+    runtimeProviderId === 'newapi' &&
+    model.endpoint_type === 'gemini' &&
+    original?.id === model.id &&
+    prefersManagedGemini(provider, original)
+      ? original
+      : model
+  plugins.push(createPdfCompatibilityPlugin(provider, pdfModel, runtimeProviderId))
 
   // === AI SDK Middleware Plugins ===
   // 注意：wrapLanguageModel 会 .reverse() middleware 数组，
@@ -95,11 +106,10 @@ export function buildPlugins({
   }
 
   const geminiCacheControl = getEffectiveGeminiCacheControl(provider, model)
-  // New API selects the actual upstream channel remotely. A Gemini-looking
-  // model can still be routed through an OpenAI-compatible channel, where a
-  // Google cachedContents resource cannot be created or reused safely.
-  if (runtimeProviderId !== 'newapi' && geminiCacheControl?.tokenThreshold) {
-    plugins.push(createGeminiCachePlugin(geminiCacheControl, geminiCacheClient))
+  // Gateway channels may translate to Chat. Never create Google cachedContents there.
+  const implicitOnly = runtimeProviderId === 'newapi'
+  if (geminiCacheControl?.tokenThreshold && (!implicitOnly || prefersManagedGemini(provider, model))) {
+    plugins.push(createGeminiCachePlugin(geminiCacheControl, implicitOnly ? { implicitOnly: true } : geminiCacheClient))
   }
 
   // 0.3 OpenRouter reasoning redaction

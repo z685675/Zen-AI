@@ -136,12 +136,13 @@ describe('PluginBuilder', () => {
     expect(plugins.some((plugin) => plugin.name === 'anthropicCache')).toBe(true)
   })
 
-  it('adds gemini cache plugin for new-api providers when model endpoint_type is gemini', () => {
+  it.each([
+    ['https://zenai.925636.xyz', true],
+    ['https://other.example.test', false]
+  ] as const)('gates newapi Gemini cache on %s', (apiHost, expected) => {
     const plugins = buildPlugins({
-      provider: createProvider({
-        id: 'new-api',
-        type: 'new-api'
-      }),
+      runtimeProviderId: 'newapi',
+      provider: createProvider({ apiHost, id: 'new-api', type: 'new-api' }),
       model: createModel({
         id: 'gemini-2.5-pro',
         provider: 'new-api',
@@ -159,6 +160,44 @@ describe('PluginBuilder', () => {
       }
     })
 
-    expect(plugins.some((plugin) => plugin.name === 'geminiCache')).toBe(true)
+    expect(plugins.some((plugin) => plugin.name === 'geminiCache')).toBe(expected)
+  })
+  it('keeps PDF text fallback for a Chat model promoted to native Gemini', async () => {
+    const original = createModel({
+      id: 'gemini-4-neon',
+      provider: 'new-api',
+      endpoint_type: 'openai',
+      supported_endpoint_types: ['openai', 'gemini']
+    })
+    const plugins = buildPlugins({
+      runtimeProviderId: 'newapi',
+      provider: createProvider({ apiHost: 'https://zenai.925636.xyz', id: 'new-api', type: 'new-api' }),
+      model: { ...original, endpoint_type: 'gemini' },
+      config: {
+        assistant: { ...createAssistant(), model: original },
+        streamOutput: true,
+        enableReasoning: false,
+        isPromptToolUse: false,
+        isSupportedToolUse: false,
+        enableWebSearch: false,
+        enableGenerateImage: false,
+        enableUrlContext: false
+      }
+    })
+    const context = { middlewares: [] as Array<{ transformParams: (opts: unknown) => Promise<unknown> }> }
+    const plugin = plugins.find((item) => item.name === 'pdfCompatibility')
+    await plugin!.configureContext!(context as never)
+    const extractText = vi.fn().mockResolvedValue('pdf text')
+    vi.stubGlobal('api', { pdf: { extractText } })
+    try {
+      const part = { type: 'file', filename: 'example.pdf', mediaType: 'application/pdf', data: 'AQID' }
+      const result = await context.middlewares[0].transformParams({
+        params: { prompt: [{ role: 'user', content: [part] }] }
+      })
+      expect(extractText).toHaveBeenCalledOnce()
+      expect(JSON.stringify(result)).toContain('pdf text')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

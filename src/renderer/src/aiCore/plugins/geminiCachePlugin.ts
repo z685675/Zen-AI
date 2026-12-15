@@ -26,6 +26,7 @@ const CACHE_FAILURE_RETRY_COOLDOWN_MS = 60_000
 const logger = loggerService.withContext('GeminiCachePlugin')
 
 export type GeminiCacheClientOptions = {
+  implicitOnly?: boolean
   apiKey?: string
   baseURL?: string
   headers?: Record<string, string>
@@ -283,6 +284,14 @@ function geminiCacheMiddleware(
     transformParams: async ({ params, model }) => {
       if (!settings.enabled || !Array.isArray(params.prompt) || params.prompt.length === 0) {
         return params
+      }
+
+      if (clientOptions.implicitOnly) {
+        // Keep the entire conversation on the wire. Stabilize independent tool
+        // declarations without reordering calls, replies or mixed builtin tools.
+        const tools = params.tools
+        if (!tools || tools.length < 2 || !tools.every((tool) => tool.type === 'function')) return params
+        return { ...params, tools: [...tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) }
       }
 
       // AI SDK v3 keeps the resolved model outside of LanguageModelV3CallOptions.

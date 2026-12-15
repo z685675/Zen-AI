@@ -193,6 +193,14 @@ describe('ProviderModelSyncUtils', () => {
       expect(nextProvider.models.find((item) => item.id === model.id)?.endpoint_type).toBe('openai')
     })
 
+    it('drops stale managed Gemini capability when an older gateway omits metadata', () => {
+      const model = createModel('gemini-4-neon', { supported_endpoint_types: ['openai', 'gemini'] })
+      const provider = createProvider({ apiHost: 'https://zenai.925636.xyz', models: [model] })
+      expect(
+        mergeSyncedProviderModels(provider, [createModel(model.id)]).models[0].supported_endpoint_types
+      ).toBeUndefined()
+    })
+
     it('keeps automatic Zen-API selection distinct from a chosen Chat endpoint across refreshes', () => {
       const provider = createProvider()
       const model = createModel('claude-opus-5-5', { supported_endpoint_types: ['openai'] })

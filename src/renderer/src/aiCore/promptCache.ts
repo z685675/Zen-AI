@@ -10,6 +10,7 @@
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { stableHash } from '@shared/utils/stableHash'
 import type { JSONValue } from 'ai'
+import { v5 as uuidv5 } from 'uuid'
 
 import { getErrorStatusCode, getErrorText } from '../services/chatKeyFailover'
 
@@ -159,6 +160,14 @@ function normalizeApiHost(apiHost?: string): string {
   }
 }
 
+export function isManagedChat(context: PromptCacheAttachmentContext): boolean {
+  return (
+    context.runtimeProviderId === 'newapi' &&
+    (!context.modelEndpointType || context.modelEndpointType === 'openai') &&
+    isZenManagedApiHost(context.apiHost)
+  )
+}
+
 function isNativeOpenAIRequest(context: PromptCacheAttachmentContext): boolean {
   if (NATIVE_OPENAI_PROVIDER_IDS.has(context.runtimeProviderId)) {
     return true
@@ -216,7 +225,13 @@ export function attachPromptCacheKeyToProviderOptions(
     context.actualProviderId,
     context.modelEndpointType || ''
   ].join('|')
-  const promptCacheKey = buildPromptCacheKey(topicId, context.actualProviderId, context.modelId, serviceScope)
+  // Bound managed Chat keys and avoid leaking raw topic IDs to account pools.
+  const promptCacheKey = isManagedChat(context)
+    ? uuidv5(
+        JSON.stringify([normalizeApiHost(context.apiHost), context.actualProviderId, context.modelId, topicId]),
+        uuidv5.URL
+      )
+    : buildPromptCacheKey(topicId, context.actualProviderId, context.modelId, serviceScope)
   const extendedRetention =
     context.allowExtendedRetention !== false &&
     nativeOpenAI &&

@@ -12,6 +12,9 @@ import { saveContextCheckpoint } from '../context/ContextCompactionService'
 import * as contextResources from '../context/ContextResourceService'
 import { BlockManager } from '../messageStreaming/BlockManager'
 
+// Exercise the real deterministic UUID v5 implementation, not the renderer v4 fixture.
+vi.unmock('uuid')
+
 vi.mock('../AssistantService', async (importOriginal) => ({
   ...(await importOriginal<typeof assistantService>()),
   getProviderByModel: vi.fn()
@@ -53,6 +56,94 @@ describe('chat cache extension retries', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
+
+  it.each(['gpt-6.3-astra', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3-pro'])(
+    'keeps the refusal and follow-up wire prefix stable for %s',
+    async (id) => {
+      const native = id === 'gemini-4-hydrogen' || id === 'gemini-3-pro'
+      const assistant = fixtureAssistant(id, 'openai')
+      assistant.settings = { streamOutput: true, toolUseMode: 'function' }
+      if (id === 'gemini-3-pro') assistant.settings.reasoning_effort = 'high'
+      assistant.enableWebSearch = true
+      assistant.webSearchProviderId = 'auto-free'
+      assistant.model!.capabilities = [{ type: 'function_calling', isUserSelected: true }]
+      assistant.model!.supported_endpoint_types = native ? ['openai', 'gemini'] : ['openai']
+      vi.mocked(assistantService.getProviderByModel).mockReturnValue({
+        ...gateway,
+        // Distinct SDK provider instances so each fixture owns its fetch capture.
+        apiKey: 'fixture-' + id,
+        apiHost: 'https://zenai.925636.xyz/v1',
+        models: [assistant.model!]
+      })
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(2026, 11, 2, 9, 12, 35))
+      const topicId = 'private-topic-12345678-1234-1234-1234-123456789012'
+      const bodies: Record<string, any>[] = []
+      const sessions: (string | null)[] = []
+      const paths: string[] = []
+      vi.stubGlobal(
+        'fetch',
+        vi.fn<typeof fetch>(async (input, init) => {
+          const url = new URL(String(input))
+          if (url.pathname.endsWith('/state')) return new Response(null, { status: 204 })
+          paths.push(url.pathname)
+          bodies.push(JSON.parse(String(init?.body)))
+          sessions.push(new Headers(init?.headers).get('x-zen-session-id'))
+          const chunk = native
+            ? { candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] }
+            : {
+                id: 'fixture',
+                model: id,
+                created: 1,
+                choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }]
+              }
+          return new Response('data: ' + JSON.stringify(chunk) + '\n\n' + (native ? '' : 'data: [DONE]\n\n'), {
+            headers: { 'content-type': 'text/event-stream' }
+          })
+        })
+      )
+      const first = { role: 'user' as const, content: '请不要使用联网搜索，解释股票行情' }
+      const options = { assistant, topicId, onChunkReceived: vi.fn() }
+      await fetchChatCompletion({ ...options, messages: [first] })
+      vi.setSystemTime(new Date(2026, 11, 2, 9, 13, 26))
+      await fetchChatCompletion({
+        ...options,
+        messages: [first, { role: 'assistant', content: 'OK' }, { role: 'user', content: '企业邮箱最新价格' }]
+      })
+      const path = native ? '/v1beta/models/' + id + ':streamGenerateContent' : '/v1/chat/completions'
+      expect(paths).toEqual([path, path])
+      const [one, two] = bodies
+      expect(sessions[0]).toMatch(/^zen-/)
+      expect(sessions[1]).toBe(sessions[0])
+      expect(JSON.stringify(bodies)).not.toContain(topicId)
+      expect(JSON.stringify(one.tools)).toContain('builtin_web_search')
+      expect(JSON.stringify(two.tools)).toBe(JSON.stringify(one.tools))
+      const history = native ? 'contents' : 'messages'
+      expect(JSON.stringify(one[history])).toContain(first.content)
+      expect(JSON.stringify(two[history].slice(0, one[history].length))).toBe(JSON.stringify(one[history]))
+      expect(JSON.stringify(two[history])).toContain('企业邮箱最新价格')
+      if (native) {
+        expect(JSON.stringify(one.systemInstruction)).toContain(assistant.prompt)
+        expect(JSON.stringify(two.systemInstruction)).toBe(JSON.stringify(one.systemInstruction))
+        expect(one).not.toHaveProperty('cachedContent')
+        if (id === 'gemini-3-pro') expect(one.generationConfig.thinkingConfig.thinkingLevel?.toLowerCase()).toBe('high')
+      } else {
+        expect(one.messages[0].role).toBe('system')
+        expect(one.prompt_cache_key).toMatch(/^[a-f0-9-]{36}$/)
+        expect(two.prompt_cache_key).toBe(one.prompt_cache_key)
+        expect(one).not.toHaveProperty('extra_body.session_id')
+        await fetchChatCompletion({
+          ...options,
+          assistant: { ...assistant, enableWebSearch: false },
+          messages: [first]
+        })
+        expect(bodies[2].prompt_cache_key).toBe(one.prompt_cache_key)
+        expect(JSON.stringify(bodies[2])).not.toContain('builtin_web_search')
+        await fetchChatCompletion({ ...options, topicId: 'different-topic', messages: [first] })
+        expect(bodies[3].prompt_cache_key).not.toBe(one.prompt_cache_key)
+      }
+    }
+  )
 
   it('keeps the main chat system prefix stable and sends the time on the latest user message', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })

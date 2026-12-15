@@ -45,6 +45,7 @@ import type { OllamaProviderOptions } from 'ollama-ai-provider-v2'
 import { sanitizeProviderParameters, stripControlledParameters } from '../prepareParams/customParameterPolicy'
 import { addAnthropicHeaders } from '../prepareParams/header'
 import { getAiSdkProviderId } from '../provider/factory'
+import { prefersManagedGemini } from '../provider/managedGemini'
 import type { ProviderCapabilities } from '../types'
 import { buildGeminiGenerateImageParams } from './image'
 import {
@@ -170,7 +171,7 @@ export function buildProviderOptions(
   const textVerbosity = getVerbosity(model)
 
   // 根据 provider ID 构建特定选项
-  switch (rawProviderId) {
+  switch (rawProviderId === 'newapi' && prefersManagedGemini(actualProvider, model) ? 'google' : rawProviderId) {
     case 'openai':
     case 'openai-chat':
     case 'azure':

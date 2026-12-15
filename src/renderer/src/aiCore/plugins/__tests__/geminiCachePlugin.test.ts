@@ -46,7 +46,7 @@ function makePrompt(): LanguageModelV3Message[] {
 async function runMiddleware(
   params: LanguageModelV3CallOptions,
   settings = makeSettings(),
-  clientOptions: { apiKey?: string; baseURL?: string; headers?: Record<string, string> } = {}
+  clientOptions: { implicitOnly?: boolean; apiKey?: string; baseURL?: string; headers?: Record<string, string> } = {}
 ) {
   const plugin = createGeminiCachePlugin(settings, clientOptions)
   const context: {
@@ -67,6 +67,22 @@ describe('geminiCachePlugin', () => {
     googleGenAIMock.mockReset()
     vi.mocked(GoogleGenAI).mockClear()
     createMock.mockResolvedValue({ name: 'cachedContents/abc123' })
+  })
+
+  it('keeps the full prompt and stabilizes tool order without cachedContents in implicit mode', async () => {
+    const prompt = makePrompt()
+    const tools = ['z', 'a'].map((name) => ({
+      type: 'function' as const,
+      name,
+      inputSchema: { type: 'object' as const }
+    }))
+    const result = await runMiddleware({ prompt, tools }, makeSettings(), { implicitOnly: true })
+    expect(result.prompt).toEqual(prompt)
+    expect(result.tools).toEqual([tools[1], tools[0]])
+    expect(tools[0].name).toBe('z')
+    expect(result.providerOptions).toBeUndefined()
+    expect(googleGenAIMock).not.toHaveBeenCalled()
+    expect(createMock).not.toHaveBeenCalled()
   })
 
   it('creates plugin with stable name', () => {

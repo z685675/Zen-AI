@@ -20,7 +20,7 @@ import {
 } from '@ai-sdk/openai-compatible'
 import type { EmbeddingModelV3, ImageModelV3, LanguageModelV3, ProviderV3 } from '@ai-sdk/provider'
 import type { FetchFunction } from '@ai-sdk/provider-utils'
-import { loadApiKey, withoutTrailingSlash } from '@ai-sdk/provider-utils'
+import { generateId, loadApiKey, withoutTrailingSlash } from '@ai-sdk/provider-utils'
 
 export const NEWAPI_PROVIDER_NAME = 'newapi' as const
 
@@ -80,7 +80,7 @@ export function createNewApi(options: NewApiProviderSettings = {}): NewApiProvid
       baseURL,
       headers: () => ({ ...headers, 'x-goog-api-key': resolveApiKey() }),
       fetch: customFetch,
-      generateId: () => `${NEWAPI_PROVIDER_NAME}-${Date.now()}`,
+      generateId,
       supportedUrls: () => ({})
     })
   }

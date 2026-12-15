@@ -15,6 +15,39 @@ import { createNewApi, type NewApiEndpointType } from '../../provider/custom/new
 afterEach(() => vi.unstubAllGlobals())
 
 describe('prompt cache request options', () => {
+  it('keeps same-tick Gemini tool calls distinct and preserves image input', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1234)
+    try {
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          candidates: [
+            {
+              index: 0,
+              content: { role: 'model', parts: [1, 2].map((n) => ({ functionCall: { name: 'lookup', args: { n } } })) },
+              finishReason: 'STOP'
+            }
+          ]
+        })
+      )
+      const model = createNewApi({
+        apiKey: 'fixture',
+        baseURL: 'https://gateway.example.test/v1beta',
+        endpointType: 'gemini',
+        fetch: fetchMock
+      }).languageModel('gemini-4-neon')
+      const result = await model.doGenerate({
+        prompt: [{ role: 'user', content: [{ type: 'file', data: 'AQID', mediaType: 'image/png' }] }]
+      })
+      const calls = result.content.filter((part) => part.type === 'tool-call')
+      expect(calls).toHaveLength(2)
+      expect(calls[0].toolCallId).not.toEqual(calls[1].toolCallId)
+      const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
+      expect(body.contents[0].parts[0].inlineData).toMatchObject({ mimeType: 'image/png', data: 'AQID' })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('uses the OpenAI SDK camelCase option for native OpenAI requests', () => {
     const result = attachPromptCacheKeyToProviderOptions({ openai: { serviceTier: 'auto' } }, 'topic-1', {
       runtimeProviderId: 'openai',

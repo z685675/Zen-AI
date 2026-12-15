@@ -42,6 +42,7 @@ import { getZenClientHeaders } from '../../utils/zenClientHeaders'
 import type { ProviderConfig } from '../types'
 import { COPILOT_DEFAULT_HEADERS } from './constants'
 import { getAiSdkProviderId } from './factory'
+import { prefersManagedGemini } from './managedGemini'
 import { managedModelFetch } from './modelTransport'
 
 const logger = loggerService.withContext('ProviderConfig')
@@ -565,12 +566,17 @@ function formatNewApiBaseURL(baseURL: string, endpointType?: string): string {
 
 function buildNewApiConfig(ctx: BuilderContext): ProviderConfig<'newapi'> {
   const inferred = getEffectiveModelEndpointType(ctx.model, ctx.actualProvider)
-  const endpointType =
-    ctx.model.endpoint_type ??
-    (inferred === 'openai' || inferred === 'openai-response' || inferred === 'anthropic' || inferred === 'gemini'
-      ? inferred
-      : undefined)
-  const baseURL = formatNewApiBaseURL(ctx.baseConfig.baseURL, endpointType)
+  const managedGemini = prefersManagedGemini(ctx.actualProvider, ctx.model)
+  const endpointType = managedGemini
+    ? 'gemini'
+    : (ctx.model.endpoint_type ??
+      (inferred === 'openai' || inferred === 'openai-response' || inferred === 'anthropic' || inferred === 'gemini'
+        ? inferred
+        : undefined))
+  const baseURL = formatNewApiBaseURL(
+    managedGemini ? ctx.baseConfig.baseURL.replace(/\/v1\/?$/, '') : ctx.baseConfig.baseURL,
+    endpointType
+  )
   const usesOpenAICompatibleChat = !endpointType || endpointType === 'openai' || endpointType === 'image-generation'
 
   return {

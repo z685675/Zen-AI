@@ -932,6 +932,38 @@ describe('providerToAiSdkConfig', () => {
   })
 
   describe('NewAPI builder', () => {
+    it('follows capability changes on catalog refresh even for an older topic snapshot', async () => {
+      const provider = makeProvider({ id: 'new-api', type: 'new-api', apiHost: 'https://zenai.925636.xyz' })
+      const snapshot = makeModel('gemini-4-hydrogen', provider.id, {
+        endpoint_type: undefined,
+        supported_endpoint_types: ['openai']
+      })
+      const current: Model = { ...snapshot, supported_endpoint_types: ['openai', 'gemini'] }
+      const promoted = await providerToAiSdkConfig({ ...provider, models: [current] }, snapshot)
+      expect(promoted.providerSettings).toMatchObject({ endpointType: 'gemini' })
+      const downgraded = await providerToAiSdkConfig({ ...provider, models: [snapshot] }, current)
+      expect(downgraded.providerSettings).toMatchObject({ endpointType: 'openai' })
+    })
+
+    it.each([
+      ['zenai.925636.xyz', 'gemini-4-hydrogen', true, 'gemini'],
+      ['zenai.925636.xyz', 'gemini-4-neon', false, 'openai'],
+      ['other.example.test', 'gemini-4-hydrogen', true, 'openai'],
+      ['zenai.925636.xyz', 'gpt-6.3-astra', true, 'openai'],
+      ['zenai.925636.xyz', 'gemini-3-pro-image', true, 'openai']
+    ] as const)('routes %s %s (declared %s) to %s', async (host, id, declared, expected) => {
+      const provider = makeProvider({ id: 'new-api', type: 'new-api', apiHost: 'https://' + host + '/v1' })
+      const model = makeModel(id, provider.id, {
+        endpoint_type: 'openai',
+        supported_endpoint_types: declared ? ['openai', 'gemini'] : undefined
+      })
+      const config = await providerToAiSdkConfig(provider, model)
+      expect(config.providerSettings).toMatchObject({
+        endpointType: expected,
+        baseURL: 'https://' + host + (expected === 'gemini' ? '/v1beta' : '/v1')
+      })
+    })
+
     it('passes endpoint_type from model', async () => {
       const provider = makeProvider({
         id: 'new-api',

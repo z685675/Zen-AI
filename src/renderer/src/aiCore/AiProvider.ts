@@ -25,7 +25,8 @@ import {
   attachAnthropicSessionMetadata,
   attachPromptCacheKeyToProviderOptions,
   attachZenSessionHeader,
-  type CacheExtensionAttempt
+  type CacheExtensionAttempt,
+  isManagedChat
 } from './promptCache'
 import { adaptProvider, getActualProvider, providerToAiSdkConfig } from './provider/providerConfig'
 import { listModels } from './services/listModels'
@@ -168,7 +169,7 @@ export default class AiProvider {
     }
     if (endpoint === 'gemini') return withHeaders
     const withSession =
-      providerId === 'newapi' && endpoint === 'openai-response'
+      (providerId === 'newapi' && endpoint === 'openai-response') || isManagedChat(context)
         ? withHeaders
         : this.attachSessionId(withHeaders, topicId, providerId)
     if (!this.promptCacheKeyProviderIds.has(providerId)) return withSession
