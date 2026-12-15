@@ -1,7 +1,7 @@
 import { loggerService } from '@logger'
 import { TopicModelRecoveryNotice } from '@renderer/components/ModelRecoveryNotice'
 import { isAssistantModelIdentifierBlocked } from '@renderer/config/agentModelPolicy'
-import { chatModelFilter, isMandatoryWebSearchModel, isVisionModel, isVisionModels } from '@renderer/config/models'
+import { chatModelFilter, isVisionModel, isVisionModels } from '@renderer/config/models'
 import { useAssistant, useDefaultModel } from '@renderer/hooks/useAssistant'
 import { useInputText } from '@renderer/hooks/useInputText'
 import { useMessageOperations, useTopicLoading } from '@renderer/hooks/useMessageOperations'
@@ -571,15 +571,11 @@ const InputbarInner: FC<InputbarInnerProps> = ({
   }, [assistant.knowledge_bases, setSelectedKnowledgeBases])
 
   useEffect(() => {
-    if (topic.enableWebSearch && isMandatoryWebSearchModel(model)) {
-      updateConversationTopic({ ...topic, enableWebSearch: false })
-    }
-
     // Image generation is handled only from the dedicated image-generation page.
     if (assistant.enableGenerateImage) {
       updateAssistant({ enableGenerateImage: false })
     }
-  }, [assistant.enableGenerateImage, model, topic, updateAssistant, updateConversationTopic])
+  }, [assistant.enableGenerateImage, updateAssistant])
 
   if (isMultiSelectMode) {
     return null

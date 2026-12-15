@@ -28,7 +28,17 @@ const CURRENT_BENEFIT_PATTERN =
 const GREETING_PATTERN =
   /^(?:你好|您好|嗨|哈喽|早上好|下午好|晚上好|谢谢|感谢|再见|hi|hello|hey|thanks|thank\s+you|good\s+(?:morning|afternoon|evening))[!！,.，。?\s]*$/i
 const SENSITIVE_CONTEXT_PATTERN =
-  /(?:附件|本地文件|工作区|个人信息|隐私|私密|内部资料|账号|账户|银行卡|身份证|手机号|邮箱|密钥|令牌|密码|口令)|\b(?:attachment|local\s+file|workspace|personal\s+information|private|confidential|account|bank\s+card|identity\s+card|phone\s+number|email|api[-_ ]?key|access[-_ ]?token|password|secret)\b/i
+  /(?:附件|本地文件|工作区|个人信息|隐私|私密|内部资料|账号|账户|银行卡|身份证|手机号|密钥|令牌|密码|口令)|\b(?:attachment|local\s+file|workspace|personal\s+information|private|confidential|account|bank\s+card|identity\s+card|phone\s+number|api[-_ ]?key|access[-_ ]?token|password|secret)\b/i
+const BUSINESS_ID_PATTERN =
+  /(?:订单(?:编?号)?|业务(?:编?号|单号)|工单号|流水号|(?:order|ticket|business)[-_ ]?(?:id|number|no\.?))\s*[:：=#]?\s*(?=[a-z0-9_-]*\d)[a-z0-9_-]{4,}|\b[A-Z]{2,12}[-_]\d{6,}[-_][a-z0-9_-]+\b/gi
+const SIGNED_QUERY_PATTERN =
+  /\?(?:[^\s#，。]*&)?(?:(?:x-amz-|x-goog-)?(?:sig|token|signature|expires|credential|security-token)|access_token|api_key)=[^\s，。]*/gi
+
+export function refusesWebSearch(input: string): boolean {
+  return /(?:不要|不用|别|禁止|无需|不需要|不允许|不)(?:再|去|使用|用|调用|进行|开启|通过|启动|任何|\s)*(?:联网|上网|搜索|查网|网络搜索|在线搜索|网页搜索)|\b(?:do not|don['’]t|never|without|no|avoid)\s+(?:use\s+|using\s+|access(?:ing)?\s+|go\s+)?(?:the\s+)?(?:web|online|internet|search(?:ing)?|brows\w*)\b/i.test(
+    input
+  )
+}
 const SECRET_ASSIGNMENT_PATTERN =
   /((?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|authorization|token|password|passwd|secret|密钥|令牌|密码|口令)\s*[:=：]\s*)(?:(?:bearer|basic)\s+[^\s,，;；]+|"[^"]+"|'[^']+'|[^\s,，;；]+)/gi
 const BEARER_TOKEN_PATTERN = /\bbearer\s+[a-z0-9._~+/-]+=*/gi
@@ -48,6 +58,8 @@ const patternMatches = (pattern: RegExp, input: string): boolean => {
 export function containsSensitiveSearchContent(input: string): boolean {
   return (
     patternMatches(SENSITIVE_CONTEXT_PATTERN, input) ||
+    patternMatches(SIGNED_QUERY_PATTERN, input) ||
+    patternMatches(BUSINESS_ID_PATTERN, input) ||
     patternMatches(SECRET_ASSIGNMENT_PATTERN, input) ||
     patternMatches(BEARER_TOKEN_PATTERN, input) ||
     patternMatches(COMMON_SECRET_PATTERN, input) ||
@@ -61,6 +73,8 @@ export function containsSensitiveSearchContent(input: string): boolean {
 
 export function sanitizeWebSearchQuery(input: string): string {
   return input
+    .replace(SIGNED_QUERY_PATTERN, '?[REDACTED]')
+    .replace(BUSINESS_ID_PATTERN, '[REDACTED_ID]')
     .replace(SECRET_ASSIGNMENT_PATTERN, '$1[REDACTED]')
     .replace(BEARER_TOKEN_PATTERN, 'Bearer [REDACTED]')
     .replace(COMMON_SECRET_PATTERN, '[REDACTED_SECRET]')
@@ -81,7 +95,7 @@ export function sanitizeWebSearchQuery(input: string): string {
  */
 export function classifyRealtimeSearchIntent(input: string): RealtimeSearchIntent {
   const text = input.trim()
-  if (!text) return 'not_needed'
+  if (!text || refusesWebSearch(text)) return 'not_needed'
 
   const isExplicitSearch = EXPLICIT_SEARCH_PATTERN.test(text)
 
@@ -142,13 +156,7 @@ export function classifyRealtimeSearchIntent(input: string): RealtimeSearchInten
 /** Chat privacy gate only. Unknown topics remain eligible for model tool calling. */
 export function shouldSuppressAutoWebSearch(input: string, hasAttachment = false): boolean {
   const text = input.trim()
-  if (
-    !text ||
-    /(?:不要|不用|别|禁止|无需|不需要|不允许|不)(?:再|去)?(?:联网|上网|搜索|查网)|\b(?:do not|don't|never|without|no)\s+(?:use\s+)?(?:web\s+|online\s+)?(?:search|brows|internet|web access)/i.test(
-      text
-    )
-  )
-    return true
+  if (!text || refusesWebSearch(text)) return true
   // Generic “check this” phrasing around a private file is not consent to publish it.
   const sensitive = hasAttachment || containsSensitiveSearchContent(text)
   if (

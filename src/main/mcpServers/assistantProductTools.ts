@@ -205,9 +205,9 @@ export async function callAssistantProductTool(
       }
       return { has_preferences: entries.length > 0, content, entries }
     }
-    return name === 'remember_preference'
-      ? { added: await rememberPreference(args.section, args.content) }
-      : { removed: await forgetPreference(args.keyword) }
+    if (name === 'remember_preference') return { added: await rememberPreference(args.section, args.content) }
+    const result = await forgetPreference(args.keyword)
+    return typeof result === 'number' ? { removed: result } : result
   }
   if (name === 'literature_search') return searchLiterature(args, signal)
   if (name === 'transcribe_audio') return transcribeAssistantAudio(args, roots, options.managedSearch, signal)

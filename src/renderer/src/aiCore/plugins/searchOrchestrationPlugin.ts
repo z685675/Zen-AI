@@ -309,7 +309,7 @@ export const searchOrchestrationPlugin = (
           const blocked = shouldSuppressAutoWebSearch(query, hasAttachment)
           params.tools.builtin_web_search = webSearchToolWithPreExtractedKeywords(
             assistant.webSearchProviderId,
-            { question: [query], ...(blocked ? { blocked } : {}) },
+            { question: [query], ...(hasAttachment ? { sensitive: true } : {}), ...(blocked ? { blocked } : {}) },
             context.requestId,
             provider
           )

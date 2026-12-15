@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
 import type { ImageFetch } from '@main/services/imageCanvas/protocol'
 import { generateStudioImages, readStudioImages } from '@main/services/imageCanvas/studio'
+import { ImageStudioRequestError } from '@main/services/imageCanvas/studioRequest'
 import { managedApiFetch } from '@main/services/modelTransport/apiFetch'
 import { getResourcePath, toAsarUnpackedPath } from '@main/utils'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
@@ -123,6 +124,28 @@ function report(value: unknown): CallToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value) }] }
 }
 
+type TaskRecord = {
+  model: string
+  state: 'reserved' | 'accepted' | 'rejected' | 'unknown' | 'completed'
+  missing?: boolean
+}
+const submitting = new Set<string>()
+function readTask(file: string): TaskRecord | undefined {
+  if (!fs.existsSync(file)) return
+  const raw = fs.readFileSync(file, 'utf8')
+  // Earlier clients stored only the model. Treat it as a possibly submitted job.
+  return raw.startsWith('{') ? JSON.parse(raw) : { model: raw, state: 'unknown' }
+}
+function recordTask(file: string, record: TaskRecord) {
+  const tmp = file + '.' + randomUUID()
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(record), { flag: 'wx', mode: 0o600, flush: true })
+    fs.renameSync(tmp, file)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
+}
+
 export async function callAssistantMediaTool(
   name: string,
   args: Record<string, unknown>,
@@ -148,8 +171,8 @@ export async function callAssistantMediaTool(
       throw new Error('Standalone HTML exceeds 16 MiB offline review limit')
     const result = await writeAssistantOutput(output, text, roots, options)
     const size = Buffer.byteLength(text)
-    notifyDelivery(product, { files: [{ path: result.path, format: 'html', size, verified: true }] }, turn)
-    return report({ output_path: result.path, size })
+    notifyDelivery(product, { files: [{ path: result.path, format: 'html', size, verified: false }] }, turn)
+    return report({ output_path: result.path, size, status: 'generated', verified: false, validation: 'pending' })
   }
   const studio = product.imageStudio
   if (!studio?.availableModels.length) throw new Error('Image Studio is unavailable for this session')
@@ -182,7 +205,7 @@ export async function callAssistantMediaTool(
       : undefined
   const id = 'task_id' in input ? input.task_id : identity([scope, payload])
   const marker = path.join(dir, id)
-  const known = fs.existsSync(marker)
+  const known = readTask(marker)
   if (!payload && !known) throw new Error('Unknown task in this session and account')
   const target = resolve(
     input.output_path ?? (source ? source.replace(/\.[^./\\]+$/, '') + '-edit.png' : 'image-' + id + '.png')
@@ -198,8 +221,22 @@ export async function callAssistantMediaTool(
     return studio.request ? studio.request(url, params) : managedApiFetch(url instanceof URL ? url.href : url, params)
   }
   let results: Buffer[]
+  const model = payload?.modelId ?? known!.model
+  let reserved = false
+  const confirm = () => {
+    const current = readTask(marker)
+    if (current && (current.state === 'reserved' || current.state === 'unknown'))
+      recordTask(marker, { model, state: 'accepted' })
+  }
+  if (!payload && known?.state === 'rejected')
+    return report({
+      status: 'failed',
+      state: 'rejected',
+      task_id: id,
+      next: 'Submit the original request explicitly to retry.'
+    })
   try {
-    if (known || !payload) {
+    if ((known && known.state !== 'rejected') || !payload) {
       results = await readStudioImages(
         provider,
         { origin, submissionId: id },
@@ -207,7 +244,8 @@ export async function callAssistantMediaTool(
         undefined,
         undefined,
         undefined,
-        bounded
+        bounded,
+        confirm
       )
     } else {
       await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
@@ -217,15 +255,23 @@ export async function callAssistantMediaTool(
         request,
         () => {
           // Atomic reservation before POST. Concurrent or restarted calls only read status.
-          fs.writeFileSync(marker, payload.modelId, { flag: 'wx', mode: 0o600, flush: true })
+          const existing = readTask(marker)
+          const record: TaskRecord = { state: 'reserved', model }
+          if (existing) {
+            if (existing.state !== 'rejected') throw new Error('Submission already reserved')
+            recordTask(marker, record)
+          } else fs.writeFileSync(marker, JSON.stringify(record), { flag: 'wx', mode: 0o600, flush: true })
+          reserved = true
+          submitting.add(marker)
         },
         undefined,
         undefined,
-        bounded
+        bounded,
+        confirm
       )
     }
   } catch (error) {
-    turn.throwIfAborted()
+    const current = readTask(marker)
     const reason =
       error instanceof Error &&
       /^studio_(?:http_4\d\d|generation_failed|server_cancelled|model_unavailable|reference_limit|upgrade_required|parameters_unsupported|model_price_not_configured)$/.test(
@@ -233,16 +279,39 @@ export async function callAssistantMediaTool(
       )
         ? error.message
         : undefined
-    if (!fs.existsSync(marker)) throw new Error(reason ?? 'Image studio unavailable before submission')
+    const failure = error instanceof ImageStudioRequestError ? error.failure : undefined
+    if (current && current.state !== 'completed' && current.state !== 'rejected') {
+      const denied =
+        reserved &&
+        failure?.operation === 'job-submit' &&
+        failure.reason === 'http' &&
+        /^4\d\d$/.test(String(failure.httpStatus)) &&
+        ![408, 409, 425].includes(Number(failure.httpStatus))
+      const missing = failure?.operation === 'job-status' && failure.httpStatus === 404
+      // A lost POST may race the first lookup. Require a second independent
+      // miss, and never reopen a previously confirmed or still active job.
+      if (denied || (missing && current.state === 'unknown' && current.missing && !submitting.has(marker))) {
+        recordTask(marker, { model, state: 'rejected' })
+      } else if ((reserved || !submitting.has(marker)) && current.state !== 'accepted') {
+        recordTask(marker, { model, state: 'unknown', missing })
+      }
+    }
+    turn.throwIfAborted()
+    const task = readTask(marker)
+    if (!task) throw new Error(reason ?? 'Image studio unavailable before submission')
+    const retry = task.state === 'rejected'
     return report({
       status:
-        reason && !['studio_http_404', 'studio_http_408', 'studio_http_409', 'studio_http_429'].includes(reason)
-          ? 'failed'
-          : 'pending',
+        retry || reason === 'studio_generation_failed' || reason === 'studio_server_cancelled' ? 'failed' : 'pending',
+      state: task.state,
       task_id: id,
       reason,
-      next: 'Look up this task_id only. Never submit another generation automatically.'
+      next: retry
+        ? 'Submission not accepted. Retry the original request only on explicit request.'
+        : 'Look up this task_id only. Never submit another generation automatically.'
     })
+  } finally {
+    if (reserved) submitting.delete(marker)
   }
   turn.throwIfAborted()
   const sharp = (await import('sharp')).default
@@ -250,10 +319,11 @@ export async function callAssistantMediaTool(
     .png()
     .toBuffer({ resolveWithObject: true })
   const saved = await writeAssistantOutput(output, data, roots, options)
+  recordTask(marker, { model, state: 'completed' })
   const result = report({
     status: 'completed',
     task_id: id,
-    model: await fs.promises.readFile(marker, 'utf8'),
+    model,
     output_path: saved.path,
     width: info.width,
     height: info.height

@@ -86,12 +86,17 @@ export async function verifyPresentedOutput(
 
   // Presentation remains cheap; explicit validation may request actual rendering.
   // Semantic feature checks remain in the applicable Skill.
-  const verification = await verifyGeneratedOutput({ format, buffer, renderValidation: 'skip', ...options })
+  const verification = await verifyGeneratedOutput({
+    format,
+    buffer,
+    renderValidation: format === 'xlsx' ? 'auto' : 'skip',
+    ...options
+  })
   if (zip && format === 'docx') inspectDocument(zip, verification)
   if (zip && format === 'pptx') inspectPresentation(zip, verification)
   if (format === 'pdf') await inspectPdfContent(buffer, verification)
   const incomplete =
-    verification.details.recalculation !== 'passed' && Number(verification.details.uncached_formula_cells || 0) > 0
+    verification.details.recalculation !== 'passed' && Number(verification.details.formula_cells || 0) > 0
   const scope = incomplete ? 'structure-only' : 'structure-and-content'
   verification.details.validation_scope = scope
   verification.warnings.push('Structure alone cannot establish factual accuracy, correct totals or visual layout.')

@@ -83,3 +83,23 @@ describe('optional chat web search', () => {
     '联网核实附件里的政策'
   ])('allows %s', (text) => expect(shouldSuppressAutoWebSearch(text)).toBe(false))
 })
+
+it.each(['请不要使用联网搜索，解释股票行情', '别联网查天气', "Don't use the web for stock prices"])(
+  'prioritizes refusal %s',
+  (text) => {
+    expect(shouldSuppressAutoWebSearch(text)).toBe(true)
+    expect(classifyRealtimeSearchIntent(text)).toBe('not_needed')
+  }
+)
+it.each(['企业邮箱最新价格', 'Email API 最新版本发布时间'])('allows public field names %s', (text) => {
+  expect(shouldSuppressAutoWebSearch(text)).toBe(false)
+  expect(classifyRealtimeSearchIntent(text)).toBe('required')
+})
+it.each(['token', 'sig', 'signature', 'expires', 'X-Amz-Signature'])(
+  'redacts identifiers and signed queries %s',
+  (key) => {
+    expect(sanitizeWebSearchQuery('TEST-20261215-001 https://example.org/a?a=1&' + key + '=private&more=secret')).toBe(
+      '[REDACTED_ID] https://example.org/a?[REDACTED]'
+    )
+  }
+)

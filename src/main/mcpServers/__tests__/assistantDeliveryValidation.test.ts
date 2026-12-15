@@ -278,7 +278,7 @@ it.each(['#VALUE!', '#REF!', '#NAME?', '#DIV/0!', '#N/A', '#NUM!'])(
 )
 it('detects a missing worksheet and a static total', async () => {
   await expect(check('report.xlsx', workbook('<f>missing!B1+1</f><v>1</v>'))).rejects.toThrow('missing sheet')
-  await expect(check('report.xlsx', workbook('<v>10</v>'))).rejects.toThrow(/B3.*static_total/)
+  expect((await check('report.xlsx', workbook('<v>10</v>'))).warnings.join(' ')).toContain('B3')
 })
 it('rereads a separately recalculated workbook, never trusting the input cache', async () => {
   const buffer = workbook('<f>1+2</f><v>3</v>')
@@ -430,4 +430,31 @@ describe('financial columns remain linked even alongside auxiliary formulas', ()
       ])
     ).resolves.toBeDefined()
   })
+})
+
+it('does not mistake years or rates for static amounts', async () => {
+  const buffer = createXlsxBuffer(
+    {
+      sheets: [
+        {
+          name: 'Records',
+          rows: [
+            ['类别', '年份', '金额', '税率', '编号'],
+            ['A', 2026, 6, 0.1, 123],
+            ...Array.from({ length: 6 }, () => ['B', 2026, 0, 0.1, 124]),
+            ['合计', 2026, { formula: 'SUM(C2:C8)', result: 6 }, 0.1, 123]
+          ]
+        }
+      ]
+    },
+    [],
+    'Records'
+  )
+  await expect(verifyGeneratedOutput({ format: 'xlsx', buffer, renderValidation: 'skip' })).resolves.toBeDefined()
+})
+it('rejects stale formula caches before delivery and tolerates rounding', async () => {
+  const calc = (value: number) => workbook('<f>2*3</f><v>' + value + '</v>')
+  vi.spyOn(office, 'recalculateWorkbook').mockResolvedValue({ status: 'rendered', workbook: calc(6) })
+  await expect(check('report.xlsx', calc(999))).rejects.toThrow(/B3.*formula_cache_mismatch/)
+  expect((await check('report.xlsx', calc(6.00000000001))).verified).toBe(true)
 })

@@ -15,7 +15,7 @@ import { auditAndPreviewHtmlSlides, exportHtmlToPptxBuffer } from './assistantHt
 import { renderOfficeBufferToPdf } from './assistantOfficeRender'
 import { verifyGeneratedOutput } from './assistantOutputValidation'
 import type { AssistantProductOptions } from './assistantProductTools'
-import { reviewRule, startVisualReview } from './assistantVisualReview'
+import { inlinePreview, reviewRule, startVisualReview } from './assistantVisualReview'
 
 const htmlProperties = {
   html_path: { type: 'string', description: 'Authorized HTML deck path in the task workspace.' },
@@ -71,6 +71,7 @@ const htmlArgs = z.object({
   html_path: z.string().trim().min(1),
   selector: z.string().trim().min(1).optional()
 })
+const previousSheets = new WeakMap<object, { key: string; count: number; sheet: Buffer }>()
 const previewArgs = htmlArgs.extend({ pages: z.array(z.number().int().positive()).optional() })
 const exportArgs = htmlArgs.extend({
   output_path: z
@@ -112,15 +113,40 @@ export async function callHtmlPptxTool(
   if (preview) {
     const review = startVisualReview(product, htmlPath, signal)
     const { pages } = parsed as z.infer<typeof previewArgs>
-    const result = await auditAndPreviewHtmlSlides({ ...options, pages })
+    const turn = product.signal ?? product
+    const key = JSON.stringify([htmlPath, parsed.selector])
+    const cached = previousSheets.get(turn)
+    const previous = pages?.length && cached?.key === key ? cached : undefined
+    const result = await auditAndPreviewHtmlSlides({ ...options, pages, ...(previous ? { previous } : {}) })
     const save = cacheWriter(workspace, '_preview', signal)
     const contactSheetBuffer = Buffer.from(result.contactSheetPngBase64, 'base64')
+    if (contactSheetBuffer.length <= 16 * 1024 * 1024)
+      previousSheets.set(turn, { key, count: result.slideCount, sheet: contactSheetBuffer })
+    else previousSheets.delete(turn)
     const previewImagePath = await save('contact-sheet.png', contactSheetBuffer)
     const pageImagePaths: Array<{ slide: number; path: string }> = []
     for (const { slide, base64 } of result.pagePngsBase64 ?? []) {
       pageImagePaths.push({ slide, path: await save('slide-' + slide + '.png', Buffer.from(base64, 'base64')) })
     }
-    const inlineAttached = product.vision === true
+    const images: CallToolResult['content'] = []
+    const attached: number[] = []
+    const allPages = Array.from({ length: result.slideCount }, (_, i) => i + 1)
+    if (pages?.length) {
+      for (const { slide, base64 } of result.pagePngsBase64 ?? []) {
+        const image = await inlinePreview(product, Buffer.from(base64, 'base64'))
+        if (image) {
+          images.push(image)
+          attached.push(slide)
+        }
+      }
+    } else {
+      const sheet = await inlinePreview(product, contactSheetBuffer, true)
+      if (sheet) {
+        images.push(sheet)
+        attached.push(...allPages)
+      }
+    }
+    const inlineAttached = images.length > 0
     const response = textResult({
       status: 'previewed',
       slide_count: result.slideCount,
@@ -130,29 +156,21 @@ export async function callHtmlPptxTool(
       ...(pages ? { page_image_paths: pageImagePaths } : {}),
       vision_available: product.vision,
       inline_image_attached: inlineAttached,
+      attached_pages: attached,
+      unchecked_pages: (pages?.length ? pages : allPages).filter((page) => !attached.includes(page)),
       repairs_remaining: review.remaining(),
       guidance:
         reviewRule +
         ' ' +
-        (product.vision === false
-          ? 'Use the text audit to correct layout issues and continue to export.'
-          : inlineAttached
-            ? 'The contact sheet image is already attached inline in this tool result. Inspect it directly and do NOT call read on preview_image_path. Only request specific pages via preview_html_slides(pages: [...]) if a slide has warnings or illegible details.'
-            : 'Inspect preview_image_path (contact sheet) first with native read; only read individual page_image_paths when a specific slide has warnings or illegible details.')
+        (!product.vision
+          ? 'Use the text audit and disclose unchecked pages.'
+          : !inlineAttached
+            ? 'No inline preview. Inspect available paths separately.'
+            : pages?.length
+              ? 'Images follow attached_pages in order. Do not reread those pages. Inspect unchecked_pages separately.'
+              : 'Contact sheet covers attached_pages; do NOT call read on preview_image_path. Request specific pages for illegible details.')
     })
-    if (inlineAttached) {
-      let inlineJpeg = await sharp(contactSheetBuffer)
-        .resize({ width: 1280, height: 960, fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality: 75, mozjpeg: true })
-        .toBuffer()
-      if (inlineJpeg.length > 120 * 1024) {
-        inlineJpeg = await sharp(contactSheetBuffer)
-          .resize({ width: 1024, height: 768, fit: 'inside', withoutEnlargement: true })
-          .jpeg({ quality: 65, mozjpeg: true })
-          .toBuffer()
-      }
-      response.content.push({ type: 'image', data: inlineJpeg.toString('base64'), mimeType: 'image/jpeg' })
-    }
+    response.content.push(...images)
     return response
   }
 

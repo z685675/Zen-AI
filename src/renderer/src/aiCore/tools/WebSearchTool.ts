@@ -3,7 +3,7 @@ import WebSearchService from '@renderer/services/WebSearchService'
 import type { Provider, WebSearchProvider, WebSearchProviderResponse } from '@renderer/types'
 import type { ExtractResults } from '@renderer/utils/extract'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
-import { sanitizeWebSearchQuery } from '@shared/searchIntent'
+import { containsSensitiveSearchContent, refusesWebSearch, sanitizeWebSearchQuery } from '@shared/searchIntent'
 import { type InferToolInput, type InferToolOutput, tool } from 'ai'
 import * as z from 'zod'
 
@@ -15,6 +15,7 @@ export const webSearchToolWithPreExtractedKeywords = (
   webSearchProviderId: WebSearchProvider['id'],
   extractedKeywords: {
     question: string[]
+    sensitive?: boolean
     blocked?: boolean
     links?: string[]
   },
@@ -22,7 +23,8 @@ export const webSearchToolWithPreExtractedKeywords = (
   provider?: Provider
 ) => {
   const webSearchProvider = WebSearchService.getWebSearchProvider(webSearchProviderId)
-  const preparedQueries = extractedKeywords.question.map(safeQuery).filter(Boolean)
+  const sensitive = extractedKeywords.sensitive || extractedKeywords.question.some(containsSensitiveSearchContent)
+  const preparedQueries = sensitive ? [] : extractedKeywords.question.map(safeQuery).filter(Boolean)
   // Bind only the active request's rotated credential. Keep it out of traces and RequestInit.
   const baseURL = provider?.apiHost?.trim()
   const apiKey = provider?.apiKey?.trim()
@@ -44,6 +46,19 @@ export const webSearchToolWithPreExtractedKeywords = (
     }),
 
     execute: async ({ query, freshness }) => {
+      if (
+        extractedKeywords.blocked ||
+        extractedKeywords.question.some(refusesWebSearch) ||
+        refusesWebSearch(query ?? '') ||
+        containsSensitiveSearchContent(query ?? '') ||
+        (sensitive && !query?.trim())
+      ) {
+        return {
+          query: '',
+          results: [],
+          reason: 'Search blocked by privacy settings. Do not retry with private details.'
+        }
+      }
       const keyword = safeQuery(query ?? '')
       const finalQueries = keyword ? [keyword] : preparedQueries
 
@@ -52,7 +67,7 @@ export const webSearchToolWithPreExtractedKeywords = (
         results: []
       }
       // 检查是否需要搜索
-      if (extractedKeywords.blocked || !webSearchProvider || !finalQueries.length || finalQueries[0] === 'not_needed') {
+      if (!webSearchProvider || !finalQueries.length || finalQueries[0] === 'not_needed') {
         return searchResults
       }
 
@@ -60,7 +75,7 @@ export const webSearchToolWithPreExtractedKeywords = (
       const extractResults: ExtractResults = {
         websearch: {
           question: finalQueries,
-          links: extractedKeywords.links
+          links: sensitive ? undefined : extractedKeywords.links
         }
       }
       searchResults = await WebSearchService.processWebsearch(
@@ -76,7 +91,8 @@ export const webSearchToolWithPreExtractedKeywords = (
       return searchResults
     },
     toModelOutput: ({ output: results }) => {
-      let summary = 'No usable sources were found. Disclose this limitation.'
+      let summary =
+        'reason' in results ? String(results.reason) : 'No usable sources were found. Disclose this limitation.'
       if (results.query && results.results.length > 0) {
         summary = `Found ${results.results.length} relevant sources. Use [number] format to cite specific information.`
       }

@@ -201,7 +201,8 @@ export async function generateStudioImages(
   accepted: (remote: CanvasRemoteJob) => void,
   progress: ImageCanvasProgress = () => {},
   studioAssets?: StudioAssets,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onConfirmed?: () => void
 ): Promise<Buffer[]> {
   const root = endpoint(provider)
   const auth = headers(provider)
@@ -310,7 +311,7 @@ export async function generateStudioImages(
       throw error
     // The server may already own this task. Look up the same submission key.
   }
-  return readStudioImages(provider, remote, request, initial, progress, studioAssets, signal)
+  return readStudioImages(provider, remote, request, initial, progress, studioAssets, signal, onConfirmed)
 }
 
 export async function readStudioImages(
@@ -320,7 +321,8 @@ export async function readStudioImages(
   initial?: JobView,
   progress: ImageCanvasProgress = () => {},
   studioAssets?: StudioAssets,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onConfirmed?: () => void
 ): Promise<Buffer[]> {
   const root = endpoint(provider, remote)
   const auth = headers(provider)
@@ -344,6 +346,7 @@ export async function readStudioImages(
         continue
       }
     }
+    if (view.job?.state) onConfirmed?.()
     const snapshot = view.capability
     const revision =
       snapshot && typeof snapshot.revision === 'string' && /^[a-f0-9]{16,64}$/.test(snapshot.revision)

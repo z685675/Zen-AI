@@ -1,3 +1,4 @@
+import { isMandatoryWebSearchModel } from '@renderer/config/models/websearch'
 import { modelRecoveryIntents } from '@renderer/services/modelRecoveryIntents'
 import type { Assistant, Model, Topic } from '@renderer/types'
 
@@ -38,19 +39,23 @@ export function getTopicConversationModel(topic: Topic, assistant: Assistant, de
   return topic.model ?? getAssistantConversationModel(assistant, defaultModel)
 }
 
-export function getTopicSearchSettings(topic: Topic, assistant: Assistant) {
+export function getTopicSearchSettings(
+  topic: Topic,
+  assistant: Assistant,
+  model = getTopicConversationModel(topic, assistant)
+) {
+  const enabled = topic.enableWebSearch === true && !(model && isMandatoryWebSearchModel(model))
   return {
-    enableWebSearch: topic.enableWebSearch === true,
-    webSearchProviderId: topic.enableWebSearch
-      ? (assistant.webSearchProviderId ?? TOPIC_WEB_SEARCH_PROVIDER_ID)
-      : undefined
+    enableWebSearch: enabled,
+    webSearchProviderId: enabled ? (assistant.webSearchProviderId ?? TOPIC_WEB_SEARCH_PROVIDER_ID) : undefined
   }
 }
 
 export function getTopicConversationAssistant(topic: Topic, assistant: Assistant, defaultModel?: Model): Assistant {
+  const model = getTopicConversationModel(topic, assistant, defaultModel)
   return {
     ...assistant,
-    model: getTopicConversationModel(topic, assistant, defaultModel),
-    ...getTopicSearchSettings(topic, assistant)
+    model,
+    ...getTopicSearchSettings(topic, assistant, model)
   }
 }

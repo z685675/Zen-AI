@@ -27,6 +27,22 @@ interface Dependencies {
   now?: () => number
 }
 
+// Cancelling one waiter must not cancel the shared refresh or health probe.
+async function waitForRoute<T>(pending: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) return pending
+  signal.throwIfAborted()
+  let abort!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    return await Promise.race([pending, cancelled])
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 /** Selection happens before submission. This class never replays an HTTP request. */
 export class ClientConnectionRouter {
   private policy?: ClientConnectionPolicy
@@ -37,6 +53,7 @@ export class ClientConnectionRouter {
   private healthyUntil = 0
   private failedUntil = 0
   private failureEpoch = 0
+  private successEpoch = 0
   private consecutiveFailures = 0
   private now: () => number
 
@@ -116,6 +133,7 @@ export class ClientConnectionRouter {
     if (!background && this.now() < this.failedUntil) return false
     if (this.now() - this.lastProbe < PROBE_MS) return false
     const epoch = this.failureEpoch
+    const success = this.successEpoch
     const policy = this.policy!
     this.lastProbe = this.now()
     this.probePending = (async () => {
@@ -139,7 +157,7 @@ export class ClientConnectionRouter {
         this.healthyUntil = this.now() + HEALTH_VALID_MS
         return true
       } catch {
-        if (policy === this.policy && epoch === this.failureEpoch) this.fail(policy)
+        if (policy === this.policy && epoch === this.failureEpoch && success === this.successEpoch) this.fail(policy)
         return false
       }
     })().finally(() => {
@@ -166,7 +184,7 @@ export class ClientConnectionRouter {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : undefined
     if (!url || !isRoutableApiRequest(url, init?.method)) return send(input, init)
     init?.signal?.throwIfAborted()
-    if (!this.policy) await this.refresh()
+    if (!this.policy) await waitForRoute(this.refresh(), init?.signal)
     else void this.refresh()
     let policy = this.policy
     let direct = false
@@ -176,7 +194,7 @@ export class ClientConnectionRouter {
         direct = true
         if (this.healthyUntil - now <= RENEW_AHEAD_MS) void this.probe(true)
       } else {
-        direct = await this.probe()
+        direct = await waitForRoute(this.probe(), init?.signal)
       }
     }
     // Configuration may change while a probe is pending.
@@ -224,6 +242,7 @@ export class ClientConnectionRouter {
       const response = await send(target.href, options)
       const gatewayResponded = response.headers.has('x-oneapi-request-id')
       if (direct && policy && gatewayResponded && policy === this.policy && requestEpoch === this.failureEpoch) {
+        this.successEpoch++
         // Direct NAS gateway answered; renew health and do not blame NAS for later upstream stream errors.
         this.consecutiveFailures = 0
         this.failedUntil = 0

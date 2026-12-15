@@ -825,6 +825,12 @@ class AssistantServer {
         const current = await fsp.stat(filePath)
         if (current.size !== stat.size || current.mtimeMs !== stat.mtimeMs)
           throw new Error('File changed during preview')
+        if (report.verified)
+          notifyDelivery(
+            this.product,
+            { files: [{ path: filePath, format: 'html', size: current.size, verified: true }] },
+            signal
+          )
         return review.finish({ file_path: filePath, ...report }, false, !report.verified)
       } catch (error) {
         return review.finish(

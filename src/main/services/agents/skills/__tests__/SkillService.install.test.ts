@@ -83,7 +83,8 @@ function archive() {
   }
   zip.addFile('repo-main/legal/skills/invalid/file', Buffer.from('no manifest'))
   zip.addFile('repo-main/legal/skills/contracts/refs/terms.md', Buffer.from('reference'))
-  zip.addFile('repo-main/legal/templates/example.txt', Buffer.from('template'))
+  for (const kind of ['templates', 'assets', 'references'])
+    zip.addFile('repo-main/legal/' + kind + '/example.txt', Buffer.from('template'))
   zip.addFile('repo-main/legal/.mcp.json', Buffer.from('{"mcpServers":{"crm":{"command":"do-not-run"}}}'))
   return zip
 }
@@ -176,7 +177,14 @@ it('installs a plugin without Git, skips connectors and conflicts, and immediate
   expect(result.skipped_mcp_connectors).toEqual(['crm'])
   expect(result.skipped_skills).toHaveLength(2)
   expect(result.installed_skills[0].skill_md).toContain('instructions')
-  expect(result.installed_skills[0].bundled_files).toContain('plugin/templates/example.txt')
+  for (const item of result.installed_skills)
+    for (const kind of ['templates', 'assets', 'references']) {
+      const file = 'plugin/' + kind + '/example.txt'
+      expect(item.bundled_files).toContain(file)
+      expect(await readBundle({ folder_name: item.folder_name, path: file }, access)).toMatchObject({
+        content: 'template'
+      })
+    }
   expect(await readBundle({ folder_name: 'contracts', path: 'refs/terms.md' }, access)).toMatchObject({
     content: 'reference'
   })

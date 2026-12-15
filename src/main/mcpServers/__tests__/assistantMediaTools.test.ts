@@ -64,6 +64,7 @@ beforeEach(async () => {
           const key = new Headers(init?.headers).get('Idempotency-Key')!
           const body = JSON.parse(String(init?.body))
           submitted.push(body.model + ':' + key)
+          if (mode === 'denied') return new Response('', { status: 403 })
           if (mode === 'lost') throw new Error('connection lost')
           return complete()
         }
@@ -138,10 +139,11 @@ it('inlines the packaged library into a new HTML only with an unambiguous marker
   const html = path.join(root, 'view.html')
   await fs.writeFile(html, '<html><!--ZEN_THREE--></html>')
   const saved = await call('inline_three', { html_path: html })
+  expect(saved).toMatchObject({ verified: false, validation: 'pending' })
   expect(await fs.readFile(saved.output_path, 'utf8')).toContain('OrbitControls')
   await expect(call('inline_three', { html_path: saved.output_path })).rejects.toThrow('placeholder')
   expect(product.onDelivery).toHaveBeenCalledExactlyOnceWith({
-    files: [{ path: saved.output_path, format: 'html', verified: true, size: (await fs.stat(saved.output_path)).size }]
+    files: [{ path: saved.output_path, format: 'html', verified: false, size: (await fs.stat(saved.output_path)).size }]
   })
 })
 
@@ -179,4 +181,19 @@ it('hides unconfirmed image tools and rejects direct calls without submitting a 
   expect(getAssistantMediaTools().map(({ name }) => name)).toEqual(['inline_three'])
   await expect(call('generate_image', { prompt: 'art' })).rejects.toThrow('unavailable')
   expect(submitted).toHaveLength(0)
+})
+
+it.each(['lost', 'denied'])('permits explicit retry only after confirmed rejection %s', async (failure) => {
+  mode = failure
+  const args = { prompt: 'retry this' }
+  let result = await call('generate_image', args)
+  if (failure === 'lost') {
+    expect(result.state).toBe('unknown')
+    result = await call('generate_image', { task_id: result.task_id })
+  }
+  expect(result.state).toBe('rejected')
+  expect(submitted).toHaveLength(1)
+  mode = 'ok'
+  expect((await call('generate_image', args)).status).toBe('completed')
+  expect(submitted).toEqual([submitted[0], submitted[0]])
 })

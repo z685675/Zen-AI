@@ -204,6 +204,7 @@ export class SkillService {
       const hot = options.enableImmediately === true
       return await withOpenCodeSkillMutation(
         async () => {
+          const shared = { root, files: 0, bytes: 0 }
           const installed: InstalledSkill[] = []
           const skippedMcpConnectors = new Set<string>()
           try {
@@ -215,7 +216,7 @@ export class SkillService {
                   'marketplace',
                   listing?.url ?? source.url,
                   hot,
-                  !installed.length && path.dirname(path.dirname(dir)).startsWith(root + path.sep)
+                  shared
                 )
                 installed.push(skill)
                 for (const [location, names] of connectors) {
@@ -432,7 +433,7 @@ export class SkillService {
     source: string,
     sourceUrl: string | null,
     hot = false,
-    includeShared = false
+    shared?: { root: string; files: number; bytes: number }
   ): Promise<InstalledSkill> {
     const md = await findSkillMdPath(skillDir)
     if (!md || (await fs.promises.stat(md)).size > 1024 * 1024) throw new InvalidSkill('Invalid or oversized SKILL.md')
@@ -468,7 +469,6 @@ export class SkillService {
     }
     if (!validSegment(folderName)) throw new InvalidSkill('Invalid folder name')
 
-    const contentHash = await this.installer.computeContentHash(skillDir)
     const destPath = this.getSkillStoragePath(folderName)
 
     if (hot) {
@@ -483,17 +483,37 @@ export class SkillService {
     }
     await fs.promises.mkdir(path.dirname(destPath), { recursive: true })
     const plugin = path.dirname(path.dirname(skillDir))
-    if (includeShared && path.basename(path.dirname(skillDir)) === 'skills') {
-      // Move shared assets once, preserving the archive's aggregate size bound.
+    if (
+      shared &&
+      (plugin === shared.root || plugin.startsWith(shared.root + path.sep)) &&
+      path.basename(path.dirname(skillDir)) === 'skills'
+    ) {
+      // Bound duplication across all installed siblings, independently of extraction.
       for (const name of ['templates', 'assets', 'references']) {
         const folder = path.join(plugin, name)
         if ((await fs.promises.stat(folder).catch(() => null))?.isDirectory()) {
           await fs.promises.mkdir(path.join(skillDir, 'plugin'), { recursive: true })
           if (!fs.existsSync(path.join(skillDir, 'plugin', name)))
-            await fs.promises.rename(folder, path.join(skillDir, 'plugin', name))
+            await fs.promises.cp(folder, path.join(skillDir, 'plugin', name), {
+              recursive: true,
+              force: false,
+              errorOnExist: true,
+              filter: async (src) => {
+                const stat = await fs.promises.lstat(src)
+                if (stat.isDirectory()) return true
+                if (
+                  !stat.isFile() ||
+                  ++shared.files > MAX_FILES_COUNT ||
+                  (shared.bytes += stat.size) > MAX_EXTRACTED_SIZE
+                )
+                  throw new Error('Invalid or oversized shared skill assets')
+                return true
+              }
+            })
         }
       }
     }
+    const contentHash = await this.installer.computeContentHash(skillDir)
     try {
       await this.installer.install(skillDir, destPath)
 

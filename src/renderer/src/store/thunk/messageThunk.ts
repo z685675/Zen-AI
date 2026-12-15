@@ -1959,7 +1959,9 @@ const fetchAndProcessAssistantResponseImpl = async (
   const topic = origAssistant.topics.find((t) => t.id === topicId)
   const assistant = {
     ...origAssistant,
-    ...(currentTopic && stored && !isAgentSessionTopicId(topicId) ? getTopicSearchSettings(currentTopic, stored) : {}),
+    ...(currentTopic && stored && !isAgentSessionTopicId(topicId)
+      ? getTopicSearchSettings(currentTopic, stored, origAssistant.model)
+      : {}),
     ...(topic?.prompt ? { prompt: `${origAssistant.prompt}\n${topic.prompt}` } : {})
   }
   const assistantMsgId = assistantMessage.id

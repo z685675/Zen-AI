@@ -101,40 +101,50 @@ export function rememberPreference(section: unknown, content: unknown) {
 export function forgetPreference(keyword: unknown) {
   return mutate(async () => {
     const key = normalize(singleLine(keyword))
-    let removed = 0
+    const lines = (await readProfile()).split(/\r?\n/)
+    const split = (s: string) =>
+      s
+        .split(/[、，,;；]+/u)
+        .map(normalize)
+        .filter(Boolean)
+    const target = split(key)
+    if (!target.length) return 0
+    const candidates: string[] = []
     const kept: string[] = []
-    for (const line of (await readProfile()).split(/\r?\n/)) {
-      if (/^\s*#/u.test(line) || !entry(line).includes(key)) {
+    let removed = 0
+    for (const line of lines) {
+      if (/^\s*#/u.test(line)) {
         kept.push(line)
         continue
       }
-      const match = line.match(/^(\s*[-*+]\s+)?(.*)$/u)
-      const prefix = match?.[1] ?? ''
-      const body = (match?.[2] ?? line).trim()
-      // Preserve sibling preferences on a compound line (e.g. "结论先行、用中文分点输出").
-      const parts = body.split(/([、，,;；]+)/u).map((part) => part)
-      const clauses: Array<{ text: string; sep: string }> = []
-      for (let i = 0; i < parts.length; i += 2) {
-        const text = (parts[i] ?? '').trim()
-        const sep = parts[i + 1] ?? ''
-        if (text) clauses.push({ text, sep })
+      const prefix = line.match(/^\s*[-*+]\s+/u)?.[0] ?? ''
+      const body = line.slice(prefix.length).trim()
+      const parts = body.split(/([、，,;；]+)/u)
+      const clauses = parts.filter((_, i) => i % 2 === 0).map(normalize)
+      const hits = clauses.flatMap((text, i) =>
+        target.length === 1
+          ? text.includes(target[0])
+            ? [i]
+            : []
+          : target.every((part, j) => clauses[i + j] === part)
+            ? [i]
+            : []
+      )
+      if (!hits.length) {
+        if (entry(line).includes(key)) candidates.push(body)
+        kept.push(line)
+        continue
       }
-      if (clauses.length >= 2) {
-        const remaining = clauses.filter((clause) => !normalize(clause.text).includes(key))
-        if (remaining.length > 0 && remaining.length < clauses.length) {
-          const rebuilt = remaining
-            .map((clause, index) => (index < remaining.length - 1 ? clause.text + (clause.sep || '、') : clause.text))
-            .join('')
-            .trim()
-          if (rebuilt) {
-            removed++
-            kept.push(prefix + rebuilt)
-            continue
-          }
-        }
-      }
+      candidates.push(body)
+      if (hits.length !== 1) continue
+      const first = hits[0] * 2
+      parts.splice(first, target.length * 2)
+      if (parts.length % 2 === 0) parts.pop()
+      const remainder = parts.join('').trim()
+      if (remainder) kept.push(prefix + remainder)
       removed++
     }
+    if (candidates.length > 1 || candidates.length !== removed) return { removed: 0, candidates }
     if (removed) {
       const text = kept
         .join('\n')

@@ -96,7 +96,12 @@ describe('chat search orchestration', () => {
     ])
     blocked()
     await configure([file, { type: 'text', text: '联网查相关政策<current-time>now</current-time>' }])
-    expect(create).toHaveBeenLastCalledWith('auto-free', { question: ['联网查相关政策'] }, 'request', provider)
+    expect(create).toHaveBeenLastCalledWith(
+      'auto-free',
+      { question: ['联网查相关政策'], sensitive: true },
+      'request',
+      provider
+    )
   })
 })
 

@@ -30,6 +30,45 @@ export const reviewRule = [
 const MAX_TOTAL_INLINE_IMAGE_BYTES = 180 * 1024
 const PER_PAGE_INLINE_IMAGE_BYTES = 45 * 1024
 
+const budgets = new WeakMap<object, { bytes: number; pixels: number }>()
+
+export async function inlinePreview(product: AssistantProductOptions, data: Buffer, sheet = false) {
+  if (!product.vision) return
+  const turn = product.signal ?? product
+  const budget = budgets.get(turn) ?? { bytes: 0, pixels: 0 }
+  budgets.set(turn, budget)
+  const limit = sheet ? 120 * 1024 : PER_PAGE_INLINE_IMAGE_BYTES
+  for (const [width, quality] of sheet
+    ? [
+        [1280, 75],
+        [1024, 65],
+        [800, 52]
+      ]
+    : [
+        [960, 72],
+        [768, 58],
+        [576, 48]
+      ]) {
+    if (budget.bytes >= MAX_TOTAL_INLINE_IMAGE_BYTES || budget.pixels >= 4608000) return
+    const encoded = await sharp(data)
+      .resize({ width, height: width * (sheet ? 0.75 : 1.25), fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality, mozjpeg: true })
+      .toBuffer({ resolveWithObject: true })
+    const pixels = encoded.info.width * encoded.info.height
+    // Reserve synchronously after encoding, including other concurrent reviews.
+    if (
+      encoded.data.length > limit ||
+      budget.bytes + encoded.data.length > MAX_TOTAL_INLINE_IMAGE_BYTES ||
+      budget.pixels + pixels > 4608000
+    )
+      continue
+    budget.bytes += encoded.data.length
+    budget.pixels += pixels
+    return { type: 'image' as const, data: encoded.data.toString('base64'), mimeType: 'image/jpeg' }
+  }
+  return undefined
+}
+
 export function startVisualReview(product: AssistantProductOptions, file: string, signal = product.signal) {
   const turn = product.signal ?? product
   const rounds = turns.get(turn) ?? new Map<string, number>()
@@ -45,9 +84,11 @@ export function startVisualReview(product: AssistantProductOptions, file: string
   const directory = path.join(product.workspace, '.zen-verify', randomUUID())
   const previews: Array<{ page: number | string; path: string }> = []
   const images: CallToolResult['content'] = []
-  let inlineImageBytes = 0
+  const attached: Array<number | string> = []
+  const requested = new Set<number | string>()
   const save = async (page: number | string, png: Buffer) => {
     signal?.throwIfAborted()
+    requested.add(page)
     if (previews.length >= 4) return
     let data = await sharp(png)
       .resize({ width: 1280, height: 1700, fit: 'inside', withoutEnlargement: true })
@@ -61,33 +102,28 @@ export function startVisualReview(product: AssistantProductOptions, file: string
       signal
     })
     previews.push({ page, path: saved.path })
-    if (product.vision === true && inlineImageBytes < MAX_TOTAL_INLINE_IMAGE_BYTES) {
-      let compact = await sharp(data)
-        .resize({ width: 960, height: 1200, fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality: 72, mozjpeg: true })
-        .toBuffer()
-      if (compact.length > PER_PAGE_INLINE_IMAGE_BYTES) {
-        compact = await sharp(data)
-          .resize({ width: 768, height: 960, fit: 'inside', withoutEnlargement: true })
-          .jpeg({ quality: 58, mozjpeg: true })
-          .toBuffer()
-      }
-      if (inlineImageBytes + compact.length <= MAX_TOTAL_INLINE_IMAGE_BYTES) {
-        inlineImageBytes += compact.length
-        images.push({ type: 'image', data: compact.toString('base64'), mimeType: 'image/jpeg' })
-      }
+    const image = await inlinePreview(product, data)
+    if (image) {
+      images.push(image)
+      attached.push(page)
     }
   }
   function finish(payload: object, unavailable = false, isError = false): CallToolResult {
     if (unavailable) rounds.set(key, 3)
+    const meta = payload as { verification?: { details?: Record<string, unknown> }; slide_count?: number }
+    const details = meta.verification?.details
+    const total = Number(details?.rendered_page_count ?? details?.pages ?? meta.slide_count ?? details?.slides)
+    if (Number.isSafeInteger(total) && total > 0 && total <= 10000) for (let i = 1; i <= total; i++) requested.add(i)
     const repairs = remaining()
     const inlineNote =
       images.length > 0
-        ? ' Rendered preview images are already attached inline; do NOT call read on rendered_previews paths.'
+        ? ' Images follow attached_pages in order; do NOT call read again for attached_pages. Inspect unchecked_pages separately if needed.'
         : ''
     const text = JSON.stringify({
       ...payload,
       rendered_previews: previews,
+      attached_pages: attached,
+      unchecked_pages: [...requested].filter((page) => !attached.includes(page)),
       vision_available: product.vision === true,
       inline_images_attached: images.length,
       repairs_remaining: repairs,

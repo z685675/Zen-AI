@@ -1,6 +1,6 @@
 import { modelRecoveryIntents } from '@renderer/services/modelRecoveryIntents'
 import type { Assistant, Model, Topic } from '@renderer/types'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   getAssistantConversationModel,
@@ -117,4 +117,14 @@ describe('conversation model policy', () => {
       getTopicConversationAssistant({ ...createTopic(), enableWebSearch: true }, original).webSearchProviderId
     ).toBe('tavily')
   })
+})
+
+vi.mock('@renderer/config/models/websearch', () => ({
+  isMandatoryWebSearchModel: (model: Model) => model.provider === 'perplexity'
+}))
+it('temporarily suppresses optional search without rewriting topic preferences', () => {
+  const topic = { ...createTopic({ ...oldModel, provider: 'perplexity' }), enableWebSearch: true }
+  expect(getTopicConversationAssistant(topic, createAssistant()).enableWebSearch).toBe(false)
+  expect(topic.enableWebSearch).toBe(true)
+  expect(getTopicConversationAssistant({ ...topic, model: oldModel }, createAssistant()).enableWebSearch).toBe(true)
 })

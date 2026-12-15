@@ -266,3 +266,12 @@ describe('managed search', () => {
     expect(mocks.connect).not.toHaveBeenCalled()
   })
 })
+
+it.each(['订单号 TEST-20261215-001', 'https://example.org/a?sig=secret', '别联网查天气'])(
+  'blocks private or declined queries before public fallback %s',
+  async (query) => {
+    const { searchAssistantWeb } = await import('../assistantWebSearch')
+    await expect(searchAssistantWeb(query, 3)).rejects.toThrow('privacy')
+    expect(mocks.connect).not.toHaveBeenCalled()
+  }
+)

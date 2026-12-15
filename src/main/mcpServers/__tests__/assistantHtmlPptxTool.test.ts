@@ -11,7 +11,11 @@ import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AssistantServer from '../assistant'
-import { auditAndPreviewHtmlSlides, exportHtmlToPptxBuffer } from '../assistantHtmlPptxRenderer'
+import {
+  auditAndPreviewHtmlSlides,
+  exportHtmlToPptxBuffer,
+  type inspectSlideDom as inspectDom
+} from '../assistantHtmlPptxRenderer'
 import { renderOfficeBufferToPdf } from '../assistantOfficeRender'
 import { verifyGeneratedOutput } from '../assistantOutputValidation'
 import type { AssistantProductOptions } from '../assistantProductTools'
@@ -355,4 +359,33 @@ it('attaches compact inline JPEG on preview_html_slides when vision is enabled a
   expect(res.data.inline_image_attached).toBe(true)
   expect(res.data.guidance).toContain('do NOT call read on preview_image_path')
   expect(res.content[1]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' })
+})
+
+it('reuses the previous sheet for a specific page review', async () => {
+  const client = await connect({ vision: true })
+  await client.call(preview, { html_path: 'deck.html' })
+  const next = await client.call(preview, { html_path: 'deck.html', pages: [1] })
+  expect(vi.mocked(auditAndPreviewHtmlSlides).mock.calls.at(-1)?.[0].previous?.sheet).toEqual(png)
+  expect(next.data).toMatchObject({ attached_pages: [1], unchecked_pages: [] })
+})
+it('accepts both supported slide sizes and warns for other ratios', async () => {
+  const { inspectSlideDom } = await vi.importActual<{ inspectSlideDom: typeof inspectDom }>(
+    '../assistantHtmlPptxRenderer'
+  )
+  vi.stubGlobal('window', { scrollX: 0, scrollY: 0 })
+  vi.stubGlobal('NodeFilter', { SHOW_TEXT: 4 })
+  vi.stubGlobal('document', {
+    querySelectorAll: () =>
+      [1280, 1920, 900].map((width, i) => ({
+        getBoundingClientRect: () => ({ width, height: i === 1 ? 1080 : 720, left: 0, top: 0 })
+      })),
+    createTreeWalker: () => ({ nextNode: () => null }),
+    createRange: () => ({})
+  })
+  try {
+    const audit = inspectSlideDom('.slide', 1920, 1080)
+    expect(audit.map((item) => item.warnings.length)).toEqual([0, 0, 1])
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

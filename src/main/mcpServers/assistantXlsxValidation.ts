@@ -37,7 +37,7 @@ export async function validateWorkbook(
   result: GeneratedOutputVerification,
   mode: RenderValidationMode
 ) {
-  inspectWorkbook(zip, result)
+  const original = inspectWorkbook(zip, result)
   if (!result.details.formula_cells) {
     result.details.recalculation = 'not-needed'
     return
@@ -45,12 +45,31 @@ export async function validateWorkbook(
   const converted = await recalculateWorkbook(buffer, mode)
   if (converted.workbook && converted.status === 'rendered') {
     const actual: GeneratedOutputVerification = { passed: true, details: {}, checks: [], warnings: [] }
-    inspectWorkbook(new AdmZip(converted.workbook), actual)
-    if (
-      !actual.details.uncached_formula_cells &&
-      actual.details.formula_map === result.details.formula_map &&
-      actual.details.formula_cells === result.details.formula_cells
-    ) {
+    const recalculated = inspectWorkbook(new AdmZip(converted.workbook), actual)
+    for (const [key, cell] of original) {
+      const next = recalculated.get(key)
+      const a = cell.value,
+        b = next?.value
+      if (
+        !next ||
+        (a !== undefined &&
+          (b === undefined ||
+            (typeof a === 'number' && typeof b === 'number'
+              ? Math.abs(a - b) > 1e-9 + 1e-12 * Math.max(Math.abs(a), Math.abs(b))
+              : a !== b)))
+      ) {
+        throw new WorkbookError([
+          {
+            sheet: cell.sheet,
+            cell: cell.position,
+            formula: cell.formula,
+            error: 'formula_cache_mismatch: original result does not match recalculation'
+          }
+        ])
+      }
+    }
+    if (original.size !== recalculated.size) throw new Error('Recalculation changed formula coordinates')
+    if (!actual.details.uncached_formula_cells && actual.details.formula_cells === result.details.formula_cells) {
       result.details.recalculation = 'passed'
       result.details.recalculation_engine = converted.renderer ?? 'unknown'
       result.checks.push('xlsx-recalculated')
@@ -79,6 +98,10 @@ function columnLabel(value: string) {
 }
 
 function inspectWorkbook(zip: AdmZip, result: GeneratedOutputVerification) {
+  const caches = new Map<
+    string,
+    { sheet: string; position: string; formula: string; value?: number | string | boolean }
+  >()
   const sheets = asArray(xmlParser.parse(zip.readAsText('xl/workbook.xml'))?.workbook?.sheets?.sheet)
   const names = sheets.map((sheet) => String(sheet['@_name'] ?? ''))
   if (!sheets.length || names.some((name) => !name.trim())) throw new Error('XLSX has no named sheets')
@@ -107,6 +130,7 @@ function inspectWorkbook(zip: AdmZip, result: GeneratedOutputVerification) {
     map.push(summary)
     hasSummaryLabel ||= summaryLabel.test(summary.sheet)
     let header = true
+    const aggregate = new Set<string>()
     let price = ''
     let units = ''
     const amounts = new Map<string, AmountColumn>()
@@ -163,6 +187,17 @@ function inspectWorkbook(zip: AdmZip, result: GeneratedOutputVerification) {
           issues.push({ sheet: summary.sheet, cell: coordinate, formula: formula.slice(0, 512), error })
 
         if (cell.f !== undefined) {
+          const key = JSON.stringify([summary.sheet, coordinate])
+          if (caches.has(key)) throw new Error('Duplicate formula cell ' + coordinate)
+          const cached =
+            cell.v === undefined || cell.v === ''
+              ? undefined
+              : numeric
+                ? Number(cell.v)
+                : cell['@_t'] === 'b'
+                  ? value === '1'
+                  : value
+          caches.set(key, { sheet: summary.sheet, position: coordinate, formula: formula.slice(0, 512), value: cached })
           formulas++
           linked = true
           summary.count++
@@ -182,6 +217,11 @@ function inspectWorkbook(zip: AdmZip, result: GeneratedOutputVerification) {
       const columns = [...labels]
       const priceHeader = columns.find(([, label]) => unitPrice.test(label))
       const unitsHeader = columns.find(([, label]) => quantity.test(label))
+      if (!numbers.size && columns.length) {
+        if (columns.length > 1 || columns.some(([, label]) => amount.test(label) || quantity.test(label)))
+          aggregate.clear()
+        for (const [col, label] of columns) if (amount.test(label) || quantity.test(label)) aggregate.add(col)
+      }
       if (priceHeader && unitsHeader) {
         checkAmounts()
         amounts.clear()
@@ -190,7 +230,14 @@ function inspectWorkbook(zip: AdmZip, result: GeneratedOutputVerification) {
         for (const [col, label] of columns) if (amount.test(label)) amounts.set(col, { count: 0, fixed: 0 })
       } else if (columns.some(([, label]) => totalRow.test(label)) && numbers.size) {
         // A linked percentage must not hide a fixed aggregate in the same row.
-        for (const cell of numbers.values()) {
+        for (const [col, cell] of numbers) {
+          if (!aggregate.has(col)) {
+            if (cell.fixed && result.warnings.length < 30)
+              result.warnings.push(
+                'Unconfirmed non-aggregate value in total row: ' + summary.sheet + '!' + cell.position
+              )
+            continue
+          }
           if (cell.fixed && issues.length < 20)
             issues.push({
               sheet: summary.sheet,
@@ -238,6 +285,7 @@ function inspectWorkbook(zip: AdmZip, result: GeneratedOutputVerification) {
   }
   result.details.formula_cells = formulas
   result.details.uncached_formula_cells = uncached
+  return caches
 }
 
 function asArray(value: any): any[] {

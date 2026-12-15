@@ -104,3 +104,16 @@ it('lists the current profile from disk, including surviving compound preference
     callAssistantProductTool('list_preferences', {}, [root], { ...options, enablePreferences: false })
   ).rejects.toThrow('interactive Build mode')
 })
+
+it('preserves trailing clauses and refuses ambiguous removals', async () => {
+  await rememberPreference('style', '中文，默认用表格，单位为元')
+  expect(await forgetPreference('文，默认用表')).toMatchObject({
+    removed: 0,
+    candidates: ['中文，默认用表格，单位为元']
+  })
+  expect(await forgetPreference('中文，默认用表格')).toBe(1)
+  expect(await readProfile()).toBe('## style\n- 单位为元\n')
+  await rememberPreference('rules', '单位为美元')
+  expect(await forgetPreference('单位')).toMatchObject({ removed: 0 })
+  expect(await readProfile()).toContain('单位为元')
+})

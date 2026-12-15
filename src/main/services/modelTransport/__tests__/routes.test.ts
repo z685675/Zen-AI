@@ -280,3 +280,40 @@ it('does not let an earlier renewal clear a more recent direct failure', async (
   await s.router.fetch(url, options, s.send)
   expect(s.send.mock.calls.at(-1)?.[0]).toBe(url)
 })
+
+it('ignores an old renewal failure after a direct response', async () => {
+  const s = setup()
+  await s.router.fetch(url, options, s.send)
+  s.advance(541000)
+  let finish!: (r: Response) => void
+  s.check.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  )
+  s.send.mockResolvedValueOnce(new Response('ok', { headers: { 'x-oneapi-request-id': 'id' } }))
+  await s.router.fetch(url, options, s.send)
+  finish(new Response(null, { status: 503 }))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  await s.router.fetch(url, options, s.send)
+  expect(s.send.mock.calls.at(-1)?.[0]).toBe(IP + '/v1/chat/completions')
+})
+it.each(['refresh', 'probe'])('cancels one caller during first %s without blocking another', async (stage) => {
+  const s = setup(stage === 'refresh' ? null : policy)
+  let release!: (value: Response) => void
+  const pending = new Promise<Response>((resolve) => {
+    release = resolve
+  })
+  if (stage === 'refresh') s.metadata.mockReturnValueOnce(pending)
+  else s.check.mockReturnValueOnce(pending)
+  const controller = new AbortController()
+  const a = s.router.fetch(url, { ...options, signal: controller.signal }, s.send)
+  const b = s.router.fetch(url, options, s.send)
+  controller.abort()
+  await expect(a).rejects.toMatchObject({ name: 'AbortError' })
+  expect(s.send).not.toHaveBeenCalled()
+  release(json(stage === 'refresh' ? { data: policy } : { schemaVersion: 1, deploymentId: policy.deploymentId }))
+  await b
+  expect(s.send).toHaveBeenCalledExactlyOnceWith(IP + '/v1/chat/completions', expect.objectContaining(options))
+})

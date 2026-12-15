@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { containsSensitiveSearchContent, refusesWebSearch, sanitizeWebSearchQuery } from '@shared/searchIntent'
 import PQueue from 'p-queue'
 
 import { boundedResponse, ManagedRateLimitError, type ManagedSearch, managedSearch } from '../services/managedWebSearch'
@@ -90,6 +91,9 @@ export async function searchAssistantWeb(
   )
     throw new Error('Invalid search freshness')
   if (managed && query.includes(managed.apiKey)) throw new Error('Search query contains credentials')
+  if (refusesWebSearch(query) || containsSensitiveSearchContent(query))
+    throw new Error('Search blocked by privacy settings. Do not retry with private details.')
+  const publicQuery = sanitizeWebSearchQuery(query)
   const scope = managed
     ? createHash('sha256')
         .update(JSON.stringify([managed.baseURL, managed.apiKey]))
@@ -126,11 +130,11 @@ export async function searchAssistantWeb(
           if (hit && hit.until > Date.now()) return { ...hit.result, cached: true }
           const gateway =
             managed &&
-            (await managedSearch(managed, query, Number(count ?? 5), freshness, callerSignal, (response) => {
+            (await managedSearch(managed, publicQuery, Number(count ?? 5), freshness, callerSignal, (response) => {
               startCooldown(response, scope)
             }))
           if (!gateway && remaining(publicScope)) return searchUnavailable(publicScope)
-          const result = gateway ?? (await executeSearch(query, count, callerSignal))
+          const result = gateway ?? (await executeSearch(publicQuery, count, callerSignal))
           cachedSearches.delete(cacheKey)
           cachedSearches.set(cacheKey, { until: Date.now() + 120_000, result })
           while (cachedSearches.size > 64) cachedSearches.delete(cachedSearches.keys().next().value!)

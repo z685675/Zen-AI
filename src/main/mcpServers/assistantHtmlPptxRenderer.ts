@@ -90,14 +90,12 @@ function filePathFromUrl(url: string) {
 }
 
 // Serialized with toString() for execution in Chromium. Keep all dependencies local.
-function inspectSlideDom(selector: string, width: number, height: number) {
+export function inspectSlideDom(selector: string, width: number, height: number) {
   return Array.from(document.querySelectorAll(selector), (slide, index) => {
     const bounds = slide.getBoundingClientRect()
     const warnings: string[] = []
-    if (Math.abs(bounds.width - width) > 2 || Math.abs(bounds.height - height) > 2) {
-      warnings.push(
-        'Slide size is ' + Math.round(bounds.width) + '×' + Math.round(bounds.height) + ', expected 1920×1080'
-      )
+    if (bounds.width <= 0 || bounds.height <= 0 || Math.abs(bounds.width - (bounds.height * width) / height) > 2) {
+      warnings.push('Slide size is ' + Math.round(bounds.width) + '×' + Math.round(bounds.height) + ', expected 16:9')
     }
     const walker = document.createTreeWalker(slide, NodeFilter.SHOW_TEXT)
     const range = document.createRange()
@@ -307,9 +305,12 @@ function auditItems(slides: SlideBounds[]): HtmlSlideAuditItem[] {
 }
 
 export function auditAndPreviewHtmlSlides(
-  options: RenderOptions & { pages?: number[] }
+  options: RenderOptions & { pages?: number[]; previous?: { count: number; sheet: Buffer } }
 ): Promise<HtmlSlidePreviewResult> {
   return renderSlides(options, async (win, _selector, slides, signal) => {
+    const previous =
+      options.pages?.length && options.previous?.count === slides.length ? options.previous.sheet : undefined
+    if (options.pages?.some((page) => page > slides.length)) throw new Error('Requested page is outside the slide deck')
     const columns = Math.min(3, slides.length <= 4 ? 2 : 3, slides.length)
     const tileWidth = 640
     const tileHeight = 360
@@ -319,6 +320,7 @@ export function auditAndPreviewHtmlSlides(
     const pages: NonNullable<HtmlSlidePreviewResult['pagePngsBase64']> = []
     for (const [index, slide] of slides.entries()) {
       signal.throwIfAborted()
+      if (previous && !options.pages?.includes(slide.slide)) continue
       // Capture each slide using its measured DOM dimensions so non-1920x1080 decks
       // (such as 1280x720) never bleed into the top of the next slide.
       const clipWidth = Math.max(1, Math.min(4096, slide.width || WIDTH))
@@ -358,17 +360,17 @@ export function auditAndPreviewHtmlSlides(
       tiles.push({ input: thumb, left, top }, { input: label, left, top })
     }
 
-    const sheet = await sharp({
-      create: {
-        width: columns * tileWidth,
-        height: Math.ceil(slides.length / columns) * rowHeight,
-        channels: 3,
-        background: '#252d3b'
-      }
-    })
-      .composite(tiles)
-      .png()
-      .toBuffer()
+    const canvas = previous
+      ? sharp(previous)
+      : sharp({
+          create: {
+            width: columns * tileWidth,
+            height: Math.ceil(slides.length / columns) * rowHeight,
+            channels: 3,
+            background: '#252d3b'
+          }
+        })
+    const sheet = await canvas.composite(tiles).png().toBuffer()
 
     return {
       slideCount: slides.length,
