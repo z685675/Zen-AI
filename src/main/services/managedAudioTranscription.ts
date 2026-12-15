@@ -1,0 +1,139 @@
+import type { ManagedAudioTranscribeResponse } from '@shared/managedAudio'
+import * as z from 'zod'
+
+import { managedApiFetch } from './modelTransport/apiFetch'
+
+const MAX_AUDIO_BINARY_BYTES = 25 * 1024 * 1024
+const MAX_AUDIO_BASE64_LENGTH = Math.ceil((MAX_AUDIO_BINARY_BYTES * 4) / 3) + 16
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+const ALLOWED_MIME_TYPES = new Set([
+  'audio/wav',
+  'audio/wave',
+  'audio/x-wav',
+  'audio/webm',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/ogg',
+  'audio/flac'
+])
+
+const requestSchema = z
+  .object({
+    baseURL: z
+      .string()
+      .trim()
+      .max(4096)
+      .regex(/^https?:\/\/[^/\\?#\s@]+(?:\/[^?#]*)?$/i),
+    apiKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(8192)
+      .regex(/^[\x21-\x7e]+$/),
+    audioBase64: z.string().min(16).max(MAX_AUDIO_BASE64_LENGTH),
+    mimeType: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .refine((v) => ALLOWED_MIME_TYPES.has(v.split(';')[0].trim())),
+    filename: z.string().trim().min(1).max(128).optional(),
+    language: z.string().trim().min(1).max(16).optional()
+  })
+  .strict()
+
+function sanitizeErrorMessage(raw: string, apiKey: string): string {
+  const clean = raw.replace(/\s+/g, ' ').trim().slice(0, 240)
+  if (!clean) return ''
+  return apiKey ? clean.split(apiKey).join('[redacted]') : clean
+}
+
+export async function transcribeManagedAudio(
+  input: unknown,
+  fetcher: typeof managedApiFetch = managedApiFetch
+): Promise<ManagedAudioTranscribeResponse> {
+  const parsed = requestSchema.safeParse(input)
+  if (!parsed.success) {
+    return { status: 'invalid' }
+  }
+
+  const req = parsed.data
+  let endpoint: URL
+  try {
+    endpoint = new URL('/v1/audio/transcribe', req.baseURL)
+  } catch {
+    return { status: 'invalid' }
+  }
+  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
+    return { status: 'invalid' }
+  }
+
+  const audioBuffer = Buffer.from(req.audioBase64, 'base64')
+  if (audioBuffer.length === 0) {
+    return { status: 'invalid' }
+  }
+  if (audioBuffer.length > MAX_AUDIO_BINARY_BYTES) {
+    return { status: 'too_large' }
+  }
+
+  const mimeBase = req.mimeType.split(';')[0].trim()
+  const filename = (req.filename || 'voice-input.wav').replace(/[^\w.-]/g, '_')
+  const form = new FormData()
+  form.append('file', new Blob([audioBuffer], { type: mimeBase }), filename)
+  if (req.language) {
+    form.append('language', req.language)
+  }
+
+  try {
+    const response = await fetcher(endpoint.href, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${req.apiKey}`,
+        Accept: 'application/json'
+      },
+      body: form,
+      signal: AbortSignal.timeout(90_000),
+      redirect: 'error',
+      credentials: 'omit'
+    })
+
+    const rawText = await response.text()
+    if (Buffer.byteLength(rawText, 'utf8') > MAX_RESPONSE_BYTES) {
+      return { status: 'unavailable' }
+    }
+
+    let payload: Record<string, unknown> | undefined
+    try {
+      payload = JSON.parse(rawText) as Record<string, unknown>
+    } catch {
+      payload = undefined
+    }
+
+    if (!response.ok) {
+      const errObj = payload?.error as { code?: string; message?: string } | undefined
+      const code = errObj?.code ?? ''
+      const message = typeof errObj?.message === 'string' ? sanitizeErrorMessage(errObj.message, req.apiKey) : undefined
+      if (code === 'audio_transcription_disabled') {
+        return { status: 'disabled', message }
+      }
+      if (code === 'audio_transcription_not_configured' || response.status === 404) {
+        return { status: 'not_configured', message }
+      }
+      if (code === 'file_too_large' || response.status === 413) {
+        return { status: 'too_large', message }
+      }
+      return { status: 'unavailable', message }
+    }
+
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : ''
+    const model = typeof payload?.model === 'string' ? payload.model : undefined
+    const duration = typeof payload?.duration === 'number' ? payload.duration : undefined
+    const language = typeof payload?.language === 'string' ? payload.language : undefined
+    return { status: 'ok', text, model, duration, language }
+  } catch (error) {
+    const message = error instanceof Error ? sanitizeErrorMessage(error.message, req.apiKey) : undefined
+    return { status: 'unavailable', message }
+  }
+}

@@ -1,0 +1,111 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import { transcribeManagedAudio } from '../managedAudioTranscription'
+
+const TINY_WAV_BASE64 = Buffer.from('RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00data\x00\x00\x00\x00').toString('base64')
+
+describe('transcribeManagedAudio', () => {
+  it('posts multipart audio to /v1/audio/transcribe and returns normalized text', async () => {
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toBe('https://api.example.com/v1/audio/transcribe')
+      expect(init?.method).toBe('POST')
+      expect((init?.headers as Record<string, string>)?.Authorization).toBe('Bearer sk-voice-test')
+      expect(init?.body).toBeInstanceOf(FormData)
+      return new Response(
+        JSON.stringify({
+          text: '  帮我整理第一季度财务报表  ',
+          model: 'FunAudioLLM/SenseVoiceSmall',
+          duration: 4.2,
+          language: 'zh'
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    })
+
+    const res = await transcribeManagedAudio(
+      {
+        baseURL: 'https://api.example.com',
+        apiKey: 'sk-voice-test',
+        audioBase64: TINY_WAV_BASE64,
+        mimeType: 'audio/wav',
+        filename: 'voice-input.wav',
+        language: 'zh'
+      },
+      fetcher as never
+    )
+
+    expect(res).toEqual({
+      status: 'ok',
+      text: '帮我整理第一季度财务报表',
+      model: 'FunAudioLLM/SenseVoiceSmall',
+      duration: 4.2,
+      language: 'zh'
+    })
+  })
+
+  it('rejects malformed requests before calling network', async () => {
+    const fetcher = vi.fn()
+    const res = await transcribeManagedAudio(
+      {
+        baseURL: 'ftp://bad.example.com',
+        apiKey: 'sk-voice-test',
+        audioBase64: TINY_WAV_BASE64,
+        mimeType: 'audio/wav'
+      },
+      fetcher as never
+    )
+    expect(res).toEqual({ status: 'invalid' })
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('maps gateway disabled and not_configured responses cleanly', async () => {
+    const disabledFetcher = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: { code: 'audio_transcription_disabled', message: 'disabled' } }), {
+          status: 503
+        })
+    )
+    const r1 = await transcribeManagedAudio(
+      {
+        baseURL: 'https://api.example.com',
+        apiKey: 'sk-voice-test',
+        audioBase64: TINY_WAV_BASE64,
+        mimeType: 'audio/wav'
+      },
+      disabledFetcher as never
+    )
+    expect(r1.status).toBe('disabled')
+
+    const notFoundFetcher = vi.fn(async () => new Response('not found', { status: 404 }))
+    const r2 = await transcribeManagedAudio(
+      {
+        baseURL: 'https://api.example.com',
+        apiKey: 'sk-voice-test',
+        audioBase64: TINY_WAV_BASE64,
+        mimeType: 'audio/wav'
+      },
+      notFoundFetcher as never
+    )
+    expect(r2.status).toBe('not_configured')
+  })
+
+  it('redacts apiKey from unexpected network error messages', async () => {
+    const fetcher = vi.fn(async () => {
+      throw new Error('Upstream rejected sk-super-secret-key')
+    })
+    const res = await transcribeManagedAudio(
+      {
+        baseURL: 'https://api.example.com',
+        apiKey: 'sk-super-secret-key',
+        audioBase64: TINY_WAV_BASE64,
+        mimeType: 'audio/wav'
+      },
+      fetcher as never
+    )
+    expect(res.status).toBe('unavailable')
+    if (res.status !== 'ok') {
+      expect(res.message).not.toContain('sk-super-secret-key')
+      expect(res.message).toContain('[redacted]')
+    }
+  })
+})

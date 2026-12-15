@@ -1936,6 +1936,24 @@
         "upload_from_local": "上傳本機檔案..."
       },
       "url_context": "網頁上下文",
+      "voice": {
+        "cancel": "取消錄音",
+        "cancel_tooltip": "取消錄音 (Esc)",
+        "empty_result": "未辨識到有效語音內容",
+        "failed": "語音轉文字失敗，請重試",
+        "no_microphone": "未偵測到可用麥克風裝置",
+        "not_configured": "目前閘道尚未開啟語音辨識服務",
+        "permission_denied": "麥克風權限被拒絕，請在系統設定中允許存取麥克風",
+        "recording": "正在錄音",
+        "start": "語音輸入",
+        "start_failed": "無法啟動麥克風錄音",
+        "start_tooltip": "語音輸入 (Alt+M)",
+        "stop": "完成並轉寫",
+        "stop_tooltip": "停止並轉寫 (Alt+M)",
+        "too_large": "錄音檔案超出閘道大小限制",
+        "too_short": "錄音時間太短",
+        "transcribing": "轉寫中..."
+      },
       "web_search": {
         "auto_disabled": "[to be translated]:Off: do not use web search",
         "auto_enabled": "[to be translated]:On: automatically decide when web search is needed",
@@ -3415,11 +3433,6 @@
         "done": "本段讀取完成",
         "label": "閱讀論文"
       },
-      "transcribe_audio": {
-        "active": "正在轉寫語音內容",
-        "done": "語音轉寫完成",
-        "label": "語音轉寫"
-      },
       "runningCount": "{{count}} 個工具正在運行",
       "search_limited": "搜尋受限 · 未執行",
       "sections": {
@@ -3443,6 +3456,11 @@
         "success": "成功"
       },
       "streaming": "串流",
+      "transcribe_audio": {
+        "active": "正在轉寫語音內容",
+        "done": "語音轉寫完成",
+        "label": "語音轉寫"
+      },
       "truncated": "輸出已截斷（原始大小：{{size}}）",
       "units": {
         "done_one": "{{count}} 完成",

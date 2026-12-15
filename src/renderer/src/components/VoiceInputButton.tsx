@@ -1,0 +1,224 @@
+import type { VoiceRecorderStatus } from '@renderer/hooks/useVoiceRecorder'
+import { Tooltip } from 'antd'
+import { Loader2, Mic, Square, X } from 'lucide-react'
+import type { FC } from 'react'
+import { useTranslation } from 'react-i18next'
+import styled, { keyframes } from 'styled-components'
+
+interface VoiceInputButtonProps {
+  status: VoiceRecorderStatus
+  elapsedSec: number
+  levels: number[]
+  disabled?: boolean
+  onStart: () => void
+  onStop: () => void
+  onCancel: () => void
+}
+
+function formatDuration(seconds: number): string {
+  const mins = Math.floor(seconds / 60)
+  const secs = seconds % 60
+  return `${mins}:${secs.toString().padStart(2, '0')}`
+}
+
+const VoiceInputButton: FC<VoiceInputButtonProps> = ({
+  status,
+  elapsedSec,
+  levels,
+  disabled = false,
+  onStart,
+  onStop,
+  onCancel
+}) => {
+  const { t } = useTranslation()
+
+  if (status === 'transcribing') {
+    return (
+      <StatusPill aria-live="polite">
+        <SpinnerIcon size={13} />
+        <span>{t('chat.input.voice.transcribing')}</span>
+      </StatusPill>
+    )
+  }
+
+  if (status === 'recording') {
+    return (
+      <RecordingPill role="group" aria-label={t('chat.input.voice.recording')}>
+        <PulseDot />
+        <Waveform aria-hidden="true">
+          {levels.map((level, index) => (
+            <WaveBar key={index} style={{ transform: `scaleY(${level})` }} />
+          ))}
+        </Waveform>
+        <TimerText>{formatDuration(elapsedSec)}</TimerText>
+        <Tooltip placement="top" title={t('chat.input.voice.cancel_tooltip')} mouseLeaveDelay={0} arrow>
+          <PillActionButton type="button" aria-label={t('chat.input.voice.cancel')} onClick={onCancel}>
+            <X size={13} />
+          </PillActionButton>
+        </Tooltip>
+        <Tooltip placement="top" title={t('chat.input.voice.stop_tooltip')} mouseLeaveDelay={0} arrow>
+          <PillStopButton type="button" aria-label={t('chat.input.voice.stop')} onClick={onStop}>
+            <Square size={10} fill="currentColor" />
+          </PillStopButton>
+        </Tooltip>
+      </RecordingPill>
+    )
+  }
+
+  return (
+    <Tooltip placement="top" title={t('chat.input.voice.start_tooltip')} mouseLeaveDelay={0} arrow>
+      <ToolbarButton onClick={onStart} disabled={disabled} type="button" aria-label={t('chat.input.voice.start')}>
+        <Mic size={17} />
+      </ToolbarButton>
+    </Tooltip>
+  )
+}
+
+const spin = keyframes`
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+`
+
+const SpinnerIcon = styled(Loader2)`
+  animation: ${spin} 1s linear infinite;
+  flex-shrink: 0;
+`
+
+const pulse = keyframes`
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+`
+
+const ToolbarButton = styled.button`
+  min-width: 30px;
+  width: 30px;
+  height: 30px;
+  font-size: 16px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  color: var(--color-icon);
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  padding: 0;
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  &:hover:not(:disabled) {
+    background-color: var(--color-background-soft);
+    color: var(--color-text-1);
+  }
+`
+
+const RecordingPill = styled.div`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 5px 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, #ef4444 35%, transparent);
+  background: color-mix(in srgb, #ef4444 10%, var(--color-background));
+  color: var(--color-text-1);
+`
+
+const StatusPill = styled.div`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-soft);
+  color: var(--color-text-2);
+  font-size: 12px;
+  white-space: nowrap;
+`
+
+const PulseDot = styled.span`
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ef4444;
+  animation: ${pulse} 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+`
+
+const Waveform = styled.span`
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+`
+
+const WaveBar = styled.span`
+  width: 2.5px;
+  height: 14px;
+  border-radius: 2px;
+  background: #ef4444;
+  transform-origin: center;
+  transition: transform 80ms linear;
+`
+
+const TimerText = styled.span`
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-1);
+  min-width: 28px;
+  text-align: center;
+`
+
+const PillActionButton = styled.button`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--color-text-2);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+  &:hover {
+    background: color-mix(in srgb, var(--color-text-1) 10%, transparent);
+    color: var(--color-text-1);
+  }
+`
+
+const PillStopButton = styled.button`
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: #ef4444;
+  color: #ffffff;
+  cursor: pointer;
+  padding: 0;
+  transition: filter 120ms ease;
+  &:hover {
+    filter: brightness(1.08);
+  }
+`
+
+export default VoiceInputButton

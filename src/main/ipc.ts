@@ -82,6 +82,7 @@ import { ImageCanvasService } from './services/ImageCanvasService'
 import KnowledgeService from './services/KnowledgeService'
 import { lanTransferClientService } from './services/lanTransfer'
 import { localTransferService } from './services/LocalTransferService'
+import { transcribeManagedAudio } from './services/managedAudioTranscription'
 import mcpService from './services/MCPService'
 import MemoryService from './services/memory/MemoryService'
 import { refreshModelAvailability } from './services/ModelAvailabilityService'
@@ -1134,6 +1135,21 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   ipcMain.handle(IpcChannel.SearchWindow_ManagedSearch, (event, input: unknown) => {
     if (!isMainFrame(event, getMainWindow())) return { status: 'invalid' }
     return searchService.searchManagedGateway(input)
+  })
+  ipcMain.handle(IpcChannel.Audio_Transcribe, (event, input: unknown) => {
+    if (!isMainFrame(event, getMainWindow())) return { status: 'invalid' }
+    return transcribeManagedAudio(input)
+  })
+  ipcMain.handle(IpcChannel.Audio_RequestMicrophonePermission, async (event) => {
+    if (!isMainFrame(event, getMainWindow())) return 'denied'
+    if (process.platform !== 'darwin') return 'granted'
+    const current = systemPreferences.getMediaAccessStatus('microphone')
+    if (current === 'granted') return 'granted'
+    if (current === 'not-determined') {
+      const granted = await systemPreferences.askForMediaAccess('microphone')
+      return granted ? 'granted' : 'denied'
+    }
+    return current === 'restricted' ? 'restricted' : 'denied'
   })
   ipcMain.handle(IpcChannel.SearchWindow_FetchResource, async (_, url: string) => {
     return await searchService.fetchSearchResource(url)

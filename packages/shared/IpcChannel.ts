@@ -353,6 +353,10 @@ export enum IpcChannel {
   SearchWindow_FetchResource = 'search-window:fetch-resource',
   WebPage_Read = 'web-page:read',
 
+  // Audio / Voice Input
+  Audio_Transcribe = 'audio:transcribe',
+  Audio_RequestMicrophonePermission = 'audio:request-microphone-permission',
+
   //Store Sync
   StoreSync_Subscribe = 'store-sync:subscribe',
   StoreSync_Unsubscribe = 'store-sync:unsubscribe',

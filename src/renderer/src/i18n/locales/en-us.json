@@ -1936,6 +1936,24 @@
         "upload_from_local": "Upload local file..."
       },
       "url_context": "URL Context",
+      "voice": {
+        "cancel": "Cancel recording",
+        "cancel_tooltip": "Cancel recording (Esc)",
+        "empty_result": "No speech detected in the recording",
+        "failed": "Voice transcription failed. Please try again",
+        "no_microphone": "No microphone detected on this device",
+        "not_configured": "Voice transcription is not enabled on the gateway",
+        "permission_denied": "Microphone permission denied. Please enable it in system settings",
+        "recording": "Recording voice input",
+        "start": "Voice input",
+        "start_failed": "Failed to start microphone recording",
+        "start_tooltip": "Voice input (Alt+M)",
+        "stop": "Finish and transcribe",
+        "stop_tooltip": "Stop and transcribe (Alt+M)",
+        "too_large": "Recording exceeds the gateway size limit",
+        "too_short": "Recording was too short",
+        "transcribing": "Transcribing..."
+      },
       "web_search": {
         "auto_disabled": "Off: do not use web search",
         "auto_enabled": "On: automatically decide when web search is needed",
@@ -3415,11 +3433,6 @@
         "done": "Finished reading this section",
         "label": "Read paper"
       },
-      "transcribe_audio": {
-        "active": "Transcribing audio",
-        "done": "Audio transcription complete",
-        "label": "Transcribe audio"
-      },
       "runningCount": "{{count}} tools running",
       "search_limited": "Search limited · not executed",
       "sections": {
@@ -3443,6 +3456,11 @@
         "success": "Success"
       },
       "streaming": "Streaming",
+      "transcribe_audio": {
+        "active": "Transcribing audio",
+        "done": "Audio transcription complete",
+        "label": "Transcribe audio"
+      },
       "truncated": "Output truncated (original: {{size}})",
       "units": {
         "done_one": "{{count}} Done",

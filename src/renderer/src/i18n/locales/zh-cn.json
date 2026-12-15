@@ -1936,6 +1936,24 @@
         "upload_from_local": "上传本地文件..."
       },
       "url_context": "网页上下文",
+      "voice": {
+        "cancel": "取消录音",
+        "cancel_tooltip": "取消录音 (Esc)",
+        "empty_result": "未识别到有效语音内容",
+        "failed": "语音转文字失败，请重试",
+        "no_microphone": "未检测到可用麦克风设备",
+        "not_configured": "当前网关未开启语音识别服务",
+        "permission_denied": "麦克风权限被拒绝，请在系统设置中允许访问麦克风",
+        "recording": "正在录音",
+        "start": "语音输入",
+        "start_failed": "无法启动麦克风录音",
+        "start_tooltip": "语音输入 (Alt+M)",
+        "stop": "完成并转写",
+        "stop_tooltip": "停止并转写 (Alt+M)",
+        "too_large": "录音文件超出网关大小限制",
+        "too_short": "录音时间太短",
+        "transcribing": "转写中..."
+      },
       "web_search": {
         "auto_disabled": "已关闭：不使用网络搜索",
         "auto_enabled": "已开启：自动判断是否需要联网",
@@ -3415,11 +3433,6 @@
         "done": "本段读取完成",
         "label": "阅读论文"
       },
-      "transcribe_audio": {
-        "active": "正在转写语音内容",
-        "done": "语音转写完成",
-        "label": "语音转写"
-      },
       "runningCount": "{{count}} 个工具运行中",
       "search_limited": "搜索受限 · 未执行",
       "sections": {
@@ -3443,6 +3456,11 @@
         "success": "成功"
       },
       "streaming": "流式传输中",
+      "transcribe_audio": {
+        "active": "正在转写语音内容",
+        "done": "语音转写完成",
+        "label": "语音转写"
+      },
       "truncated": "输出已截断（原始大小：{{size}}）",
       "units": {
         "done_one": "{{count}} 项完成",

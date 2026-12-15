@@ -3,10 +3,12 @@ import { loggerService } from '@logger'
 import type { QuickPanelTriggerInfo } from '@renderer/components/QuickPanel'
 import { QuickPanelReservedSymbol, QuickPanelView, useQuickPanel } from '@renderer/components/QuickPanel'
 import TranslateButton from '@renderer/components/TranslateButton'
+import VoiceInputButton from '@renderer/components/VoiceInputButton'
 import { useRuntime } from '@renderer/hooks/useRuntime'
 import { useSettings } from '@renderer/hooks/useSettings'
 import { useTimer } from '@renderer/hooks/useTimer'
 import useTranslate from '@renderer/hooks/useTranslate'
+import { useVoiceRecorder } from '@renderer/hooks/useVoiceRecorder'
 import PasteService from '@renderer/services/PasteService'
 import { translateText } from '@renderer/services/TranslateService'
 import { useAppDispatch } from '@renderer/store'
@@ -346,8 +348,53 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.enableQuickPanel, enableRootMenuTrigger])
 
+  const handleVoiceTranscribed = useCallback(
+    (transcribed: string) => {
+      const cleaned = transcribed.trim()
+      if (!cleaned) return
+      const textarea = textareaRef.current?.resizableTextArea?.textArea
+      const current = textarea ? textarea.value : textRef.current
+      const start = textarea ? (textarea.selectionStart ?? current.length) : current.length
+      const end = textarea ? (textarea.selectionEnd ?? start) : current.length
+      const before = current.slice(0, start)
+      const after = current.slice(end)
+      const needsLeadingSpace = /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(cleaned)
+      const insertion = needsLeadingSpace ? ` ${cleaned}` : cleaned
+      const nextText = `${before}${insertion}${after}`
+      const nextCaret = before.length + insertion.length
+      mentionCaret.current = { text: nextText, caret: nextCaret }
+      setText(nextText)
+      setTimeoutTimer('voiceResize', () => resizeTextArea(), 0)
+    },
+    [resizeTextArea, setText, setTimeoutTimer, textareaRef]
+  )
+
+  const voice = useVoiceRecorder({
+    onTranscribed: handleVoiceTranscribed,
+    disabled: isTranslating || searching
+  })
+
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (voice.status === 'recording' && event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        voice.cancelRecording()
+        return
+      }
+      if (
+        voice.gatewayAvailable &&
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        event.code === 'KeyM' &&
+        !event.nativeEvent.isComposing
+      ) {
+        event.preventDefault()
+        voice.toggleRecording()
+        return
+      }
       if (attachmentMatches.length && !event.nativeEvent.isComposing) {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
@@ -450,7 +497,8 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       sendMessageShortcut,
       isSendDisabled,
       handleSendMessage,
-      setFiles
+      setFiles,
+      voice
     ]
   )
 
@@ -836,6 +884,17 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             <LeftSection>{leftToolbar}</LeftSection>
             <RightSection>
               {rightToolbar}
+              {voice.gatewayAvailable && (
+                <VoiceInputButton
+                  status={voice.status}
+                  elapsedSec={voice.elapsedSec}
+                  levels={voice.levels}
+                  disabled={isTranslating || searching}
+                  onStart={() => void voice.startRecording()}
+                  onStop={() => void voice.stopAndTranscribe()}
+                  onCancel={voice.cancelRecording}
+                />
+              )}
               <TranslateButton
                 text={text}
                 disabled={isSendDisabled}

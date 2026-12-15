@@ -53,6 +53,11 @@ import type {
 import type { ExternalAppInfo } from '@shared/externalApp/types'
 import type { FilePathCheck } from '@shared/filePathStatus'
 import { IpcChannel } from '@shared/IpcChannel'
+import type {
+  ManagedAudioTranscribeRequest,
+  ManagedAudioTranscribeResponse,
+  MicrophonePermissionStatus
+} from '@shared/managedAudio'
 import type { ManagedSearchRequest, ManagedSearchResponse } from '@shared/managedSearch'
 import { MODEL_CAPACITY_IPC, type ModelCapacityCatalog } from '@shared/modelCapacity'
 import { MODEL_TRANSPORT_IPC, type ModelTransportBridge } from '@shared/modelTransport'
@@ -697,6 +702,12 @@ const api = {
       url: string
     ): Promise<{ body: string; contentType: string; finalUrl: string; ok: boolean; status: number }> =>
       ipcRenderer.invoke(IpcChannel.SearchWindow_FetchResource, url)
+  },
+  audio: {
+    transcribe: (input: ManagedAudioTranscribeRequest): Promise<ManagedAudioTranscribeResponse> =>
+      ipcRenderer.invoke(IpcChannel.Audio_Transcribe, input),
+    requestMicrophonePermission: (): Promise<MicrophonePermissionStatus> =>
+      ipcRenderer.invoke(IpcChannel.Audio_RequestMicrophonePermission)
   },
   webPage: {
     read: (url: string) => ipcRenderer.invoke(IpcChannel.WebPage_Read, url)
