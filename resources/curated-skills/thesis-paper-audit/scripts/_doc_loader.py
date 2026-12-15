@@ -464,6 +464,19 @@ def _load_text_like(file_path: Path, fmt: str) -> LoadedDocument:
     return doc
 
 
+_REFERENCE_HEADING = re.compile(
+    r"(?:第[一二三四五六七八九十百\d]+章\s*|\d+(?:\.\d+)*[.、]?\s*)?"
+    r"(?:参考文献(?:\s*(?:[/／]?\s*references|[（(]\s*references\s*[)）]))?"
+    r"|references|bibliography|works cited|reference list)[:：]?",
+    re.IGNORECASE,
+)
+
+
+def is_reference_heading(text: str) -> bool:
+    title = re.sub(r"^[#\s\\*]+", "", text).strip()
+    return _REFERENCE_HEADING.fullmatch(title) is not None
+
+
 def _tag_sections(doc: LoadedDocument) -> None:
     current = "body"
     for p in doc.paragraphs:
@@ -478,9 +491,7 @@ def _tag_sections(doc: LoadedDocument) -> None:
             current = "abstract_en"
             p.section_hint = current
             continue
-        if short and re.match(
-            r"^(?:参考文献|references|bibliography|works cited|reference list|\d+\.?\s*references)$", low
-        ):
+        if is_reference_heading(t):
             current = "references"
             p.section_hint = current
             continue

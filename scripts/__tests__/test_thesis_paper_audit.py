@@ -88,6 +88,31 @@ def _tbl(rows: list[list[str]], with_vertical_borders: bool = False) -> str:
 
 
 class TestThesisPaperAudit(unittest.TestCase):
+    def test_bilingual_reference_headings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paper.docx"
+            for heading in ("参考文献 References", "参考文献 / References", "参考文献（References）",
+                            "6 参考文献 References", "第六章 参考文献", "References", "6. References"):
+                with self.subTest(heading=heading):
+                    _build_minimal_docx(path, _p("Test [1] and [2].") + _p(heading, "Heading1") +
+                                        _p("[1] Chen A. Sample Study [J]. Demo Journal, 2024."))
+                    doc = load_document(str(path))
+                    self.assertEqual(doc.paragraphs[1].heading_level, 1)
+                    report = audit_citations(doc)
+                    self.assertEqual(report["metrics"]["references_parsed"], 1)
+                    missing = [f["location"] for f in report["findings"] if f["category"] == "missing_reference"]
+                    self.assertEqual(missing, ["[2]"])
+
+    def test_missing_bibliography_has_no_cascade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paper.docx"
+            for heading in ("", "参考文献 References"):
+                _build_minimal_docx(path, _p(r"参考文献示例 [1] [2] (Smith, 2020) \cite{key}") + _p(heading, "Heading1"))
+                for style in ("gb7714", "ieee", "latex", "apa"):
+                    report = audit_citations(load_document(str(path)), style=style)
+                    self.assertEqual(report["metrics"]["references_parsed"], 0)
+                    self.assertEqual([f["category"] for f in report["findings"]], ["references_missing"])
+
     def test_tail_exponent_and_chinese_boundaries(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "stats.txt"

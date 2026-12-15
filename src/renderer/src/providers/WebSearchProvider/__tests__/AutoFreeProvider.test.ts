@@ -242,6 +242,33 @@ describe('auto-free gateway stage', () => {
     vi.restoreAllMocks()
     gateway.mockReset()
   })
+  it('allows four seconds for geocoding and the forecast together before gateway fallback', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetcher = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({ results: [{ name: '上海', latitude: 31, longitude: 121 }] }))
+        .mockImplementationOnce(
+          (_, init) =>
+            new Promise((_, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new DOMException('Timeout', 'AbortError')))
+            })
+        )
+      gateway.mockResolvedValue({
+        status: 'ok',
+        sources: [{ title: 'weather', url: 'https://example.org/', excerpt: 'forecast' }]
+      })
+      const result = auto.search('上海下周天气', webSearchState, undefined, gateway)
+      await vi.advanceTimersByTimeAsync(3999)
+      expect(String(fetcher.mock.calls[1][0])).toContain('forecast_days=16')
+      expect(gateway).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await result).results[0].title).toBe('weather')
+      expect(gateway).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('prefers structured answers, then the gateway with capped results and date', async () => {
     const exa = vi.spyOn(ExaMcpProvider.prototype, 'search').mockRejectedValue(new Error('unexpected public lookup'))
     await auto.search('现在北京时间是几点', webSearchState, undefined, gateway)

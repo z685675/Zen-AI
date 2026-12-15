@@ -185,7 +185,8 @@ async function convertPrivateCopy(
   const result = await runProcess(
     path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, inputPath, outputPath, format],
-    RENDER_TIMEOUT_MS
+    RENDER_TIMEOUT_MS,
+    format
   )
   if (result.exitCode !== 0) {
     const stageMatches = [...result.stdout.matchAll(/^ZEN_OFFICE_STAGE=([a-z0-9_-]+)$/gm)]
@@ -244,39 +245,64 @@ async function findLibreOfficeExecutable() {
   return undefined
 }
 
-function runProcess(executable: string, args: string[], timeoutMs: number) {
+// DCOM hosts can outlive PowerShell. Never search for a replacement PID or kill by image name.
+async function cleanupOfficeHost(executable: string, format: ConversionFormat, stdout: string) {
+  const owned = stdout.match(/^ZEN_OFFICE_PID=(\d+),(\d+)$/m)
+  if (!owned || /^ZEN_OFFICE_EXITED=1$/m.test(stdout)) return
+  const name = { xlsx: 'EXCEL', pptx: 'POWERPNT', docx: 'WINWORD' }[format]
+  const command = String.raw`
+$ErrorActionPreference = 'Stop'
+$p = Get-Process -Id ${owned[1]}
+if ($p.ProcessName -ne '${name}' -or $p.StartTime.ToUniversalTime().Ticks -ne ${owned[2]}) { exit }
+$hostInfo = Get-CimInstance Win32_Process -Filter "ProcessId=${owned[1]}"
+if ($hostInfo.CommandLine -notmatch '(?:^|\s)[-/](automation|embedding)\b') { exit }
+$p.Refresh()
+if (!$p.HasExited -and $p.MainWindowHandle -eq 0 -and $p.StartTime.ToUniversalTime().Ticks -eq ${owned[2]}) {
+  $p.Kill()
+  [void]$p.WaitForExit(1200)
+}
+`
+  await new Promise<void>((resolve) => {
+    const cleanup = spawn(executable, ['-NoProfile', '-NonInteractive', '-Command', command], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 4000
+    })
+    cleanup.once('error', () => resolve())
+    cleanup.once('close', () => resolve())
+  })
+}
+
+function runProcess(executable: string, args: string[], timeoutMs: number, office?: ConversionFormat) {
   return new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve) => {
     const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     let settled = false
-    const finish = (exitCode: number) => {
+    let timedOut = false
+    let grace: NodeJS.Timeout | undefined
+    const finish = (code: number) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      resolve({ exitCode, stdout: stdout.trim(), stderr: stderr.trim() })
+      clearTimeout(grace)
+      const done = () => resolve({ exitCode: timedOut ? 124 : code, stdout: stdout.trim(), stderr: stderr.trim() })
+      if (office) {
+        // Keep the queue locked until the private host check finishes.
+        void cleanupOfficeHost(executable, office, stdout).then(done, done)
+      } else done()
     }
     const timer = setTimeout(() => {
+      timedOut = true
       stderr = 'Renderer timed out'
-      // COM can be started by the Windows service manager outside our child tree.
-      // Check creation time as well as PID before touching that private host.
-      const owned = stdout.match(/^ZEN_OFFICE_PID=(\d+),(\d+)$/m)
-      if (owned && args.includes('-File')) {
-        const cleanup = spawn(
-          executable,
-          [
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            '$p=Get-Process -Id ' +
-              owned[1] +
-              ' -ErrorAction SilentlyContinue; if ($p -and $p.StartTime.ToUniversalTime().Ticks -eq ' +
-              owned[2] +
-              ') { $p.Kill() }'
-          ],
-          { windowsHide: true, stdio: 'ignore', timeout: 4000 }
-        )
-        cleanup.on('error', () => undefined)
+      if (office) {
+        // Give finally a chance to release COM. Only terminate the script itself
+        // here, as an Office process may have acquired a user window.
+        grace = setTimeout(() => {
+          if (child.exitCode === null) child.kill()
+          finish(124)
+        }, 1500)
+        return
       }
       if (process.platform === 'win32' && child.pid && child.exitCode === null) {
         const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe')
@@ -328,15 +354,20 @@ $owned = $false
 $stage = 'init'
 try {
   $stage = 'com-create'
+  $started = [DateTime]::UtcNow
   try { $application = New-Object -ComObject "$prog.Application" } catch { Write-Output 'Office COM unavailable'; exit 44 }
   $stage = 'verify-host'
   $hosts = @(Get-CimInstance Win32_Process -Filter "Name='$name.exe'")
-  if ($hosts.Count -ne 1 -or $hosts[0].CommandLine -notmatch '[-/](automation|embedding)') {
+  if ($hosts.Count -ne 1 -or $hosts[0].CommandLine -notmatch '(?:^|\s)[-/](automation|embedding)\b') {
+    Write-Output 'Cannot confirm a private automation process'; exit 44
+  }
+  $privateProcess = Get-Process -Id $hosts[0].ProcessId
+  if ($privateProcess.StartTime.ToUniversalTime() -lt $started -or $privateProcess.MainWindowHandle -ne 0) {
     Write-Output 'Cannot confirm a private automation process'; exit 44
   }
   $owned = $true
-  $privateProcess = Get-Process -Id $hosts[0].ProcessId
-  Write-Output "ZEN_OFFICE_PID=$($privateProcess.Id),$($privateProcess.StartTime.ToUniversalTime().Ticks)"
+  [Console]::Out.WriteLine("ZEN_OFFICE_PID=$($privateProcess.Id),$($privateProcess.StartTime.ToUniversalTime().Ticks)")
+  [Console]::Out.Flush()
   if ($Format -eq 'xlsx') { Start-Sleep -Milliseconds 900 }
   $stage = 'configure'
   $application.AutomationSecurity = 3
@@ -371,13 +402,18 @@ try {
 } finally {
   try {
     if ($null -ne $document) {
-      if ($Format -eq 'pptx') { $document.Close() } else { $document.Close($false) }
-      [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($document)
+      try {
+        if ($Format -eq 'pptx') { $document.Close() } else { $document.Close($false) }
+      } finally {
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($document)
+      }
     }
   } finally {
     if ($null -ne $application) {
       if ($owned) {
         for ($attempt = 0; $attempt -lt 5; $attempt++) {
+          $privateProcess.Refresh()
+          if ($privateProcess.HasExited -or $privateProcess.MainWindowHandle -ne 0) { break }
           try { $application.Quit(); break } catch { Start-Sleep -Milliseconds 300 }
         }
       }
@@ -386,7 +422,7 @@ try {
       $application = $null
       [GC]::Collect()
       [GC]::WaitForPendingFinalizers()
-      if ($owned -and $privateProcess) { [void]$privateProcess.WaitForExit(1200) }
+      if ($owned -and $privateProcess.WaitForExit(1200)) { Write-Output 'ZEN_OFFICE_EXITED=1' }
     }
   }
 }

@@ -114,12 +114,19 @@ export async function reviewOfflinePage(
       changed = !second.equals(first)
       await save('after-drag', second)
     }
+    const staticVerified = errors.size === 0
+    const interactionVerified = staticVerified && drag && changed
     return {
-      verified: errors.size === 0,
+      verified: staticVerified && (!drag || interactionVerified),
+      static_render_verified: staticVerified,
+      interaction_verified: interactionVerified,
       drag_attempted: drag,
       frame_changed: changed,
       errors: [...errors],
-      warnings: drag && !changed ? ['No visual change after drag; rotation unverified'] : []
+      warnings:
+        staticVerified && drag && !changed
+          ? ['Static rendering passed; rotation unverified (no visual change after drag)']
+          : []
     }
   } finally {
     stop.removeEventListener('abort', onStop)

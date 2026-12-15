@@ -60,6 +60,8 @@ it('uses an isolated offline page, blocks dependencies and captures the drag res
   const report = await reviewOfflinePage('example.html', save)
   expect(report).toMatchObject({
     verified: false,
+    static_render_verified: false,
+    interaction_verified: false,
     errors: ['Blocked dependency: script', 'layout failed'],
     frame_changed: true
   })
@@ -89,3 +91,18 @@ it('aborts a stuck capture and releases the protocol handler', async () => {
   expect(mocks.destroy).toHaveBeenCalledTimes(1)
   expect(mocks.unhandle).toHaveBeenCalledWith('https')
 })
+
+it.each([
+  ['<canvas/>', 'first', false, false],
+  ['<canvas/>', 'second', true, true],
+  ['<svg/>', 'first', true, false]
+] as const)(
+  'separates static and interaction checks for %s with frame %s',
+  async (source, second, verified, interaction) => {
+    mocks.readFile.mockResolvedValue(source)
+    mocks.capture.mockResolvedValueOnce(frame('first')).mockResolvedValueOnce(frame(second))
+    const report = await reviewOfflinePage('example.html', vi.fn())
+    expect(report).toMatchObject({ static_render_verified: true, interaction_verified: interaction, verified })
+    if (!verified) expect(report.warnings[0]).toContain('rotation unverified')
+  }
+)

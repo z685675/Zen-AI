@@ -9,7 +9,7 @@ import BaseWebSearchProvider from './BaseWebSearchProvider'
 import ExaMcpProvider from './ExaMcpProvider'
 
 const logger = loggerService.withContext('AutoFreeProvider')
-const PRE_GATEWAY_STRUCTURED_TIMEOUT_MS = 3000
+const PRE_GATEWAY_STRUCTURED_TIMEOUT_MS = 4000
 const FALLBACK_STRUCTURED_TIMEOUT_MS = 8000
 const EXA_SEARCH_TIMEOUT_MS = 9000
 const BROWSER_SEARCH_TIMEOUT_MS = 18000
@@ -823,7 +823,7 @@ export default class AutoFreeProvider extends BaseWebSearchProvider {
       return timeResult
     }
 
-    // 2. Precision numeric structured APIs only (exchange rate + <=16-day weather), capped at 3s
+    // 2. Precision numeric structured APIs only (exchange rate + <=16-day weather), capped at 4s
     try {
       const precisionResult = await runSearchStage(
         'Precision structured search',

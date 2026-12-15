@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from _doc_loader import LoadedDocument, load_document
+from _doc_loader import LoadedDocument, is_reference_heading, load_document
 
 # Numeric citations: [1], [1,2], [1-3], [1, 3–5]
 NUMERIC_CITE_RE = re.compile(r"\[(\d+(?:\s*[-–—,，]\s*\d+)*)\]")
@@ -169,7 +169,7 @@ def _parse_reference_paragraphs(doc: LoadedDocument) -> list[RefEntry]:
         if p.section_hint != "references":
             continue
         t = p.text.strip()
-        if re.match(r"^(?:参考文献|references|bibliography|works cited|reference list|\d+\.?\s*references)$", t, re.I):
+        if is_reference_heading(t):
             continue
         for line in t.splitlines():
             line = line.strip()
@@ -384,8 +384,8 @@ def audit_citations(
                 else:
                     seen_title[nt] = ref.number or ref.index
 
-    # 2. Bidirectional reconciliation
-    if detected_style == "latex":
+    # 2. A missing bibliography cannot establish individual missing citations.
+    if refs and detected_style == "latex":
         bib_keys = {r.bib_key for r in refs if r.bib_key}
         cited_keys = set(latex_keys)
         for missing_k in sorted(cited_keys - bib_keys):
@@ -410,7 +410,7 @@ def audit_citations(
                     "Either cite it in the text or remove it from the bibliography.",
                 )
             )
-    elif detected_style in ("gb7714", "ieee"):
+    elif refs and detected_style in ("gb7714", "ieee"):
         ref_nums = {r.number if r.number is not None else r.index for r in refs}
         cited_nums = set(numeric_cites_order)
         # Missing in references
@@ -461,7 +461,7 @@ def audit_citations(
                     "Reorder bibliography entries strictly by first appearance in the main text.",
                 )
             )
-    elif detected_style == "apa":
+    elif refs and detected_style == "apa":
         ref_pairs = {(r.first_author, r.year) for r in refs if r.first_author and r.year}
         cited_pairs = {(a, y) for a, y, _ in author_year_cites}
         for a, y, raw_c in author_year_cites:
