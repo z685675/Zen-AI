@@ -11,7 +11,7 @@ import {
   curatedArchiveUrl,
   curatedCatalogUrl,
   DEFAULT_CURATED_CATALOG_URL,
-  getManagedSkillGateway,
+  type ManagedSkillGateway,
   officialRepos,
   parseSkillSource,
   type SkillFetchAuth,
@@ -242,14 +242,9 @@ export class SkillDiscoveryService {
     return results.flatMap((row) => (row.status === 'fulfilled' ? row.value : []))
   }
   private catalogAuth?: SkillFetchAuth
-  private lastGatewayVersion = -1
+  constructor(private readonly gateway?: ManagedSkillGateway) {}
   private async curated() {
-    const { gateway, version } = getManagedSkillGateway()
-    if (this.lastGatewayVersion !== version) {
-      this.lastGatewayVersion = version
-      this.selection = undefined
-      this.catalogAuth = undefined
-    }
+    const gateway = this.gateway
     if (this.selection && this.selection.until > Date.now()) return this.selection.items
     const explicit = process.env.ZEN_SKILL_CATALOG_URL?.trim()
     if (!explicit && gateway?.baseURL && gateway.apiKey) {
@@ -359,3 +354,15 @@ export class SkillDiscoveryService {
   }
 }
 export const skillDiscovery = new SkillDiscoveryService()
+
+// Each runtime owns its managedSearch object. Never share a verified listing across runtimes.
+const sessions = new WeakMap<ManagedSkillGateway, SkillDiscoveryService>()
+export function discoveryFor(gateway?: ManagedSkillGateway) {
+  if (!gateway) return skillDiscovery
+  let service = sessions.get(gateway)
+  if (!service) {
+    service = new SkillDiscoveryService(gateway)
+    sessions.set(gateway, service)
+  }
+  return service
+}

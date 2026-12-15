@@ -5,7 +5,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { getDataPath } from '@main/utils'
 
 import { confirmSkillInstall } from '../services/agents/services/opencode/fileApproval'
-import { skillDiscovery } from '../services/agents/skills/SkillDiscoveryService'
+import { discoveryFor } from '../services/agents/skills/SkillDiscoveryService'
 import { skillService } from '../services/agents/skills/SkillService'
 import { parseSkillSource } from '../services/agents/skills/skillSource'
 
@@ -48,8 +48,10 @@ export async function readBundle(args: Record<string, unknown>, access: Access) 
 export async function installSkill(
   args: Record<string, unknown>,
   access: Access,
-  signal = new AbortController().signal
+  signal = new AbortController().signal,
+  gateway?: Parameters<typeof discoveryFor>[0]
 ) {
+  const skillDiscovery = discoveryFor(gateway)
   if (
     typeof args.install_source !== 'string' ||
     typeof args.reason !== 'string' ||
@@ -66,7 +68,10 @@ export async function installSkill(
   if (!(await confirmSkillInstall({ ...source, url: listing?.url ?? source.url }, args.reason, signal)))
     throw new Error('Skill installation declined or timed out. Do not retry.')
   signal.throwIfAborted()
-  const result = await skillService.install({ installSource: source.id, enableImmediately: true, signal })
+  const result = await skillService.install(
+    { installSource: source.id, enableImmediately: true, signal },
+    skillDiscovery
+  )
   const installed_skills: Array<{
     name: string
     folder_name: string

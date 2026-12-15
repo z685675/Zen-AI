@@ -1,9 +1,11 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import { managedApiFetch } from '@main/services/modelTransport/apiFetch'
 import type { ManagedSearch } from '@main/services/managedWebSearch'
+import { managedApiFetch } from '@main/services/modelTransport/apiFetch'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
+
+import { readAudioResponse } from '../services/readAudioResponse'
 
 const MAX_CLIENT_AUDIO_BYTES = 100 * 1024 * 1024
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -128,11 +130,7 @@ export async function transcribeAssistantAudio(
     credentials: 'omit'
   })
 
-  const rawText = await response.text()
-  if (Buffer.byteLength(rawText, 'utf8') > MAX_RESPONSE_BYTES) {
-    throw new Error('Transcription response exceeded size limit')
-  }
-
+  const rawText = await readAudioResponse(response, MAX_RESPONSE_BYTES)
   let payload: Record<string, unknown> | undefined
   try {
     payload = JSON.parse(rawText) as Record<string, unknown>

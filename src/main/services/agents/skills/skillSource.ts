@@ -111,33 +111,10 @@ let directSkillSession: Promise<Electron.Session> | undefined
 export type SkillFetchAuth = { apiKey: string }
 export type ManagedSkillGateway = { baseURL: string; apiKey: string }
 
-let activeManagedSkillGateway: ManagedSkillGateway | undefined
-let activeManagedSkillGatewayVersion = 0
-
-export function setManagedSkillGateway(gateway?: ManagedSkillGateway) {
-  if (
-    activeManagedSkillGateway?.baseURL === gateway?.baseURL &&
-    activeManagedSkillGateway?.apiKey === gateway?.apiKey
-  ) {
-    return
-  }
-  activeManagedSkillGateway = gateway
-  activeManagedSkillGatewayVersion++
-}
-
-export function getManagedSkillGateway() {
-  return { gateway: activeManagedSkillGateway, version: activeManagedSkillGatewayVersion }
-}
-
-export async function skillBytes(
-  url: string,
-  limit: number,
-  signal: AbortSignal,
-  direct = false,
-  auth?: SkillFetchAuth
-) {
+async function skillBytes(url: string, limit: number, signal: AbortSignal, direct = false, auth?: SkillFetchAuth) {
   signal.throwIfAborted()
   const headers: Record<string, string> = { 'User-Agent': 'Zen-AI' }
+  if (new URL(url).origin === trustedArchiveOrigin) auth = undefined
   if (auth?.apiKey) headers.Authorization = 'Bearer ' + auth.apiKey
   let response: Response
   if (auth?.apiKey) {
@@ -207,13 +184,9 @@ export async function downloadSkill(
   const fetchZip = (url: string) => skillBytes(url, 64 * 1024 * 1024, signal)
   if (source.kind === 'curated-archive') {
     if (!listing) throw new Error('Unverified curated listing')
-    const bytes = await skillBytes(
-      curatedArchiveUrl(listing.url, listing.catalog),
-      64 * 1024 * 1024,
-      signal,
-      !listing.auth,
-      listing.auth
-    )
+    const url = curatedArchiveUrl(listing.url, listing.catalog)
+    const auth = new URL(url).origin === listing.catalog.origin ? listing.auth : undefined
+    const bytes = await skillBytes(url, 64 * 1024 * 1024, signal, !auth, auth)
     if (createHash('sha256').update(bytes).digest('hex') !== source.digest)
       throw new Error('Curated ZIP SHA-256 verification failed')
     return bytes

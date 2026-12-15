@@ -1,5 +1,5 @@
 import { loggerService } from '@logger'
-import type { FileMetadata } from '@renderer/types'
+import { FILE_TYPE, type FileMetadata } from '@renderer/types'
 import { getFileExtension, isSupportedFile } from '@renderer/utils'
 
 const logger = loggerService.withContext('PasteService')
@@ -61,23 +61,50 @@ export const handlePaste = async (
     if (event.clipboardData?.files && event.clipboardData.files.length > 0) {
       event.preventDefault()
       const extensionSet = new Set(supportExts)
+      // Snapshot handles synchronously and only start reads we will consume.
+      const clipboardEntries = Array.from(event.clipboardData.files, (file) => ({
+        file,
+        filePath: window.api.file.getPathForFile(file)
+      }))
       try {
-        for (const file of event.clipboardData.files) {
-          // 使用新的API获取文件路径
-          const filePath = window.api.file.getPathForFile(file)
-
+        for (const { file, filePath } of clipboardEntries) {
           // 如果没有路径，可能是剪贴板中的图像数据
           if (!filePath) {
             // 图像生成也支持图像编辑
-            if (file.type.startsWith('image/') && supportExts.includes(getFileExtension(file.name))) {
-              const tempFilePath = await window.api.file.createTempFile(file.name)
-              const arrayBuffer = await file.arrayBuffer()
+            if (file.type.startsWith('image/') && extensionSet.has(getFileExtension(file.name))) {
+              let arrayBuffer: ArrayBuffer
+              try {
+                arrayBuffer = await file.arrayBuffer()
+              } catch (error) {
+                logger.warn('Cannot read clipboard image', error as Error)
+                if (t) window.toast.error(t('chat.input.file_error'))
+                continue
+              }
               const uint8Array = new Uint8Array(arrayBuffer)
+              if (uint8Array.byteLength === 0) {
+                logger.warn('Pasted clipboard image is empty, ignoring:', {
+                  name: file.name,
+                  type: file.type,
+                  size: file.size
+                })
+                if (t) {
+                  window.toast.error(t('chat.input.file_error'))
+                }
+                continue
+              }
+              const tempFilePath = await window.api.file.createTempFile(file.name)
               await window.api.file.write(tempFilePath, uint8Array)
               const selectedFile = await window.api.file.get(tempFilePath)
-              if (selectedFile) {
+              if (selectedFile && selectedFile.size > 0) {
                 setFiles((prevFiles) => [...prevFiles, selectedFile])
                 break
+              }
+              logger.warn('Pasted clipboard image temp file is empty, ignoring:', {
+                tempFilePath,
+                size: selectedFile?.size
+              })
+              if (t) {
+                window.toast.error(t('chat.input.file_error'))
               }
             } else {
               if (t) {
@@ -91,6 +118,13 @@ export const handlePaste = async (
           if (await isSupportedFile(filePath, extensionSet)) {
             const selectedFile = await window.api.file.get(filePath)
             if (selectedFile) {
+              if (selectedFile.type === FILE_TYPE.IMAGE && selectedFile.size === 0) {
+                logger.warn('Pasted image file is empty, ignoring:', { filePath })
+                if (t) {
+                  window.toast.error(t('chat.input.file_error'))
+                }
+                continue
+              }
               setFiles((prevFiles) => [...prevFiles, selectedFile])
             }
           } else {

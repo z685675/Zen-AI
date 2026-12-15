@@ -92,7 +92,7 @@ const persistedReducer = persistReducer(
   {
     key: APP_PERSIST_KEY,
     storage: primaryStoreWindow ? storage : readOnlyPersistStorage(storage),
-    version: 229,
+    version: 230,
     blacklist: persistenceBlacklist,
     migrate
   },

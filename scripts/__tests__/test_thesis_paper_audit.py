@@ -7,6 +7,8 @@ import math
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import time
 import zipfile
 from pathlib import Path
 
@@ -86,6 +88,55 @@ def _tbl(rows: list[list[str]], with_vertical_borders: bool = False) -> str:
 
 
 class TestThesisPaperAudit(unittest.TestCase):
+    def test_tail_exponent_and_chinese_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stats.txt"
+            for statement in ("one-tailed z = 1.75, p = .0401", "单尾z = 1.75, p = .0401",
+                              "z = 4.42, p = 1e-5", "z = 3.68, p = 2.3×10⁻⁴"):
+                path.write_text(statement, encoding="utf8")
+                result = audit_data_stats(load_document(str(path)))
+                self.assertEqual(result["metrics"]["statistical_tests_checked"], 1)
+                self.assertEqual(result["findings"], [], statement)
+            path.write_text("检验结果t(20) = 3.2, p = .6", encoding="utf8")
+            self.assertEqual(audit_data_stats(load_document(str(path)))["findings"][0]["severity"], "P0")
+            path.write_text("z = 1.75, p = .0401", encoding="utf8")
+            self.assertEqual(audit_data_stats(load_document(str(path)))["findings"][0]["severity"], "P2")
+
+    def test_docx_budgets_and_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "merged.docx"
+            _build_minimal_docx(path, _p("Hello") + '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>')
+            warnings = str(load_document(str(path)).to_summary()["warnings"])
+            for token in ("Merged", "headers", "footers", "comments"):
+                self.assertIn(token, warnings)
+            for key in ("MAX_XML_PART", "MAX_XML_TOTAL"):
+                with patch("_doc_loader." + key, 20), self.assertRaises(ValueError):
+                    load_document(str(path))
+
+    def test_online_verification_is_bounded_and_doi_first(self):
+        from audit_citations import RefEntry
+        from _doc_loader import LoadedDocument
+        doc = LoadedDocument("local", "txt", "en")
+        for n in (-1, 0, 101):
+            with self.assertRaises(ValueError):
+                audit_citations(doc, verify_online=True, max_online=n)
+        refs = [RefEntry(1, "one", title="Example public title"), RefEntry(2, "two", doi="10.1234/demo")]
+        with patch("audit_citations._parse_reference_paragraphs", return_value=refs), \
+                patch("audit_citations._fetch_json", return_value=None) as fetch:
+            result = audit_citations(doc, verify_online=True, max_online=1)
+            self.assertEqual(result["online_metadata_scope"], ["Crossref: DOI"])
+            self.assertIn("crossref", fetch.call_args.args[0])
+            fetch.side_effect = lambda *_: time.sleep(0.1)
+            self.assertTrue(audit_citations(doc, verify_online=True, online_budget=0.01)["online_budget_expired"])
+
+    def test_similarity_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("a.txt", "b.txt"):
+                (Path(tmp) / name).write_text("First paragraph.\n\nSecond paragraph.", encoding="utf8")
+            for key in ("MAX_DOCUMENTS", "MAX_PARAGRAPHS", "MAX_CHARACTERS", "MAX_PARAGRAPH_PAIRS"):
+                with patch("audit_similarity." + key, 1), self.assertRaises(ValueError, msg=key):
+                    run_similarity_audit(tmp)
+
     def test_pure_python_stat_distributions_accuracy(self) -> None:
         # Reference values verified against standard statistical tables / SciPy
         self.assertAlmostEqual(normal_two_tailed_p(1.96), 0.0499958, places=5)

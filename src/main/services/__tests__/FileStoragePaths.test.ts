@@ -68,3 +68,10 @@ describe('deliverable path checks and guarded opening', () => {
     await expect(fileStorage.openPath(event, file)).rejects.toThrow('No associated application')
   })
 })
+
+it('rejects empty images before lookup of any duplicate', async () => {
+  vi.mocked(fs.promises.stat).mockResolvedValueOnce({ size: 0 } as fs.Stats)
+  await expect(
+    fileStorage.uploadFile(event, { path: 'empty.png' } as Parameters<typeof fileStorage.uploadFile>[1])
+  ).rejects.toThrow('empty')
+})

@@ -69,6 +69,7 @@ import { initialState as llmInitialState, moveProvider } from './llm'
 import { mcpSlice } from './mcp'
 import { resetDefaultAssistantRequestOverrides } from './migrations/defaultAssistantRequestOverrides'
 import { enableDefaultChatSearch } from './migrations/defaultChatSearch'
+import { addDefaultChatWorkspaceGuidance } from './migrations/defaultChatWorkspaceGuidance'
 import { initialState as notesInitialState } from './note'
 import { defaultActionItems } from './selectionStore'
 import { initialState as settingsInitialState } from './settings'
@@ -3840,7 +3841,8 @@ const migrateConfig = {
       return state
     }
   },
-  '229': (state: RootState) => enableDefaultChatSearch(state)
+  '229': (state: RootState) => enableDefaultChatSearch(state),
+  '230': (state: RootState) => addDefaultChatWorkspaceGuidance(state)
 }
 
 // 注意：添加新迁移时，记得同时更新 persistReducer

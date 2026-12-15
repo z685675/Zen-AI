@@ -16,6 +16,10 @@ on:
         required: true
         type: string
 
+concurrency:
+  group: zen-release-downloads
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -91,5 +95,5 @@ jobs:
           RELEASE_ASSETS_DIR: release-assets
           RELEASE_TAG: ${{ steps.release-tag.outputs.tag }}
           UPLOAD_PARALLEL_JOBS: '4'
-          KEEP_RELEASES: '1'
+          KEEP_RELEASES: '2'
         run: bash scripts/upload-release-assets.sh

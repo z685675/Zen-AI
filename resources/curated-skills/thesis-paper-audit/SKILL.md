@@ -11,7 +11,7 @@ tags: [academic, thesis, paper, audit, review, citation, plagiarism, statistics,
 ## 零妥协原则与隐私边界
 
 1. **先跑脚本、后下结论**：凡涉及格式排版、图表编号、引文对账、算术/统计复算、文本重合度，**必须先运行 `scripts/` 下的确定性 Python 审计脚本**，禁止凭肉眼猜测伪造问题或漏报硬伤。
-2. **未发表手稿保密**：未获用户明确同意，禁止将论文正文大段原文发送到任何外部接口。在线引文验真（`--verify-online`）**仅**提取公开文献的标题、DOI、年份与第一作者去 Crossref / OpenAlex 核验。
+2. **未发表手稿保密**：未获用户明确同意，禁止将论文正文大段原文发送到任何外部接口。在线核验前须征得用户同意并确认文献已公开。优先向 Crossref 发送 DOI，仅在缺少 DOI 时向 OpenAlex 发送参考文献标题（最多 160 字符）。默认最多 30 条，总预算 45 秒。
 3. **查重边界诚实告知**：本地脚本可精准完成**单篇自重复检测**与**课题组/历届论文文件夹互查**，必要时对疑似段落做公开源抽检，但**绝不冒充知网（CNKI）、万方、维普或 Turnitin/iThenticate 官方查重率**，交付报告中必须显式声明范围。
 4. **绝不擅改原稿数据**：所有修改意见以新副本（Word 原生批注/修订）和审核报告形式交付，原始实验数据、统计结论与作者原稿保持原样。
 
@@ -25,7 +25,7 @@ tags: [academic, thesis, paper, audit, review, citation, plagiarism, statistics,
 全部脚本仅依赖内置 Python 标准库与预装 `python-docx` / `pymupdf` / `pypdf` / `requests`，无需额外装包：
 
 1. **格式与排版 XML 体检**：
-   `scripts/audit_format.py <paper_path> --lang auto [--style gb7714|apa|ieee] [--rules rules.json] --json format_report.json`
+   `scripts/audit_format.py <paper_path> --lang auto [--rules rules.json] --json format_report.json`
    检查标题跳级与编号断层、图表编号连贯性与正文交叉引用断链、Word 三线表边框、正文字体/字号/行距突变、中英文摘要/关键词、标点混用与残留占位符（`TBD`/`XXX`/`待补充`）。
 2. **引文双向核对与防假文献验真**：
    `scripts/audit_citations.py <paper_path> [--bib refs.bib] --style auto [--verify-online] --json citation_report.json`

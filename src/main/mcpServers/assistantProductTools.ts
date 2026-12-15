@@ -174,17 +174,16 @@ export async function callAssistantProductTool(
   signal?.throwIfAborted()
   if (name === 'search_skills') {
     if (options.allowedTools && !options.allowedTools.includes(name)) throw new Error('Skill discovery unavailable')
-    return (await import('../services/agents/skills/SkillDiscoveryService')).skillDiscovery.search(
-      args.query,
-      args.limit
-    )
+    return (await import('../services/agents/skills/SkillDiscoveryService'))
+      .discoveryFor(options.managedSearch)
+      .search(args.query, args.limit)
   }
   if (INSTALL_SKILL_TOOLS.some((tool) => tool.name === name)) {
     if (!options.skillAccess || options.readOnly || options.allowedTools)
       throw new Error('Skill installation requires interactive Build mode')
     const { installSkill, readBundle } = await import('./assistantSkillTools')
     return name === 'install_skill'
-      ? installSkill(args, options.skillAccess, signal)
+      ? installSkill(args, options.skillAccess, signal, options.managedSearch)
       : readBundle(args, options.skillAccess)
   }
   if (PREFERENCE_TOOLS.some((tool) => tool.name === name)) {

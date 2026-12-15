@@ -359,13 +359,16 @@ function isUnsupportedWeatherHorizon(query: string): boolean {
   ) {
     return true
   }
-  const daysMatch = query.match(/(?:未来|近|接下来)?\s*(\d{2,3})\s*(?:天|日|\s*days?)/i)
+  const daysMatch = query
+    .replace(/\d{1,2}月\d{1,2}[日号]?/gu, '')
+    .match(/(?:未来|近|接下来)?\s*(\d{2,3})\s*(?:天|日|\s*days?)/i)
   if (daysMatch && Number(daysMatch[1]) > 16) return true
   if (/(?:未来\s*一?\s*个?月|下个月|30天|40天|next\s+month)/i.test(query)) return true
   return false
 }
 
 function resolveRequestedForecastDays(query: string): number {
+  if (query.includes('大后天') && !/(?:周|星期|未来|\d+月)/u.test(query)) return 4
   if (
     /(?:下(?:一)?(?:个)?(?:周|星期|礼拜)|本(?:周|星期|礼拜)|这(?:一)?(?:周|星期|礼拜)|周末|一周|两周|半个月|未来\s*\d+\s*(?:天|日)|近\s*\d+\s*(?:天|日)|\d+\s*(?:天|日)\s*(?:的)?(?:天气|预报)|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]?|next\s+week|this\s+week|weekend|\d+\s*-?\s*days?)/i.test(
       query
@@ -377,7 +380,11 @@ function resolveRequestedForecastDays(query: string): number {
 }
 
 export function extractWeatherLocation(query: string): string | undefined {
-  const normalized = query.trim()
+  if (/\b(?:sales|revenue|market)\s+forecast\b/i.test(query)) return undefined
+  const normalized = query
+    .trim()
+    .replace(/^(?:请问|请查询|帮我查询|查询|查看|请|帮我|今天|明天|大后天|后天)+\s*/u, '')
+    .replace(/未来(?:一|两|二)周的?/gu, '')
 
   const chinesePatterns = [
     /(?:请|帮我|麻烦|问下|想知道|看看)?(?:查询|查一下|查看|搜索|告诉我)?\s*([\p{Script=Han}]{2,12}?)(?=(?:下(?:一)?(?:个)?(?:周|星期|礼拜)|本(?:周|星期|礼拜)|这(?:一)?(?:周|星期|礼拜)|周末|未来\s*\d*\s*(?:个)?(?:小时|天|日|周)|最近\s*\d*\s*(?:个)?(?:小时|天|日|周)|近\s*\d+\s*(?:个)?(?:小时|天|日|周)|今天|今日|明天|明日|后天|大后天|今晚|接下来|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]?|的)?\s*(?:天气|气温|降雨|降水|会下雨|冷不冷|热不热))/u,
@@ -388,13 +395,15 @@ export function extractWeatherLocation(query: string): string | undefined {
     const location = match?.[1]
       ?.replace(/^(?:请|帮我|麻烦|问下|想知道|看看|查询|查一下|查看|搜索|告诉我)+/u, '')
       .replace(WEATHER_TIME_TAIL_RE, '')
-      .replace(/(?:的|市|区)$/u, '')
+      .replace(/的$/u, '')
+      .replace(/^(?:.+?省)?[^省市区]+市(?=.{2,}区$)/u, '')
+      .replace(/市$/u, '')
       .trim()
     if (location && location.length >= 2 && !WEATHER_NON_LOCATIONS.has(location)) return location
   }
 
   const englishMatch = normalized.match(
-    /\b(?:weather|forecast)\s+(?:in|for)\s+([a-z][a-z .'-]{1,40}?)(?=\s+(?:next\s+week|this\s+week|weekend|tomorrow|today|next\s+\d+\s+days?|\d+-?day|forecast)\b|[?,!.]|$)/i
+    /\b(?:weather|forecast)\s+(?:in|for)\s+(\p{L}[\p{L} .'-]{1,40}?)(?=\s+(?:next\s+week|this\s+week|weekend|tomorrow|today|next\s+\d+\s+days?|\d+-?day|forecast)\b|[?,!]|\.(?:\s*$)|$)/iu
   )
   const enLoc = englishMatch?.[1]?.trim()
   if (enLoc) return enLoc
@@ -438,6 +447,11 @@ async function searchWeather(query: string, signal?: AbortSignal): Promise<WebSe
   )
 
   const forecast = await fetchStructuredJson<OpenMeteoForecastResponse>(forecastUrl.toString(), signal)
+  const validCurrent = Object.values(forecast.current ?? {}).some(Number.isFinite)
+  const validDaily = forecast.daily?.time?.some((_, index) =>
+    Object.values(forecast.daily ?? {}).some((values) => Number.isFinite(values[index]))
+  )
+  if (!validCurrent && !validDaily) return undefined
   const dailyLines = (forecast.daily?.time ?? []).slice(0, forecastDays).map((date, index) => {
     const weekday = formatWeekdayLabel(date)
     const max = forecast.daily?.temperature_2m_max?.[index]
@@ -835,11 +849,14 @@ export default class AutoFreeProvider extends BaseWebSearchProvider {
         if (result.status === 'ok') {
           const response = {
             query,
-            results: result.sources.slice(0, count).map(({ title, url, excerpt, published }) => ({
-              title,
-              url,
-              content: [excerpt, published].filter(Boolean).join('\n') || title
-            }))
+            results: result.sources
+              .filter((item) => item.excerpt?.trim())
+              .slice(0, count)
+              .map(({ title, url, excerpt, published }) => ({
+                title,
+                url,
+                content: [excerpt, published].filter(Boolean).join('\n') || title
+              }))
           }
           if (response.results.length) return response
         }

@@ -21,7 +21,7 @@ RELEASE_ASSETS_DIR="$(required_env RELEASE_ASSETS_DIR)"
 PORT="$(printf '%s' "${ALI_SSH_PORT:-22}" | tr -d '\r\n')"
 SOURCE_DIR="${RELEASE_ASSETS_DIR%/}"
 PARALLEL_JOBS="$(printf '%s' "${UPLOAD_PARALLEL_JOBS:-4}" | tr -d '\r\n')"
-KEEP_RELEASES="$(printf '%s' "${KEEP_RELEASES:-1}" | tr -d '\r\n')"
+KEEP_RELEASES="$(printf '%s' "${KEEP_RELEASES:-2}" | tr -d '\r\n')"
 RELEASE_VERSION="$(printf '%s' "${RELEASE_TAG:-}" | tr -d '\r\n' | sed 's/^v//')"
 
 if [[ ! -d "$SOURCE_DIR" ]]; then
@@ -209,29 +209,32 @@ ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "$ALI_DEPLOY_PATH" "$RELEASE_VERSI
 set -euo pipefail
 DEPLOY_DIR="$1"
 CURRENT_VERSION="$2"
-KEEP_COUNT="${3:-1}"
+KEEP_COUNT="${3:-2}"
 
 cd "$DEPLOY_DIR"
 rmdir .rsync-partial 2>/dev/null || true
 
-if [[ -z "$CURRENT_VERSION" ]] || ! [[ "$KEEP_COUNT" =~ ^[0-9]+$ ]] || (( KEEP_COUNT < 1 )); then
+if ! [[ "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! [[ "$KEEP_COUNT" =~ ^[0-9]+$ ]] || (( KEEP_COUNT < 2 )); then
   exit 0
 fi
 
 # Collect unique installer versions present on disk (excluding Python runtime zips & metadata).
 mapfile -t versions < <(
   find . -maxdepth 1 -type f -printf '%f\n' \
-    | sed -nE 's/^Zen[- .]AI-([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?)-(macos|windows)-.*$/\1/p' \
+    | sed -nE 's/^Zen[- .]AI-([0-9]+\.[0-9]+\.[0-9]+)-(macos|windows)-.*$/\1/p' \
     | sort -uV
 )
 
+older_release() {
+  [[ "$1" != "$CURRENT_VERSION" && "$(printf '%s\n' "$1" "$CURRENT_VERSION" | sort -V | head -n 1)" == "$1" ]]
+}
 keep_set=("$CURRENT_VERSION")
 if (( KEEP_COUNT > 1 )); then
   # Keep the newest (KEEP_COUNT - 1) additional versions besides CURRENT_VERSION.
   needed=$((KEEP_COUNT - 1))
   for (( idx=${#versions[@]}-1; idx>=0 && needed>0; idx-- )); do
     v="${versions[$idx]}"
-    if [[ "$v" != "$CURRENT_VERSION" ]]; then
+    if older_release "$v"; then
       keep_set+=("$v")
       needed=$((needed - 1))
     fi
@@ -239,6 +242,7 @@ if (( KEEP_COUNT > 1 )); then
 fi
 
 for v in "${versions[@]}"; do
+  older_release "$v" || continue
   should_keep=0
   for kv in "${keep_set[@]}"; do
     if [[ "$v" == "$kv" ]]; then
@@ -248,7 +252,7 @@ for v in "${versions[@]}"; do
   done
   if (( should_keep == 0 )); then
     echo "[prune] removing old installer version ${v}"
-    rm -f "Zen-AI-${v}-"* "Zen AI-${v}-"* "Zen.AI-${v}-"*
+    rm -f -- "Zen-AI-${v}-"{macos,windows}-* "Zen AI-${v}-"{macos,windows}-* "Zen.AI-${v}-"{macos,windows}-*
   fi
 done
 

@@ -348,16 +348,21 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.enableQuickPanel, enableRootMenuTrigger])
 
+  const composing = useRef(false)
+  const pendingTranscript = useRef<string[]>([])
   const handleVoiceTranscribed = useCallback(
     (transcribed: string) => {
+      if (composing.current) {
+        pendingTranscript.current.push(transcribed)
+        return
+      }
       const cleaned = transcribed.trim()
       if (!cleaned) return
       const textarea = textareaRef.current?.resizableTextArea?.textArea
       const current = textarea ? textarea.value : textRef.current
       const start = textarea ? (textarea.selectionStart ?? current.length) : current.length
-      const end = textarea ? (textarea.selectionEnd ?? start) : current.length
       const before = current.slice(0, start)
-      const after = current.slice(end)
+      const after = current.slice(start)
       const needsLeadingSpace = /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(cleaned)
       const insertion = needsLeadingSpace ? ` ${cleaned}` : cleaned
       const nextText = `${before}${insertion}${after}`
@@ -376,7 +381,12 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (voice.status === 'recording' && event.key === 'Escape') {
+      if (
+        (voice.status === 'recording' || voice.status === 'starting') &&
+        event.key === 'Escape' &&
+        !event.nativeEvent.isComposing &&
+        !composing.current
+      ) {
         event.preventDefault()
         event.stopPropagation()
         voice.cancelRecording()
@@ -392,7 +402,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
         !event.nativeEvent.isComposing
       ) {
         event.preventDefault()
-        voice.toggleRecording()
+        if (!event.repeat && !event.nativeEvent.repeat && !composing.current) voice.toggleRecording()
         return
       }
       if (attachmentMatches.length && !event.nativeEvent.isComposing) {
@@ -843,6 +853,20 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             ref={textareaRef}
             value={text}
             onChange={handleTextareaChange}
+            onCompositionStart={() => {
+              composing.current = true
+            }}
+            onCompositionEnd={() => {
+              composing.current = false
+              if (pendingTranscript.current.length)
+                setTimeoutTimer(
+                  'voiceInsert',
+                  () => {
+                    handleVoiceTranscribed(pendingTranscript.current.splice(0).join(' '))
+                  },
+                  0
+                )
+            }}
             onKeyDown={handleKeyDown}
             onPaste={(e) => handlePaste(e.nativeEvent)}
             onFocus={handleFocus}
@@ -884,7 +908,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             <LeftSection>{leftToolbar}</LeftSection>
             <RightSection>
               {rightToolbar}
-              {voice.gatewayAvailable && (
+              {(voice.gatewayAvailable || voice.status !== 'idle') && (
                 <VoiceInputButton
                   status={voice.status}
                   elapsedSec={voice.elapsedSec}

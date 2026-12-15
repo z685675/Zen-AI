@@ -57,6 +57,7 @@ import { NOT_SUPPORT_API_KEY_PROVIDER_TYPES, NOT_SUPPORT_API_KEY_PROVIDERS } fro
 import { getUsageCacheStats } from '@renderer/utils/usage'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { DIAGNOSTIC_OPERATION_HEADER, TOPIC_NAMING_REQUEST_HEADERS } from '@shared/diagnostics'
+import { parseDataUrl } from '@shared/utils'
 import { formatApiHost } from '@shared/utils/api'
 import { getModelDailyQuotaErrorKind, MODEL_DAILY_QUOTA_MESSAGE_KEYS } from '@shared/utils/modelDailyQuota'
 import { ModelDailyQuotaTask, shouldShowModelDailyQuotaNotice } from '@shared/utils/modelDailyQuotaTurn'
@@ -280,12 +281,22 @@ async function describeImagesForCheckpoint(
       let fingerprint: string
       let thumbnailSource: string | undefined
       if (file) {
+        if (typeof file.size === 'number' && file.size <= 0) {
+          continue
+        }
         const ext = file.ext.startsWith('.') ? file.ext : `.${file.ext}`
         const image = await window.api.file.base64Image(file.id + ext)
+        if (!image?.base64?.trim()) {
+          continue
+        }
         part = { type: 'image', image: image.base64, mediaType: image.mime }
         fingerprint = `${image.mime}:${image.base64}`
         thumbnailSource = image.data
       } else if (imageBlock.url) {
+        const parsed = parseDataUrl(imageBlock.url)
+        if (parsed?.isBase64 && !parsed.data?.trim()) {
+          continue
+        }
         part = { type: 'image', image: imageBlock.url }
         fingerprint = imageBlock.url
         thumbnailSource = imageBlock.url
@@ -1704,8 +1715,14 @@ async function collectImagesFromMessages(userMessage: Message, assistantMessage?
   // 收集用户消息中的图像
   for (const block of imageBlocks) {
     if (block.file) {
+      if (typeof block.file.size === 'number' && block.file.size <= 0) {
+        continue
+      }
       try {
-        const { data } = await window.api.file.base64Image(FileManager.getStorageFileName(block.file))
+        const { base64, data } = await window.api.file.base64Image(FileManager.getStorageFileName(block.file))
+        if (!base64?.trim()) {
+          continue
+        }
         images.push(data)
       } catch (error) {
         logger.error('Failed to load user image file, image will be excluded:', {
@@ -1714,6 +1731,10 @@ async function collectImagesFromMessages(userMessage: Message, assistantMessage?
         })
       }
     } else if (block.url) {
+      const parsed = parseDataUrl(block.url)
+      if (parsed?.isBase64 && !parsed.data?.trim()) {
+        continue
+      }
       images.push(block.url)
     }
   }
@@ -1721,8 +1742,14 @@ async function collectImagesFromMessages(userMessage: Message, assistantMessage?
   // 收集助手消息中的图像（用于继续编辑生成的图像）
   for (const block of assistantImageBlocks) {
     if (block.file) {
+      if (typeof block.file.size === 'number' && block.file.size <= 0) {
+        continue
+      }
       try {
-        const { data } = await window.api.file.base64Image(FileManager.getStorageFileName(block.file))
+        const { base64, data } = await window.api.file.base64Image(FileManager.getStorageFileName(block.file))
+        if (!base64?.trim()) {
+          continue
+        }
         images.push(data)
       } catch (error) {
         logger.error('Failed to load assistant image file, image will be excluded:', {
@@ -1731,6 +1758,10 @@ async function collectImagesFromMessages(userMessage: Message, assistantMessage?
         })
       }
     } else if (block.url) {
+      const parsed = parseDataUrl(block.url)
+      if (parsed?.isBase64 && !parsed.data?.trim()) {
+        continue
+      }
       images.push(block.url)
     }
   }

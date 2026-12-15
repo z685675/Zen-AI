@@ -261,12 +261,24 @@ def _extract_docx_table(tbl_el: ET.Element, idx: int) -> TableInfo:
     return TableInfo(index=idx, rows=rows, borders=borders)
 
 
+MAX_XML_PART = 16 * 1024 * 1024
+MAX_XML_TOTAL = 48 * 1024 * 1024
+
+
 def _load_docx(file_path: Path) -> LoadedDocument:
     paragraphs: list[ParagraphInfo] = []
     tables: list[TableInfo] = []
     warnings: list[str] = []
 
     with zipfile.ZipFile(file_path, "r") as zf:
+        xml_parts = [part for part in zf.infolist() if part.filename.lower().endswith((".xml", ".rels"))]
+        if any(part.file_size > MAX_XML_PART for part in xml_parts) or sum(
+            part.file_size for part in xml_parts
+        ) > MAX_XML_TOTAL:
+            raise ValueError("DOCX XML exceeds decompression budget")
+        if len({part.filename for part in xml_parts}) != len(xml_parts):
+            raise ValueError("DOCX has duplicate XML parts")
+        warnings.append("Body only: headers, footers and comments are not audited.")
         style_map: dict[str, str] = {}
         if "word/styles.xml" in zf.namelist():
             try:
@@ -286,6 +298,10 @@ def _load_docx(file_path: Path) -> LoadedDocument:
         if body is None:
             raise ValueError("Invalid DOCX: missing w:body")
 
+        if any(node.tag in {W + "gridSpan", W + "vMerge", W + "hMerge"} for node in body.iter()):
+            warnings.append("Merged cells: table column alignment and totals require manual review.")
+        if any(node.tag in {W + "ins", W + "del", W + "moveFrom", W + "moveTo"} for node in body.iter()):
+            warnings.append("Tracked changes present: confirm the intended revision view before review.")
         p_idx = 0
         t_idx = 0
         last_nonempty_p = ""
@@ -495,7 +511,7 @@ def load_document(path_str: str) -> LoadedDocument:
     raise ValueError(f"Unsupported document extension '{ext}'. Supported: .docx, .pdf, .tex, .md, .txt")
 
 
-def iter_supported_documents(target: str) -> list[Path]:
+def iter_supported_documents(target: str, limit: int = 50) -> list[Path]:
     p = Path(target)
     exts = {".docx", ".pdf", ".tex", ".md", ".txt"}
     if p.is_file():
@@ -508,6 +524,8 @@ def iter_supported_documents(target: str) -> list[Path]:
                     continue
                 fp = Path(root) / fn
                 if fp.suffix.lower() in exts:
+                    if len(out) >= limit:
+                        raise ValueError("Too many documents")
                     out.append(fp)
         return sorted(out)
     raise FileNotFoundError(f"Path not found: {target}")

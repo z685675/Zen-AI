@@ -152,24 +152,24 @@ def r_two_tailed_p(r_val: float, df: float) -> float:
 # Regex patterns for statistical tests (CN + EN)
 # ---------------------------------------------------------------------------
 
-P_CLAUSE = r"[,，;\s]+p\s*([=<>≤≥])\s*([0-9]*\.?[0-9]+)"
+P_CLAUSE = r"[,，;\s]+p\s*([=<>≤≥])\s*([0-9]*\.?[0-9]+(?:[eE][+-]?\d+)?)(?![\dEe])"
 
-T_STAT_RE = re.compile(r"\bt\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*(-?\d+(?:\.\d+)?)" + P_CLAUSE, re.IGNORECASE)
+T_STAT_RE = re.compile(r"(?<![A-Za-z0-9_])t\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*(-?\d+(?:\.\d+)?)" + P_CLAUSE, re.IGNORECASE)
 F_STAT_RE = re.compile(
-    r"\bF\s*\(\s*(\d+(?:\.\d+)?)\s*[,，]\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*(-?\d+(?:\.\d+)?)" + P_CLAUSE, re.IGNORECASE
+    r"(?<![A-Za-z0-9_])F\s*\(\s*(\d+(?:\.\d+)?)\s*[,，]\s*(\d+(?:\.\d+)?)\s*\)\s*=\s*(-?\d+(?:\.\d+)?)" + P_CLAUSE, re.IGNORECASE
 )
 CHI2_STAT_RE = re.compile(
     r"(?:χ2|χ²|chi2|chi-square|x2)\s*\(\s*(?:df\s*=\s*)?(\d+(?:\.\d+)?)(?:\s*[,，]\s*N\s*=\s*\d+)?\s*\)\s*=\s*(-?\d+(?:\.\d+)?)"
     + P_CLAUSE,
     re.IGNORECASE,
 )
-R_STAT_RE = re.compile(r"\br\s*\(\s*(\d+)\s*\)\s*=\s*(-?\d*\.?\d+)" + P_CLAUSE, re.IGNORECASE)
-Z_STAT_RE = re.compile(r"\b[zZ]\s*=\s*(-?\d+(?:\.\d+)?)" + P_CLAUSE)
+R_STAT_RE = re.compile(r"(?<![A-Za-z0-9_])r\s*\(\s*(\d+)\s*\)\s*=\s*(-?\d*\.?\d+)" + P_CLAUSE, re.IGNORECASE)
+Z_STAT_RE = re.compile(r"(?<![A-Za-z0-9_])[zZ]\s*=\s*(-?\d+(?:\.\d+)?)" + P_CLAUSE)
 
-P_ZERO_RE = re.compile(r"\bp\s*=\s*0?\.000+\b", re.IGNORECASE)
-P_INVALID_RE = re.compile(r"\bp\s*=\s*(-?\d+\.\d+)", re.IGNORECASE)
-R_ANY_RE = re.compile(r"\br\s*=\s*(-?\d+\.\d+)")
-SD_NEG_RE = re.compile(r"\bSD\s*=\s*(-\d+(?:\.\d+)?)")
+P_ZERO_RE = re.compile(r"(?<![A-Za-z0-9_])p\s*=\s*0?\.000+\b", re.IGNORECASE)
+P_INVALID_RE = re.compile(r"(?<![A-Za-z0-9_])p\s*=\s*(-?\d+\.\d+(?:[eE][+-]?\d+)?)", re.IGNORECASE)
+R_ANY_RE = re.compile(r"(?<![A-Za-z0-9_])r\s*=\s*(-?\d+\.\d+)")
+SD_NEG_RE = re.compile(r"(?<![A-Za-z0-9_])SD\s*=\s*(-\d+(?:\.\d+)?)")
 
 TOTAL_ROW_RE = re.compile(r"^(?:total|sum|overall|all|合计|总计|汇总|小计)\b", re.IGNORECASE)
 PCT_COL_RE = re.compile(r"(?:%|percent|占比|百分比|比例|构成比|share)", re.IGNORECASE)
@@ -215,8 +215,11 @@ def _check_p_consistency(
     computed_p: float,
     op: str,
     reported_p: float,
+    tail: str = "fixed",
 ) -> None:
-    if math.isnan(computed_p):
+    if tail == "one":
+        computed_p /= 2
+    if not math.isfinite(computed_p):
         return
     if reported_p < 0 or reported_p > 1:
         findings.append(
@@ -250,6 +253,15 @@ def _check_p_consistency(
             if reported_p >= 0.05 and computed_p < 0.045:
                 decision_error = True
 
+    if tail == "unknown" and (decision_error or discrepancy) and (
+        abs(computed_p / 2 - reported_p) <= 0.005 or
+        (op in ("<", "≤") and computed_p / 2 <= reported_p) or
+        abs(computed_p - reported_p) <= 0.025
+    ):
+        findings.append(_finding("P2", "statcheck_tail_review", location,
+                                 "Verify test direction and rounding before assessing significance.",
+                                 snippet, "Check the prespecified alternative hypothesis."))
+        return
     if decision_error:
         findings.append(
             _finding(
@@ -364,13 +376,25 @@ def audit_data_stats(doc: LoadedDocument) -> dict[str, Any]:
         if p.section_hint == "references":
             continue
         loc = f"Paragraph {p.index}"
-        text = p.text
+        # Normalize scientific notation before all checks, including standalone p-values.
+        text = re.sub(r"(?<=\d)\s*[×x]\s*10\s*\^?\s*([⁺⁻+\-−]?[⁰¹²³⁴⁵⁶⁷⁸⁹0-9]+)",
+                      lambda m: "e" + m[1].translate(str.maketrans("⁺⁻−⁰¹²³⁴⁵⁶⁷⁸⁹", "+--0123456789")), p.text)
+
+        def tail(match: re.Match) -> str:
+            before = re.split(r"[。;；!?\n]|\.\s+", text[:match.start()])[-1]
+            after = re.split(r"[。;；!?\n]|\.\s+", text[match.end():])[0]
+            context = before[-60:] + " " + after[:35]
+            one = re.search(r"\bone[- ](?:tailed|sided)\b|单尾|单侧", context, re.I)
+            two = re.search(r"\btwo[- ](?:tailed|sided)\b|双尾|双侧", context, re.I)
+            if bool(one) == bool(two):
+                return "unknown"
+            return "one" if one else "two"
 
         # t-tests
         for m in T_STAT_RE.finditer(text):
             stats_checked += 1
             df, val, op, rp = float(m.group(1)), float(m.group(2)), m.group(3), float(m.group(4))
-            _check_p_consistency(findings, loc, m.group(0), t_two_tailed_p(val, df), op, rp)
+            _check_p_consistency(findings, loc, m.group(0), t_two_tailed_p(val, df), op, rp, tail(m))
 
         # F-tests
         for m in F_STAT_RE.finditer(text):
@@ -406,13 +430,13 @@ def audit_data_stats(doc: LoadedDocument) -> dict[str, Any]:
                     )
                 )
             else:
-                _check_p_consistency(findings, loc, m.group(0), r_two_tailed_p(val, df), op, rp)
+                _check_p_consistency(findings, loc, m.group(0), r_two_tailed_p(val, df), op, rp, tail(m))
 
         # z-tests
         for m in Z_STAT_RE.finditer(text):
             stats_checked += 1
             val, op, rp = float(m.group(1)), m.group(2), float(m.group(3))
-            _check_p_consistency(findings, loc, m.group(0), normal_two_tailed_p(val), op, rp)
+            _check_p_consistency(findings, loc, m.group(0), normal_two_tailed_p(val), op, rp, tail(m))
 
         # p = 0.000 formatting violation
         for m in P_ZERO_RE.finditer(text):

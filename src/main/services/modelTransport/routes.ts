@@ -36,6 +36,7 @@ export class ClientConnectionRouter {
   private lastProbe = -Infinity
   private healthyUntil = 0
   private failedUntil = 0
+  private failureEpoch = 0
   private consecutiveFailures = 0
   private now: () => number
 
@@ -114,6 +115,7 @@ export class ClientConnectionRouter {
     if (this.probePending) return this.probePending
     if (!background && this.now() < this.failedUntil) return false
     if (this.now() - this.lastProbe < PROBE_MS) return false
+    const epoch = this.failureEpoch
     const policy = this.policy!
     this.lastProbe = this.now()
     this.probePending = (async () => {
@@ -131,13 +133,13 @@ export class ClientConnectionRouter {
         const health = (await this.readJSON(response)) as { schemaVersion?: number; deploymentId?: string }
         if (health.schemaVersion !== 1 || health.deploymentId !== policy.deploymentId)
           throw new Error('Service identity mismatch')
-        if (policy !== this.policy) return false
+        if (policy !== this.policy || epoch !== this.failureEpoch) return false
         this.consecutiveFailures = 0
         this.failedUntil = 0
         this.healthyUntil = this.now() + HEALTH_VALID_MS
         return true
       } catch {
-        if (policy === this.policy) this.fail(policy)
+        if (policy === this.policy && epoch === this.failureEpoch) this.fail(policy)
         return false
       }
     })().finally(() => {
@@ -149,6 +151,7 @@ export class ClientConnectionRouter {
   private fail(policy: ClientConnectionPolicy) {
     if (this.policy !== policy) return
     const cooldown = COOLDOWN_STEPS_MS[Math.min(this.consecutiveFailures, COOLDOWN_STEPS_MS.length - 1)]
+    this.failureEpoch++
     this.consecutiveFailures++
     this.healthyUntil = 0
     this.failedUntil = this.now() + cooldown
@@ -193,8 +196,15 @@ export class ClientConnectionRouter {
     }
     const options = { ...init, redirect: 'error' as const, credentials: 'omit' as const }
     const signal = init?.signal
+    const requestEpoch = this.failureEpoch
     const failed = () => {
-      if (direct && policy && (!signal?.aborted || signal.reason?.name === 'TimeoutError')) this.fail(policy)
+      if (
+        requestEpoch === this.failureEpoch &&
+        direct &&
+        policy &&
+        (!signal?.aborted || signal.reason?.name === 'TimeoutError')
+      )
+        this.fail(policy)
     }
     const cleanup = () => signal?.removeEventListener('abort', aborted)
     const aborted = () => {
@@ -213,14 +223,14 @@ export class ClientConnectionRouter {
     try {
       const response = await send(target.href, options)
       const gatewayResponded = response.headers.has('x-oneapi-request-id')
-      if (direct && policy && gatewayResponded) {
+      if (direct && policy && gatewayResponded && policy === this.policy && requestEpoch === this.failureEpoch) {
         // Direct NAS gateway answered; renew health and do not blame NAS for later upstream stream errors.
         this.consecutiveFailures = 0
         this.failedUntil = 0
         this.healthyUntil = Math.max(this.healthyUntil, this.now() + HEALTH_VALID_MS)
         cleanup()
       } else if (direct && policy && [502, 503, 504].includes(response.status)) {
-        this.fail(policy)
+        failed()
       }
       if (!direct || !policy || !response.body || gatewayResponded) {
         cleanup()

@@ -588,6 +588,8 @@ class FileStorage {
 
   public uploadFile = async (_: Electron.IpcMainInvokeEvent, file: FileMetadata): Promise<FileMetadata> => {
     const filePath = file.path
+    const isImage = imageExts.includes(path.extname(filePath).toLowerCase())
+    if (isImage && (await fs.promises.stat(filePath)).size === 0) throw new Error('Image file is empty')
     const duplicateFile = await this.findDuplicateFile(filePath)
 
     if (duplicateFile) {
@@ -602,13 +604,17 @@ class FileStorage {
     logger.info(`[FileStorage] Uploading file: ${filePath}`)
 
     // 根据文件类型选择处理方式
-    if (imageExts.includes(ext)) {
+    if (isImage) {
       await this.compressImage(filePath, destPath)
     } else {
       await fs.promises.copyFile(filePath, destPath)
     }
 
     const stats = await fs.promises.stat(destPath)
+    if (isImage && !stats.size) {
+      await fs.promises.unlink(destPath)
+      throw new Error('Stored image is empty')
+    }
     const fileType = await this.getFileType(destPath)
 
     const fileMetadata: FileMetadata = {
@@ -1283,6 +1289,9 @@ class FileStorage {
   ): Promise<{ mime: string; base64: string; data: string }> => {
     const filePath = this.getStoredFilePath(id)
     const data = await fs.promises.readFile(filePath)
+    if (data.length === 0) {
+      throw new Error(`Image file is empty: ${id}`)
+    }
     const base64 = data.toString('base64')
     const ext = path.extname(filePath).slice(1) == 'jpg' ? 'jpeg' : path.extname(filePath).slice(1)
     const mime = `image/${ext}`
@@ -1304,6 +1313,9 @@ class FileStorage {
       const ext = parseResult?.mediaType ? this.getExtensionFromMimeType(parseResult.mediaType) : '.png'
 
       const buffer = Buffer.from(base64String, 'base64')
+      if (buffer.length === 0) {
+        throw new Error('Base64 image data is empty')
+      }
       const uuid = uuidv4()
       const destPath = path.join(this.storageDir, uuid + ext)
 

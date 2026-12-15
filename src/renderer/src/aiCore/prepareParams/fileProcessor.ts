@@ -454,6 +454,10 @@ export async function convertFileBlockToFilePart(fileBlock: FileMessageBlock, mo
 
     // 处理图片文件
     if (file.type === FILE_TYPE.IMAGE && supportsImageInput(model)) {
+      if (typeof file.size === 'number' && file.size <= 0) {
+        logger.warn(`Image file ${file.origin_name} is empty (${file.size} bytes), excluding from message`)
+        return null
+      }
       // 检查文件大小
       if (file.size > fileSizeLimit) {
         logger.warn(`Image file ${file.origin_name} exceeds size limit (${file.size} > ${fileSizeLimit})`)
@@ -461,6 +465,10 @@ export async function convertFileBlockToFilePart(fileBlock: FileMessageBlock, mo
       }
 
       const base64Data = await window.api.file.base64Image(file.id + file.ext)
+      if (!base64Data?.base64?.trim()) {
+        logger.warn(`Image file ${file.origin_name} returned empty base64 data, excluding from message`)
+        return null
+      }
 
       // 处理MIME类型，特别是jpg->jpeg的转换（Anthropic要求）
       let mediaType = base64Data.mime

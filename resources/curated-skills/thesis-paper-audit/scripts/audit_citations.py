@@ -13,6 +13,9 @@ import argparse
 import json
 import re
 import sys
+import time
+import queue
+import threading
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -220,11 +223,11 @@ def _title_similarity(a: str, b: str) -> float:
     return len(set_a & set_b) / len(set_a | set_b)
 
 
-def _verify_online_entry(ref: RefEntry) -> dict[str, Any]:
+def _verify_online_entry(ref: RefEntry, timeout: float = 8.0) -> dict[str, Any]:
     """Verify a single reference using ONLY public DOI or title against Crossref/OpenAlex."""
     if ref.doi:
         url = f"https://api.crossref.org/works/{urllib.parse.quote(ref.doi, safe='')}"
-        data = _fetch_json(url)
+        data = _fetch_json(url, timeout)
         if data is None:
             return {"status": "unverified_or_missing_doi", "source": "crossref", "doi": ref.doi}
         msg = data.get("message") or {}
@@ -246,7 +249,7 @@ def _verify_online_entry(ref: RefEntry) -> dict[str, Any]:
 
     if ref.title and len(ref.title) >= 12:
         q = urllib.parse.quote(ref.title[:160])
-        oa = _fetch_json(f"https://api.openalex.org/works?search={q}&per-page=3")
+        oa = _fetch_json(f"https://api.openalex.org/works?search={q}&per-page=3", timeout)
         if oa is None:
             return {"status": "network_unavailable", "source": "openalex"}
         results = oa.get("results") or []
@@ -283,7 +286,12 @@ def audit_citations(
     style: str = "auto",
     verify_online: bool = False,
     max_online: int = 30,
+    online_budget: float = 45.0,
 ) -> dict[str, Any]:
+    if type(max_online) is not int or not 1 <= max_online <= 100:
+        raise ValueError("max_online must be between 1 and 100")
+    if not 0 < online_budget <= 45:
+        raise ValueError("Invalid verification time budget")
     findings: list[dict[str, str]] = []
     body_paras = [p for p in doc.paragraphs if p.section_hint not in ("references",)]
     body_text = "\n".join(p.text for p in body_paras)
@@ -539,9 +547,32 @@ def audit_citations(
 
     # 4. Optional online anti-hallucination verification (public metadata only)
     online_results: list[dict[str, Any]] = []
+    scope: set[str] = set()
+    expired = False
     if verify_online and refs:
-        for r in refs[:max_online]:
-            vres = _verify_online_entry(r)
+        deadline = time.monotonic() + online_budget
+        for r in sorted(refs, key=lambda entry: not entry.doi)[:max_online]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                expired = True
+                break
+            if r.doi:
+                scope.add("Crossref: DOI")
+            elif len(r.title or "") >= 12:
+                scope.add("OpenAlex: reference title (up to 160 characters)")
+            # Socket timeouts alone do not bound DNS or slow trickling responses.
+            result: queue.Queue = queue.Queue(maxsize=1)
+            def verify(entry: RefEntry, output: queue.Queue, timeout: float) -> None:
+                try:
+                    output.put(_verify_online_entry(entry, timeout))
+                except Exception:
+                    output.put({"status": "network_unavailable"})
+            threading.Thread(target=verify, args=(r, result, min(8.0, remaining)), daemon=True).start()
+            try:
+                vres = result.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                expired = True
+                break
             online_results.append({"ref": r.number or r.index, "title": r.title[:80], "doi": r.doi, **vres})
             st = vres.get("status")
             if st == "metadata_conflict":
@@ -580,6 +611,8 @@ def audit_citations(
             "online_verified_checked": len(online_results),
             "summary_counts": {"P0": counts["P0"], "P1": counts["P1"], "P2": counts["P2"]},
         },
+        "online_metadata_scope": sorted(scope),
+        "online_budget_expired": expired,
         "online_verification": online_results,
         "findings": findings,
     }
@@ -591,7 +624,7 @@ def main() -> int:
     parser.add_argument("--bib", help="Optional external .bib file path")
     parser.add_argument("--style", choices=["auto", "gb7714", "ieee", "apa", "latex"], default="auto")
     parser.add_argument("--verify-online", action="store_true", help="Verify public DOI/title metadata via Crossref/OpenAlex")
-    parser.add_argument("--max-online", type=int, default=30, help="Max references to verify online (default 30)")
+    parser.add_argument("--max-online", type=int, choices=range(1, 101), metavar="1..100", default=30, help="Max references to verify online (default 30)")
     parser.add_argument("--json", dest="json_out", help="Write structured JSON report to this path")
     args = parser.parse_args()
 
@@ -599,6 +632,8 @@ def main() -> int:
     bib_path = Path(args.bib) if args.bib else None
     report = audit_citations(doc, bib_path=bib_path, style=args.style, verify_online=args.verify_online, max_online=args.max_online)
 
+    if args.verify_online:
+        print("Online metadata:", report["online_metadata_scope"], "budget expired:", report["online_budget_expired"])
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 

@@ -7,7 +7,7 @@ const TINY_WAV_BASE64 = Buffer.from('RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00da
 describe('transcribeManagedAudio', () => {
   it('posts multipart audio to /v1/audio/transcribe and returns normalized text', async () => {
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-      expect(String(url)).toBe('https://api.example.com/v1/audio/transcribe')
+      expect(String(url)).toBe('https://zenai.925636.xyz/v1/audio/transcribe')
       expect(init?.method).toBe('POST')
       expect((init?.headers as Record<string, string>)?.Authorization).toBe('Bearer sk-voice-test')
       expect(init?.body).toBeInstanceOf(FormData)
@@ -24,7 +24,7 @@ describe('transcribeManagedAudio', () => {
 
     const res = await transcribeManagedAudio(
       {
-        baseURL: 'https://api.example.com',
+        baseURL: 'https://zenai.925636.xyz',
         apiKey: 'sk-voice-test',
         audioBase64: TINY_WAV_BASE64,
         mimeType: 'audio/wav',
@@ -67,7 +67,7 @@ describe('transcribeManagedAudio', () => {
     )
     const r1 = await transcribeManagedAudio(
       {
-        baseURL: 'https://api.example.com',
+        baseURL: 'https://zenai.925636.xyz',
         apiKey: 'sk-voice-test',
         audioBase64: TINY_WAV_BASE64,
         mimeType: 'audio/wav'
@@ -79,7 +79,7 @@ describe('transcribeManagedAudio', () => {
     const notFoundFetcher = vi.fn(async () => new Response('not found', { status: 404 }))
     const r2 = await transcribeManagedAudio(
       {
-        baseURL: 'https://api.example.com',
+        baseURL: 'https://zenai.925636.xyz',
         apiKey: 'sk-voice-test',
         audioBase64: TINY_WAV_BASE64,
         mimeType: 'audio/wav'
@@ -95,7 +95,7 @@ describe('transcribeManagedAudio', () => {
     })
     const res = await transcribeManagedAudio(
       {
-        baseURL: 'https://api.example.com',
+        baseURL: 'https://zenai.925636.xyz',
         apiKey: 'sk-super-secret-key',
         audioBase64: TINY_WAV_BASE64,
         mimeType: 'audio/wav'
@@ -108,4 +108,20 @@ describe('transcribeManagedAudio', () => {
       expect(res.message).toContain('[redacted]')
     }
   })
+})
+
+it('cancels a streaming response immediately at the byte limit', async () => {
+  const cancel = vi.fn()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(2097153))
+    },
+    cancel
+  })
+  const result = await transcribeManagedAudio(
+    { baseURL: 'https://zenai.925636.xyz', apiKey: 'test', mimeType: 'audio/wav', audioBase64: TINY_WAV_BASE64 },
+    async () => new Response(body)
+  )
+  expect(result.status).toBe('unavailable')
+  expect(cancel).toHaveBeenCalledOnce()
 })

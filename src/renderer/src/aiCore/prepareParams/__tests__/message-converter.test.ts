@@ -229,6 +229,90 @@ describe('messageConverter', () => {
       })
     })
 
+    it('skips empty base64 data URLs', async () => {
+      const model = createModel()
+      const message = createMessage('user')
+      message.__mockContent = 'Empty base64 data url'
+      message.__mockImageBlocks = [createImageBlock(message.id, { url: 'data:image/png;base64,' })]
+
+      const result = await convertMessageToSdkParam(message, true, model)
+
+      expect(result).toEqual({
+        role: 'user',
+        content: [{ type: 'text', text: 'Empty base64 data url' }]
+      })
+    })
+
+    it('skips 0-byte image files without calling base64Image', async () => {
+      const base64ImageMock = vi.fn()
+      Object.assign(window.api.file, { base64Image: base64ImageMock })
+
+      const model = createModel()
+      const message = createMessage('user')
+      message.__mockContent = 'Empty pasted image'
+      message.__mockImageBlocks = [
+        createImageBlock(message.id, {
+          url: undefined,
+          file: {
+            id: 'empty-img',
+            name: 'empty-img.png',
+            origin_name: 'temp_file_image.png',
+            path: '/tmp/temp_file_image.png',
+            size: 0,
+            ext: '.png',
+            type: FILE_TYPE.IMAGE,
+            created_at: new Date().toISOString(),
+            count: 1
+          }
+        })
+      ]
+
+      const result = await convertMessageToSdkParam(message, true, model)
+
+      expect(base64ImageMock).not.toHaveBeenCalled()
+      expect(result).toEqual({
+        role: 'user',
+        content: [{ type: 'text', text: 'Empty pasted image' }]
+      })
+    })
+
+    it('skips image files whose base64 payload is empty', async () => {
+      const base64ImageMock = vi.fn().mockResolvedValue({
+        mime: 'image/png',
+        base64: '',
+        data: 'data:image/png;base64,'
+      })
+      Object.assign(window.api.file, { base64Image: base64ImageMock })
+
+      const model = createModel()
+      const message = createMessage('user')
+      message.__mockContent = 'Broken image payload'
+      message.__mockImageBlocks = [
+        createImageBlock(message.id, {
+          url: undefined,
+          file: {
+            id: 'broken-img',
+            name: 'broken-img.png',
+            origin_name: 'broken.png',
+            path: '/tmp/broken.png',
+            size: 128,
+            ext: '.png',
+            type: FILE_TYPE.IMAGE,
+            created_at: new Date().toISOString(),
+            count: 1
+          }
+        })
+      ]
+
+      const result = await convertMessageToSdkParam(message, true, model)
+
+      expect(base64ImageMock).toHaveBeenCalledWith('broken-img.png')
+      expect(result).toEqual({
+        role: 'user',
+        content: [{ type: 'text', text: 'Broken image payload' }]
+      })
+    })
+
     it('handles multiple large base64 images without stack overflow', async () => {
       const model = createModel()
       const message = createMessage('user')

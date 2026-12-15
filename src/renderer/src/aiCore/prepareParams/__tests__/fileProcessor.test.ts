@@ -127,4 +127,48 @@ describe('fileProcessor PDF routing', () => {
       maxPages: 2
     })
   })
+
+  it('excludes 0-byte image file blocks before loading base64 data', async () => {
+    mocks.supportsImageInput.mockReturnValue(true)
+    const base64ImageMock = vi.fn()
+    Object.assign(window.api.file, { base64Image: base64ImageMock })
+
+    const emptyImageBlock = {
+      file: {
+        id: 'empty-img',
+        name: 'empty-img.png',
+        origin_name: 'empty.png',
+        ext: '.png',
+        type: FILE_TYPE.IMAGE,
+        size: 0
+      } as FileMetadata
+    } as FileMessageBlock
+
+    await expect(convertFileBlockToFilePart(emptyImageBlock, model)).resolves.toBeNull()
+    expect(base64ImageMock).not.toHaveBeenCalled()
+  })
+
+  it('excludes image file blocks when base64Image returns empty payload', async () => {
+    mocks.supportsImageInput.mockReturnValue(true)
+    const base64ImageMock = vi.fn().mockResolvedValue({
+      mime: 'image/png',
+      base64: '',
+      data: 'data:image/png;base64,'
+    })
+    Object.assign(window.api.file, { base64Image: base64ImageMock })
+
+    const imageBlock = {
+      file: {
+        id: 'img-1',
+        name: 'img-1.png',
+        origin_name: 'img.png',
+        ext: '.png',
+        type: FILE_TYPE.IMAGE,
+        size: 64
+      } as FileMetadata
+    } as FileMessageBlock
+
+    await expect(convertFileBlockToFilePart(imageBlock, model)).resolves.toBeNull()
+    expect(base64ImageMock).toHaveBeenCalledWith('img-1.png')
+  })
 })

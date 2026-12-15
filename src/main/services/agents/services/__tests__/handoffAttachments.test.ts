@@ -38,17 +38,37 @@ describe('handoffAttachments', () => {
     await fs.writeFile(fileA, 'sheet-1')
     await fs.writeFile(fileB, 'sheet-2')
 
-    const res = await copyHandoffAttachmentsToWorkspace(wsDir, [
-      { path: fileA, name: 'budget.xlsx' },
-      { path: fileB, name: '../budget.xlsx' },
-      { path: path.join(srcDir, 'missing.pdf'), name: 'missing.pdf' }
-    ])
+    const res = await copyHandoffAttachmentsToWorkspace(
+      wsDir,
+      [
+        { path: fileA, name: 'budget.xlsx' },
+        { path: fileB, name: '../budget.xlsx' },
+        { path: path.join(srcDir, 'missing.pdf'), name: 'missing.pdf' }
+      ],
+      srcDir
+    )
 
     expect(res.copied).toHaveLength(2)
     expect(res.copied[0]?.relativePath).toBe('handoff-attachments/budget.xlsx')
     expect(res.copied[1]?.relativePath).toBe('handoff-attachments/budget-2.xlsx')
-    expect(await fs.readFile(res.copied[0]!.workspacePath, 'utf8')).toBe('sheet-1')
-    expect(await fs.readFile(res.copied[1]!.workspacePath, 'utf8')).toBe('sheet-2')
+    expect(await fs.readFile(res.copied[0].workspacePath, 'utf8')).toBe('sheet-1')
+    expect(await fs.readFile(res.copied[1].workspacePath, 'utf8')).toBe('sheet-2')
     expect(res.failed).toEqual([{ name: 'missing.pdf', reason: 'copy_failed' }])
   })
+})
+
+it('rejects outside sources and junction destinations and preserves concurrent copies', async () => {
+  const src = await makeTempDir()
+  const dest = await makeTempDir()
+  const outside = await makeTempDir()
+  const file = path.join(src, 'file.txt')
+  await fs.writeFile(file, 'content')
+  const copy = () => copyHandoffAttachmentsToWorkspace(dest, [{ path: file }], src)
+  expect((await copyHandoffAttachmentsToWorkspace(dest, [{ path: file }], outside)).copied).toHaveLength(0)
+  const results = await Promise.all([copy(), copy()])
+  expect(new Set(results.map((r) => r.copied[0].name)).size).toBe(2)
+  const linked = await makeTempDir()
+  await fs.symlink(outside, path.join(linked, 'handoff-attachments'), 'junction')
+  expect((await copyHandoffAttachmentsToWorkspace(linked, [{ path: file }], src)).copied).toHaveLength(0)
+  expect(await fs.readdir(outside)).toEqual([])
 })

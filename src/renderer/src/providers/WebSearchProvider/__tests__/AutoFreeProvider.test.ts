@@ -279,6 +279,43 @@ describe('auto-free gateway stage', () => {
     expect(exa).toHaveBeenCalledTimes(4)
   })
 
+  it.each([
+    ['请问广东省深圳市南山区明天天气怎么样', '南山区'],
+    ['明天北京天气', '北京'],
+    ['上海未来两周的天气', '上海'],
+    ['Weather in St. Louis tomorrow', 'St. Louis'],
+    ['weather in São Paulo', 'São Paulo'],
+    ['sales forecast for London', undefined],
+    ['revenue forecast for London', undefined],
+    ['market forecast for London', undefined],
+    ['北京12月25日天气', '北京'],
+    ['北京大后天天气', '北京']
+  ])('parses %s', (q, city) => expect(extractWeatherLocation(q)).toBe(city))
+  it.each([
+    ['北京12月25日天气', '16'],
+    ['北京大后天天气', '4']
+  ])('skips empty forecast for %s', async (q, days) => {
+    const fetcher = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ results: [{ name: '北京', latitude: 40, longitude: 116 }] }))
+      .mockResolvedValueOnce(Response.json({}))
+    gateway.mockResolvedValue({
+      status: 'ok',
+      sources: [{ title: 'gateway', excerpt: 'sunny', url: 'https://example.org/' }]
+    })
+    expect((await auto.search(q, webSearchState, undefined, gateway)).results[0].title).toBe('gateway')
+    expect(String(fetcher.mock.calls[1][0])).toContain('forecast_days=' + days)
+  })
+  it('falls through title-only gateway items', async () => {
+    gateway.mockResolvedValue({
+      status: 'ok',
+      sources: [{ title: 'empty', excerpt: '  ', url: 'https://example.org/' }]
+    })
+    const result = { query, results: [{ title: 'public', url: 'https://example.org/', content: 'details' }] }
+    vi.spyOn(ExaMcpProvider.prototype, 'search').mockResolvedValue(result)
+    expect(await auto.search(query, webSearchState, undefined, gateway)).toEqual(result)
+  })
+
   it('extracts clean city names from multi-day Chinese and English weather queries', () => {
     expect(extractWeatherLocation('上海下周天气')).toBe('上海')
     expect(extractWeatherLocation('请查询北京未来15天天气预报')).toBe('北京')

@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next'
 
 const logger = loggerService.withContext('useVoiceRecorder')
 
-export type VoiceRecorderStatus = 'idle' | 'recording' | 'transcribing'
+export type VoiceRecorderStatus = 'idle' | 'starting' | 'recording' | 'transcribing'
 
 const MAX_RECORDING_SECONDS = 60
 const MIN_RECORDING_MS = 350
@@ -24,17 +24,13 @@ function extractFirstApiKey(rawKey?: string): string {
 }
 
 export function resolveManagedVoiceGateway(providers: readonly Provider[]): { baseURL: string; apiKey: string } | null {
-  const pick = (predicate: (p: Provider) => boolean) => {
-    for (const provider of providers) {
-      if (provider.enabled === false) continue
-      const baseURL = provider.apiHost?.trim()
-      const apiKey = extractFirstApiKey(provider.apiKey)
-      if (!baseURL || !apiKey) continue
-      if (predicate(provider)) return { baseURL, apiKey }
-    }
-    return null
+  for (const provider of providers) {
+    const baseURL = provider.apiHost?.trim()
+    const apiKey = extractFirstApiKey(provider.apiKey)
+    if (provider.enabled === false || !baseURL || !apiKey) continue
+    if (isZenManagedApiHost(baseURL) && /^https:\/\//i.test(baseURL)) return { baseURL, apiKey }
   }
-  return pick((p) => isZenManagedApiHost(p.apiHost)) ?? pick((p) => p.type === 'new-api')
+  return null
 }
 
 export interface UseVoiceRecorderOptions {
@@ -77,6 +73,9 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
   const [levels, setLevels] = useState<number[]>(DEFAULT_LEVELS)
 
   const statusRef = useRef<VoiceRecorderStatus>('idle')
+  const sessionIdRef = useRef(0)
+  const unmountedRef = useRef(false)
+  const gatewayRef = useRef<ReturnType<typeof resolveManagedVoiceGateway>>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const contextRef = useRef<AudioContext | null>(null)
   const processorRef = useRef<ScriptProcessorNode | null>(null)
@@ -105,6 +104,7 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
       timerRef.current = null
     }
     try {
+      if (processorRef.current) processorRef.current.onaudioprocess = null
       processorRef.current?.disconnect()
     } catch {
       /* ignore */
@@ -133,19 +133,29 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
       void contextRef.current.close().catch(() => undefined)
       contextRef.current = null
     }
-    setLevels(DEFAULT_LEVELS)
-    setElapsedSec(0)
+    gatewayRef.current = null
+    if (!unmountedRef.current) {
+      setLevels(DEFAULT_LEVELS)
+      setElapsedSec(0)
+    }
   }, [])
 
   useEffect(() => {
+    unmountedRef.current = false
+    const invalidate = () => {
+      sessionIdRef.current++
+    }
     return () => {
+      unmountedRef.current = true
+      invalidate()
       chunksRef.current = []
       cleanupAudioResources()
     }
   }, [cleanupAudioResources])
 
   const cancelRecording = useCallback(() => {
-    if (statusRef.current !== 'recording') return
+    if (statusRef.current !== 'recording' && statusRef.current !== 'starting') return
+    sessionIdRef.current++
     chunksRef.current = []
     cleanupAudioResources()
     setStatusSync('idle')
@@ -154,6 +164,8 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
   const stopAndTranscribe = useCallback(async () => {
     if (statusRef.current !== 'recording') return
 
+    const sessionId = sessionIdRef.current
+    const gateway = gatewayRef.current
     const recordedMs = Date.now() - startedAtRef.current
     const chunks = chunksRef.current
     const sampleRate = sampleRateRef.current
@@ -166,8 +178,8 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
       return
     }
 
-    const gateway = resolveManagedVoiceGateway(readProvidersFromStore())
-    if (!gateway) {
+    const current = resolveManagedVoiceGateway(readProvidersFromStore())
+    if (!gateway || current?.baseURL !== gateway.baseURL || current.apiKey !== gateway.apiKey) {
       setStatusSync('idle')
       window.toast.error(t('chat.input.voice.not_configured'))
       return
@@ -188,6 +200,7 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
         language: lang
       })
 
+      if (sessionId !== sessionIdRef.current || unmountedRef.current) return
       if (res.status === 'ok') {
         const text = res.text.trim()
         if (!text) {
@@ -206,10 +219,11 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
         window.toast.error(res.message || t('chat.input.voice.failed'))
       }
     } catch (error) {
+      if (sessionId !== sessionIdRef.current || unmountedRef.current) return
       logger.warn('Voice transcription failed:', error as Error)
       window.toast.error(t('chat.input.voice.failed'))
     } finally {
-      setStatusSync('idle')
+      if (sessionId === sessionIdRef.current && !unmountedRef.current) setStatusSync('idle')
     }
   }, [cleanupAudioResources, i18n?.language, setStatusSync, t])
 
@@ -227,14 +241,26 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
       return
     }
 
+    const sessionId = ++sessionIdRef.current
+    const stale = () => unmountedRef.current || sessionId !== sessionIdRef.current
+    gatewayRef.current = gateway
+    setStatusSync('starting')
     try {
       const perm = await window.api?.audio?.requestMicrophonePermission?.()
+      if (stale()) return
       if (perm === 'denied' || perm === 'restricted') {
+        gatewayRef.current = null
+        setStatusSync('idle')
         window.toast.error(t('chat.input.voice.permission_denied'))
         return
       }
     } catch (error) {
+      if (stale()) return
       logger.warn('Microphone permission check failed:', error as Error)
+      gatewayRef.current = null
+      setStatusSync('idle')
+      window.toast.error(t('chat.input.voice.permission_denied'))
+      return
     }
 
     try {
@@ -247,11 +273,18 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
         }
       })
 
+      if (stale()) {
+        for (const track of stream.getTracks()) track.stop()
+        return
+      }
+      streamRef.current = stream
       const AudioCtx =
         window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       const audioContext = new AudioCtx()
+      contextRef.current = audioContext
       if (audioContext.state === 'suspended') {
         await audioContext.resume()
+        if (stale()) return
       }
 
       const source = audioContext.createMediaStreamSource(stream)
@@ -268,7 +301,7 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
       startedAtRef.current = Date.now()
 
       processor.onaudioprocess = (event) => {
-        if (statusRef.current !== 'recording') return
+        if (stale() || statusRef.current !== 'recording') return
         const input = event.inputBuffer.getChannelData(0)
         chunksRef.current.push(new Float32Array(input))
       }
@@ -278,8 +311,6 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
       processor.connect(silentGain)
       silentGain.connect(audioContext.destination)
 
-      streamRef.current = stream
-      contextRef.current = audioContext
       sourceRef.current = source
       analyserRef.current = analyser
       processorRef.current = processor
@@ -289,7 +320,7 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
 
       const freqData = new Uint8Array(analyser.frequencyBinCount)
       const updateLevels = () => {
-        if (statusRef.current !== 'recording' || !analyserRef.current) return
+        if (stale() || statusRef.current !== 'recording' || !analyserRef.current) return
         analyserRef.current.getByteFrequencyData(freqData)
         const buckets = [2, 5, 9, 14, 20].map((idx) => {
           const v = (freqData[Math.min(idx, freqData.length - 1)] ?? 0) / 255
@@ -301,6 +332,7 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
       rafRef.current = requestAnimationFrame(updateLevels)
 
       timerRef.current = setInterval(() => {
+        if (stale()) return
         const secs = Math.floor((Date.now() - startedAtRef.current) / 1000)
         setElapsedSec(secs)
         if (secs >= MAX_RECORDING_SECONDS) {
@@ -308,6 +340,7 @@ export function useVoiceRecorder({ onTranscribed, disabled = false }: UseVoiceRe
         }
       }, 250)
     } catch (error) {
+      if (stale()) return
       cleanupAudioResources()
       setStatusSync('idle')
       const name = error instanceof DOMException ? error.name : ''

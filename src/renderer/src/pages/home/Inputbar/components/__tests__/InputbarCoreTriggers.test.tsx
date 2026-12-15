@@ -415,3 +415,18 @@ describe('InputbarCore root and resource triggers', () => {
     disposeMenu()
   })
 })
+
+const toggleVoice = vi.hoisted(() => vi.fn())
+vi.mock('@renderer/hooks/useVoiceRecorder', () => ({
+  useVoiceRecorder: () => ({ status: 'idle', gatewayAvailable: true, toggleRecording: toggleVoice })
+}))
+it('ignores repeated Alt+M and IME keyboard events', () => {
+  renderInputbar()
+  const input = screen.getByRole('textbox', { name: 'message' })
+  const key = { altKey: true, code: 'KeyM', key: 'm' }
+  fireEvent.keyDown(input, { ...key, repeat: true })
+  fireEvent.keyDown(input, { ...key, isComposing: true })
+  expect(toggleVoice).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, key)
+  expect(toggleVoice).toHaveBeenCalledOnce()
+})

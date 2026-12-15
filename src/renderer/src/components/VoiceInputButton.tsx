@@ -67,7 +67,11 @@ const VoiceInputButton: FC<VoiceInputButtonProps> = ({
 
   return (
     <Tooltip placement="top" title={t('chat.input.voice.start_tooltip')} mouseLeaveDelay={0} arrow>
-      <ToolbarButton onClick={onStart} disabled={disabled} type="button" aria-label={t('chat.input.voice.start')}>
+      <ToolbarButton
+        onClick={onStart}
+        disabled={disabled || status === 'starting'}
+        type="button"
+        aria-label={t('chat.input.voice.start')}>
         <Mic size={17} />
       </ToolbarButton>
     </Tooltip>

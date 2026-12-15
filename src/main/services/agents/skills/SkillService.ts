@@ -24,6 +24,7 @@ import StreamZip from 'node-stream-zip'
 
 import { assertSafeSkillArchiveEntry } from './skillArchive'
 import { inspectSkillCompatibility } from './skillCompatibility'
+import type { SkillDiscoveryService } from './SkillDiscoveryService'
 import { SkillInstaller } from './SkillInstaller'
 import { SkillRepository } from './SkillRepository'
 import { downloadSkill, parseSkillSource, type SkillSource, validSegment } from './skillSource'
@@ -163,9 +164,15 @@ export class SkillService {
     logger.info('Skill uninstalled', { skillId, folderName: skill.folderName })
   }
 
-  async install(options: SkillInstallOptions & { enableImmediately?: boolean; signal?: AbortSignal }) {
+  async install(
+    options: SkillInstallOptions & { enableImmediately?: boolean; signal?: AbortSignal },
+    sessionDiscovery?: SkillDiscoveryService
+  ) {
     const source = parseSkillSource(options.installSource)
-    const discovery = source.tier === 'curated' ? (await import('./SkillDiscoveryService')).skillDiscovery : undefined
+    const discovery =
+      source.tier === 'curated'
+        ? (sessionDiscovery ?? (await import('./SkillDiscoveryService')).skillDiscovery)
+        : undefined
     const listing = source.kind === 'curated-archive' ? discovery?.curatedArchive(source.id) : undefined
     if (source.kind === 'curated-archive' && !listing) throw new Error('Unverified curated listing')
     if (options.enableImmediately !== true) {

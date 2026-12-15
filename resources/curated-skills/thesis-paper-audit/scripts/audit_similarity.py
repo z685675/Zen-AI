@@ -138,6 +138,12 @@ def compare_two_docs(
     }
 
 
+MAX_DOCUMENTS = 50
+MAX_CHARACTERS = 2_000_000
+MAX_PARAGRAPHS = 5000
+MAX_PARAGRAPH_PAIRS = 2_000_000
+
+
 def run_similarity_audit(
     target: str, corpus: str | None = None, threshold: float = 0.45
 ) -> dict[str, Any]:
@@ -145,7 +151,28 @@ def run_similarity_audit(
     if not target_paths:
         raise FileNotFoundError(f"No supported documents found in: {target}")
 
-    docs = [load_document(str(p)) for p in target_paths]
+    paths = [p.resolve() for p in target_paths]
+    known = set(paths)
+    corpus_paths = [p for p in iter_supported_documents(corpus) if p.resolve() not in known] if corpus else []
+    if len(paths) + len(corpus_paths) > MAX_DOCUMENTS:
+        raise ValueError("Too many documents")
+    characters = paragraphs = 0
+
+    def load_bounded(path: Path) -> LoadedDocument:
+        nonlocal characters, paragraphs
+        if path.stat().st_size > 64 * 1024 * 1024:
+            raise ValueError("Document too large")
+        doc = load_document(str(path))
+        characters += len(doc.full_text)
+        paragraphs += len(doc.paragraphs)
+        if characters > MAX_CHARACTERS or paragraphs > MAX_PARAGRAPHS:
+            raise ValueError("Similarity character or paragraph budget exceeded")
+        return doc
+
+    docs = [load_bounded(p) for p in target_paths]
+    corpus_docs = [load_bounded(p) for p in corpus_paths]
+    if paragraphs * (paragraphs - 1) // 2 > MAX_PARAGRAPH_PAIRS:
+        raise ValueError("Too many paragraph comparisons")
     findings: list[dict[str, str]] = []
     self_dups: dict[str, list[dict[str, Any]]] = {}
     pairwise: list[dict[str, Any]] = []
@@ -167,8 +194,6 @@ def run_similarity_audit(
             )
 
     if corpus:
-        corpus_paths = [p for p in iter_supported_documents(corpus) if p.resolve() not in {t.resolve() for t in target_paths}]
-        corpus_docs = [load_document(str(p)) for p in corpus_paths]
         for d in docs:
             for cdoc in corpus_docs:
                 pair = compare_two_docs(d, cdoc, para_threshold=threshold)

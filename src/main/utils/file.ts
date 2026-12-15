@@ -302,6 +302,9 @@ export async function writeWithLock(
 export async function base64Image(file: FileMetadata): Promise<{ mime: string; base64: string; data: string }> {
   const filePath = path.join(getFilesDir(), `${file.id}${file.ext}`)
   const data = await fs.promises.readFile(filePath)
+  if (data.length === 0) {
+    throw new Error(`Image file is empty: ${file.id}${file.ext}`)
+  }
   const base64 = data.toString('base64')
   const ext = path.extname(filePath).slice(1) == 'jpg' ? 'jpeg' : path.extname(filePath).slice(1)
   const mime = `image/${ext}`

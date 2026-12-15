@@ -39,20 +39,42 @@ function sanitizeFileName(raw: string | undefined, sourcePath: string): string {
   return cleaned.slice(0, 180)
 }
 
-async function allocateUniquePath(dir: string, fileName: string): Promise<{ name: string; fullPath: string }> {
+const MAX_TOTAL_BYTES = 300 * 1024 * 1024
+function inside(root: string, file: string) {
+  const relative = path.relative(root, file)
+  return relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)
+}
+async function verifiedTarget(root: string) {
+  const target = path.join(root, SUBDIR)
+  const stat = await fs.lstat(target)
+  if (stat.isSymbolicLink() || !stat.isDirectory() || (await fs.realpath(target)) !== target)
+    throw new Error('Unsafe handoff directory')
+  return target
+}
+async function copyUnique(root: string, source: string, fileName: string, size: number) {
   const ext = path.extname(fileName)
-  const stem = ext ? fileName.slice(0, -ext.length) : fileName
+  const stem = fileName.slice(0, fileName.length - ext.length)
   for (let i = 1; i <= 999; i++) {
-    const candidateName = i === 1 ? fileName : `${stem}-${i}${ext}`
-    const fullPath = path.join(dir, candidateName)
+    const name = i === 1 ? fileName : stem + '-' + i + ext
+    const fullPath = path.join(await verifiedTarget(root), name)
     try {
-      await fs.access(fullPath)
-    } catch {
-      return { name: candidateName, fullPath }
+      await fs.copyFile(source, fullPath, fs.constants.COPYFILE_EXCL)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+      throw error
+    }
+    try {
+      await verifiedTarget(root)
+      const stat = await fs.lstat(fullPath)
+      if (!stat.isFile() || stat.size !== size) throw new Error('Attachment changed during copy')
+      return { name, fullPath }
+    } catch (error) {
+      await verifiedTarget(root)
+      await fs.unlink(fullPath).catch(() => undefined)
+      throw error
     }
   }
-  const uniqueName = `${stem}-${Date.now()}${ext}`
-  return { name: uniqueName, fullPath: path.join(dir, uniqueName) }
+  throw new Error('Too many conflicting attachments')
 }
 
 export function validateHandoffAttachmentsInput(input: unknown): HandoffAttachmentInput[] | undefined {
@@ -71,33 +93,54 @@ export function validateHandoffAttachmentsInput(input: unknown): HandoffAttachme
 
 export async function copyHandoffAttachmentsToWorkspace(
   workspaceRoot: string,
-  items: HandoffAttachmentInput[]
+  items: HandoffAttachmentInput[],
+  managedDirectory: string
 ): Promise<HandoffAttachmentCopyResult> {
   const result: HandoffAttachmentCopyResult = { copied: [], failed: [] }
   if (!workspaceRoot || !items.length) return result
 
-  const targetDir = path.join(path.resolve(workspaceRoot), SUBDIR)
-  await fs.mkdir(targetDir, { recursive: true })
+  let root: string
+  let managed: string
+  let totalBytes = 0
+  try {
+    root = await fs.realpath(workspaceRoot)
+    managed = await fs.realpath(managedDirectory)
+    await fs.mkdir(path.join(root, SUBDIR), { recursive: true })
+    await verifiedTarget(root)
+  } catch {
+    return {
+      copied: [],
+      failed: items.map((item) => ({ name: sanitizeFileName(item.name, item.path), reason: 'unsafe_directory' }))
+    }
+  }
 
   for (const item of items.slice(0, MAX_FILES)) {
     const displayName = sanitizeFileName(item.name, item.path)
     try {
-      if (!path.isAbsolute(item.path)) {
+      if (
+        !path.isAbsolute(item.path) ||
+        /^[\\/]{2}/.test(item.path) ||
+        !inside(path.resolve(managedDirectory), path.resolve(item.path))
+      ) {
         result.failed.push({ name: displayName, reason: 'invalid_path' })
         continue
       }
       const realSource = await fs.realpath(item.path)
-      const stat = await fs.stat(realSource)
+      const stat = await fs.lstat(item.path)
+      if (!inside(managed, realSource) || stat.isSymbolicLink() || stat.nlink > 1) {
+        result.failed.push({ name: displayName, reason: 'invalid_path' })
+        continue
+      }
       if (!stat.isFile()) {
         result.failed.push({ name: displayName, reason: 'not_a_file' })
         continue
       }
-      if (stat.size > MAX_FILE_BYTES) {
+      if (stat.size > MAX_FILE_BYTES || totalBytes + stat.size > MAX_TOTAL_BYTES) {
         result.failed.push({ name: displayName, reason: 'too_large' })
         continue
       }
-      const allocated = await allocateUniquePath(targetDir, displayName)
-      await fs.copyFile(realSource, allocated.fullPath)
+      const allocated = await copyUnique(root, realSource, displayName, stat.size)
+      totalBytes += stat.size
       result.copied.push({
         name: allocated.name,
         relativePath: `${SUBDIR}/${allocated.name}`,

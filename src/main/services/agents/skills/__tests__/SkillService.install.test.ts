@@ -8,7 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { buildCuratedSkillCatalog } from '../../../../../../scripts/build-curated-skill-catalog'
 import { installSkill, readBundle } from '../../../../mcpServers/assistantSkillTools'
-import { skillDiscovery } from '../SkillDiscoveryService'
+import { curatedCatalogSchema } from '../skillCatalogSchema'
+import { discoveryFor, skillDiscovery } from '../SkillDiscoveryService'
 import { skillService } from '../SkillService'
 import { parseSkillSource } from '../skillSource'
 
@@ -29,7 +30,11 @@ const mocks = vi.hoisted(() => ({
   insert: vi.fn()
 }))
 let root: string
-vi.mock('electron', () => ({ app: { getPath: () => root }, net: { fetch: mocks.fetch } }))
+vi.mock('electron', () => ({
+  app: { getPath: () => root },
+  net: { fetch: mocks.fetch },
+  session: { fromPartition: () => ({ setProxy: vi.fn(), fetch: mocks.fetch }) }
+}))
 vi.mock('@logger', () => ({
   loggerService: { withContext: () => ({ debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() }) }
 }))
@@ -104,7 +109,7 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true })
 })
 
-it('searches and hot-installs the five verified ZIPs over loopback and rejects modified bytes before install', async () => {
+it('searches and hot-installs the six verified ZIPs over loopback and rejects modified bytes before install', async () => {
   const { catalog, artifacts } = await buildCuratedSkillCatalog()
   expect((await buildCuratedSkillCatalog()).catalog).toEqual(catalog)
   const files = new Map(artifacts.map(({ listing, bytes }) => ['/' + listing.archive_url, bytes]))
@@ -275,4 +280,44 @@ it('extracts only three matching files from a large official repository', async 
   await skillService['extractZip'](file, dest, 'legal')
   expect(await fs.readdir(path.join(dest, 'repo-main'))).toEqual(['legal'])
   expect((await fs.readdir(path.join(dest, 'repo-main/legal'))).sort()).toEqual(['SKILL.md', 'a.md', 'b.md'])
+})
+
+it('consumes the Zen-API TestDesktopCatalogContract wire response and scopes authorization per session', async () => {
+  vi.stubEnv('ZEN_SKILL_CATALOG_URL', '')
+  const gateway = { baseURL: 'https://managed.example', apiKey: 'first' }
+  const catalogURL = new URL('/v1/skills/catalog', gateway.baseURL)
+  // Serialized by Zen-API service.TestDesktopCatalogContract.
+  const wire =
+    process.env.ZEN_TEST_GATEWAY_CATALOG ??
+    '{"version":1,"skills":[{"name":"academic-polish","display_name":"Academic","description":"polish","category":"research","version":"1.0.0","tags":["academic","paper"],"install_source":"curated-archive:academic-polish@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","archive_url":"archives/academic-polish.zip","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}'
+  expect(curatedCatalogSchema(catalogURL).parse(JSON.parse(wire))[0].display_name).toBe('Academic')
+  const zip = new AdmZip()
+  zip.addFile('academic-polish/SKILL.md', Buffer.from(skill('academic-polish')))
+  const bytes = zip.toBuffer()
+  const digest = (await import('node:crypto')).createHash('sha256').update(bytes).digest('hex')
+  const catalog = JSON.parse(wire.replaceAll('a'.repeat(64), digest))
+  const listing = catalog.skills[0]
+  const id = listing.install_source
+  mocks.fetch.mockImplementation(async (url: string) =>
+    url.endsWith('.zip')
+      ? new Response(new Uint8Array(bytes))
+      : url.endsWith('/catalog')
+        ? Response.json(catalog)
+        : new Response(null, { status: 404 })
+  )
+  await discoveryFor(gateway).search('academic')
+  expect(discoveryFor(gateway).isCurated(id)).toBe(true)
+  expect(discoveryFor({ ...gateway, apiKey: 'second' }).isCurated(id)).toBe(false)
+  expect(discoveryFor().isCurated(id)).toBe(false)
+  const result = await installSkill({ install_source: id, reason: 'fixture' }, new Map(), undefined, gateway)
+  expect(result.installed_skills[0].folder_name).toBe('academic-polish')
+  expect(mocks.fetch.mock.calls.find(([url]) => url.endsWith('.zip'))?.[1].headers.Authorization).toBe('Bearer first')
+  listing.archive_url = 'https://download.925636.xyz/zen-ai/skills/demo.zip'
+  const other = { ...gateway, apiKey: 'second' }
+  await discoveryFor(other).search('academic')
+  const { downloadSkill } = await import('../skillSource')
+  await downloadSkill(parseSkillSource(id), undefined, discoveryFor(other).curatedArchive(id))
+  const request = mocks.fetch.mock.calls.find(([url]) => url === listing.archive_url)
+  expect(request).toBeDefined()
+  expect(request?.[1].headers.Authorization).toBeUndefined()
 })

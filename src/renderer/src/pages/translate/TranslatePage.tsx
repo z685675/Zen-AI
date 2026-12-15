@@ -25,6 +25,7 @@ import { setTranslatedContent as setTranslatedContentAction, setTranslateInput }
 import type { FileMetadata, SupportedOcrFile } from '@renderer/types'
 import {
   type AutoDetectionMethod,
+  FILE_TYPE,
   isSupportedOcrFile,
   type Model,
   type TranslateHistory,
@@ -692,24 +693,34 @@ const TranslatePage: FC = () => {
       setIsProcessing(true)
       // logger.debug('event', event)
       const clipboardText = event.clipboardData.getData('text')
-      if (!isEmpty(clipboardText)) {
-        // depend default. this branch is only for preventing files when clipboard contains text
-      } else if (event.clipboardData.files && event.clipboardData.files.length > 0) {
-        event.preventDefault()
-        const files = event.clipboardData.files
-        const file = getSingleFile(files) as File
-        if (!file) return
-        try {
-          // 使用新的API获取文件路径
+      try {
+        if (!isEmpty(clipboardText)) {
+          // depend default. this branch is only for preventing files when clipboard contains text
+        } else if (event.clipboardData.files && event.clipboardData.files.length > 0) {
+          event.preventDefault()
+          const files = event.clipboardData.files
+          const file = getSingleFile(files) as File
+          if (!file) return
+          // 在任何 await 之前同步获取文件路径并启动剪贴板图片读取
           const filePath = window.api.file.getPathForFile(file)
+          const arrayBufferPromise = !filePath && file.type.startsWith('image/') ? file.arrayBuffer() : null
           let selectedFile: FileMetadata | null
 
           // 如果没有路径，可能是剪贴板中的图像数据
           if (!filePath) {
-            if (file.type.startsWith('image/')) {
-              const tempFilePath = await window.api.file.createTempFile(file.name)
-              const arrayBuffer = await file.arrayBuffer()
+            if (arrayBufferPromise) {
+              const arrayBuffer = await arrayBufferPromise
               const uint8Array = new Uint8Array(arrayBuffer)
+              if (uint8Array.byteLength === 0) {
+                logger.warn('Pasted clipboard image is empty, ignoring:', {
+                  name: file.name,
+                  type: file.type,
+                  size: file.size
+                })
+                window.toast.error(t('chat.input.file_error'))
+                return
+              }
+              const tempFilePath = await window.api.file.createTempFile(file.name)
               await window.api.file.write(tempFilePath, uint8Array)
               selectedFile = await window.api.file.get(tempFilePath)
             } else {
@@ -725,13 +736,19 @@ const TranslatePage: FC = () => {
             window.toast.error(t('translate.files.error.unknown'))
             return
           }
+          if (selectedFile.type === FILE_TYPE.IMAGE && selectedFile.size === 0) {
+            logger.warn('Pasted image file is empty, ignoring:', { filePath: selectedFile.path })
+            window.toast.error(t('chat.input.file_error'))
+            return
+          }
           await processFile(selectedFile)
-        } catch (error) {
-          logger.error('onPaste:', error as Error)
-          window.toast.error(t('chat.input.file_error'))
         }
+      } catch (error) {
+        logger.error('onPaste:', error as Error)
+        window.toast.error(t('chat.input.file_error'))
+      } finally {
+        setIsProcessing(false)
       }
-      setIsProcessing(false)
     },
     [getSingleFile, isProcessing, processFile, t]
   )

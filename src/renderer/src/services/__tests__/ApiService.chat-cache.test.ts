@@ -124,7 +124,7 @@ describe('chat cache extension retries', () => {
     expect(outgoing).toHaveLength(2)
     const systems = outgoing.map((messages) => messages.find(({ role }) => role === 'system')?.content)
     expect(systems[0]).toBe(
-      'Time=(use the latest <current-time> annotation) / DateTime=(use the latest <current-time> annotation)'
+      'Time=(use the latest <current-time> annotation) / DateTime=(use the latest <current-time> annotation)\n\nCurrent local date: 2026-12-02'
     )
     expect(systems[1]).toBe(systems[0])
     const latestUsers = outgoing.map((messages) => messages.findLast(({ role }) => role === 'user')?.content)

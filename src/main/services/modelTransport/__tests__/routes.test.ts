@@ -261,3 +261,22 @@ describe('centrally managed client connection routes', () => {
     expect(s.send.mock.calls[1][0]).toBe(asset)
   })
 })
+
+it('does not let an earlier renewal clear a more recent direct failure', async () => {
+  const s = setup()
+  await s.router.fetch(url, options, s.send)
+  s.advance(541000)
+  let finish!: (response: Response) => void
+  s.check.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  )
+  s.send.mockRejectedValueOnce(new Error('offline'))
+  await expect(s.router.fetch(url, options, s.send)).rejects.toThrow('offline')
+  finish(json({ schemaVersion: 1, deploymentId: policy.deploymentId }))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  await s.router.fetch(url, options, s.send)
+  expect(s.send.mock.calls.at(-1)?.[0]).toBe(url)
+})

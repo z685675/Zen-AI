@@ -1,7 +1,9 @@
+import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import type { ManagedAudioTranscribeResponse } from '@shared/managedAudio'
 import * as z from 'zod'
 
 import { managedApiFetch } from './modelTransport/apiFetch'
+import { readAudioResponse } from './readAudioResponse'
 
 const MAX_AUDIO_BINARY_BYTES = 25 * 1024 * 1024
 const MAX_AUDIO_BASE64_LENGTH = Math.ceil((MAX_AUDIO_BINARY_BYTES * 4) / 3) + 16
@@ -66,7 +68,7 @@ export async function transcribeManagedAudio(
   } catch {
     return { status: 'invalid' }
   }
-  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
+  if (endpoint.protocol !== 'https:' || !isZenManagedApiHost(endpoint.href) || endpoint.username || endpoint.password) {
     return { status: 'invalid' }
   }
 
@@ -94,16 +96,12 @@ export async function transcribeManagedAudio(
         Accept: 'application/json'
       },
       body: form,
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout(130_000),
       redirect: 'error',
       credentials: 'omit'
     })
 
-    const rawText = await response.text()
-    if (Buffer.byteLength(rawText, 'utf8') > MAX_RESPONSE_BYTES) {
-      return { status: 'unavailable' }
-    }
-
+    const rawText = await readAudioResponse(response, MAX_RESPONSE_BYTES)
     let payload: Record<string, unknown> | undefined
     try {
       payload = JSON.parse(rawText) as Record<string, unknown>

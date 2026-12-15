@@ -5,6 +5,9 @@ import { curatedArchiveUrl, parseSkillSource } from './skillSource'
 export const skillCatalogFields = z
   .object({
     name: z.string().trim().min(1).max(120),
+    display_name: z.string().max(128).optional(),
+    category: z.string().max(64).optional(),
+    version: z.string().max(32).optional(),
     description: z.string().max(500).default(''),
     install_source: z.string().max(512),
     tags: z.array(z.string().max(64)).max(16).default([]),

@@ -83,9 +83,24 @@ async function convertImageBlockToImagePart(imageBlocks: ImageMessageBlock[]): P
   const parts: Array<ImagePart> = []
   for (const imageBlock of imageBlocks) {
     if (imageBlock.file) {
+      if (typeof imageBlock.file.size === 'number' && imageBlock.file.size <= 0) {
+        logger.warn('Empty image file detected, image will be excluded from message:', {
+          fileId: imageBlock.file.id,
+          fileName: imageBlock.file.origin_name,
+          size: imageBlock.file.size
+        })
+        continue
+      }
       try {
         const ext = imageBlock.file.ext.startsWith('.') ? imageBlock.file.ext : `.${imageBlock.file.ext}`
         const image = await window.api.file.base64Image(imageBlock.file.id + ext)
+        if (!image?.base64?.trim()) {
+          logger.warn('Empty base64 image payload detected, image will be excluded from message:', {
+            fileId: imageBlock.file.id,
+            fileName: imageBlock.file.origin_name
+          })
+          continue
+        }
         parts.push({
           type: 'image',
           image: image.base64,
@@ -103,6 +118,12 @@ async function convertImageBlockToImagePart(imageBlocks: ImageMessageBlock[]): P
       const parseResult = parseDataUrl(url)
       if (parseResult?.isBase64) {
         const { mediaType, data } = parseResult
+        if (!data?.trim()) {
+          logger.warn('Empty base64 data URL detected, image will be excluded:', {
+            urlPrefix: url.slice(0, 50)
+          })
+          continue
+        }
         parts.push({ type: 'image', image: data, ...(mediaType ? { mediaType } : {}) })
       } else if (url.startsWith('data:')) {
         // Malformed data URL or non-base64 data URL

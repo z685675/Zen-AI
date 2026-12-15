@@ -493,7 +493,7 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
     const root = session?.accessible_paths?.[0]
     if (!root)
       return { copied: [], failed: items.map((item) => ({ name: item.name ?? item.path, reason: 'no_workspace' })) }
-    return copyHandoffAttachmentsToWorkspace(root, items)
+    return copyHandoffAttachmentsToWorkspace(root, items, getFilesDir())
   })
   ipcMain.handle(IpcChannel.Agent_RecoveredOutputs, async (_, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) return []
