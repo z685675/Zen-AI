@@ -9,7 +9,8 @@ import BaseWebSearchProvider from './BaseWebSearchProvider'
 import ExaMcpProvider from './ExaMcpProvider'
 
 const logger = loggerService.withContext('AutoFreeProvider')
-const STRUCTURED_SEARCH_TIMEOUT_MS = 20000
+const PRE_GATEWAY_STRUCTURED_TIMEOUT_MS = 3000
+const FALLBACK_STRUCTURED_TIMEOUT_MS = 8000
 const EXA_SEARCH_TIMEOUT_MS = 9000
 const BROWSER_SEARCH_TIMEOUT_MS = 18000
 
@@ -85,9 +86,12 @@ type OpenMeteoForecastResponse = {
   }
   daily?: {
     time?: string[]
+    weather_code?: number[]
     temperature_2m_max?: number[]
     temperature_2m_min?: number[]
+    precipitation_sum?: number[]
     precipitation_probability_max?: number[]
+    wind_speed_10m_max?: number[]
   }
   hourly?: {
     time?: string[]
@@ -275,29 +279,137 @@ async function searchExchangeRate(query: string, signal?: AbortSignal): Promise<
   }
 }
 
+const WEATHER_TIME_TAIL_RE =
+  /(?:下(?:一)?(?:个)?(?:周|星期|礼拜)|本(?:周|星期|礼拜|月)|这(?:一)?(?:周|星期|礼拜)|周末|下个月|未来\s*\d*\s*(?:个)?(?:小时|天|日|周)|最近\s*\d*\s*(?:个)?(?:小时|天|日|周)|近\s*\d+\s*(?:个)?(?:小时|天|日|周)|今后\s*\d*\s*(?:个)?(?:天|日)|今天|今日|明天|明日|后天|大后天|今晚|明早|昨天|前天|上周|上个月|去年|历史|接下来|\d{4}年|\d{1,2}月\d{1,2}[日号]?|周[一二三四五六日天]|星期[一二三四五六日天]).*$/u
+
+const WEATHER_NON_LOCATIONS = new Set([
+  '今天',
+  '今日',
+  '明天',
+  '明日',
+  '后天',
+  '下周',
+  '本周',
+  '这周',
+  '周末',
+  '未来',
+  '最近',
+  '全国',
+  '各地',
+  '当地',
+  '本地',
+  '这里',
+  '实时',
+  '历史',
+  '过去',
+  '去年',
+  '上周',
+  '上个月',
+  '下个月',
+  '目前',
+  '现在',
+  '怎么样',
+  '如何',
+  '好不好',
+  '冷不冷',
+  '热不热',
+  '会下雨',
+  '预报',
+  '情况',
+  '趋势',
+  '变化'
+])
+
+function describeWmoWeatherCode(code: number | undefined): string {
+  if (typeof code !== 'number' || !Number.isFinite(code)) return 'unknown'
+  if (code === 0) return 'Clear / 晴'
+  if (code === 1) return 'Mainly clear / 晴间多云'
+  if (code === 2) return 'Partly cloudy / 多云'
+  if (code === 3) return 'Overcast / 阴'
+  if (code === 45 || code === 48) return 'Fog / 雾'
+  if (code >= 51 && code <= 55) return 'Drizzle / 毛毛雨'
+  if (code === 56 || code === 57) return 'Freezing drizzle / 冻毛毛雨'
+  if (code === 61) return 'Light rain / 小雨'
+  if (code === 63) return 'Moderate rain / 中雨'
+  if (code === 65) return 'Heavy rain / 大雨'
+  if (code === 66 || code === 67) return 'Freezing rain / 冻雨'
+  if (code === 71) return 'Light snow / 小雪'
+  if (code === 73) return 'Moderate snow / 中雪'
+  if (code === 75) return 'Heavy snow / 大雪'
+  if (code === 77) return 'Snow grains / 米雪'
+  if (code >= 80 && code <= 82) return 'Rain showers / 阵雨'
+  if (code === 85 || code === 86) return 'Snow showers / 阵雪'
+  if (code >= 95 && code <= 99) return 'Thunderstorm / 雷暴'
+  return `WMO ${code}`
+}
+
+function formatWeekdayLabel(isoDate: string): string {
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!match) return ''
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+  const names = ['Sun/周日', 'Mon/周一', 'Tue/周二', 'Wed/周三', 'Thu/周四', 'Fri/周五', 'Sat/周六']
+  return names[dt.getUTCDay()] ?? ''
+}
+
+function isUnsupportedWeatherHorizon(query: string): boolean {
+  if (
+    /(?:去年|前年|上个月|上周|昨天|前天|历史天气|往年|historical\s+weather|last\s+(?:week|month|year)|yesterday)/i.test(
+      query
+    )
+  ) {
+    return true
+  }
+  const daysMatch = query.match(/(?:未来|近|接下来)?\s*(\d{2,3})\s*(?:天|日|\s*days?)/i)
+  if (daysMatch && Number(daysMatch[1]) > 16) return true
+  if (/(?:未来\s*一?\s*个?月|下个月|30天|40天|next\s+month)/i.test(query)) return true
+  return false
+}
+
+function resolveRequestedForecastDays(query: string): number {
+  if (
+    /(?:下(?:一)?(?:个)?(?:周|星期|礼拜)|本(?:周|星期|礼拜)|这(?:一)?(?:周|星期|礼拜)|周末|一周|两周|半个月|未来\s*\d+\s*(?:天|日)|近\s*\d+\s*(?:天|日)|\d+\s*(?:天|日)\s*(?:的)?(?:天气|预报)|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]?|next\s+week|this\s+week|weekend|\d+\s*-?\s*days?)/i.test(
+      query
+    )
+  ) {
+    return 16
+  }
+  return 3
+}
+
 export function extractWeatherLocation(query: string): string | undefined {
   const normalized = query.trim()
 
   const chinesePatterns = [
-    /(?:请|帮我|麻烦)?(?:查询|查一下|查看|搜索|告诉我)?\s*([\p{Script=Han}]{2,12}?)(?=未来\s*\d*\s*小时|今天|明天|后天|接下来|天气|气温|降雨|降水)/u,
-    /([\p{Script=Han}]{2,12}?)(?=(?:未来\s*\d*\s*小时|今天|明天|后天|接下来)?(?:的)?(?:天气|气温|降雨|降水))/u,
-    /(?:天气|气温|降雨|降水)(?:预报)?(?:在|为|关于)?\s*([\p{Script=Han}]{2,12})/u
+    /(?:请|帮我|麻烦|问下|想知道|看看)?(?:查询|查一下|查看|搜索|告诉我)?\s*([\p{Script=Han}]{2,12}?)(?=(?:下(?:一)?(?:个)?(?:周|星期|礼拜)|本(?:周|星期|礼拜)|这(?:一)?(?:周|星期|礼拜)|周末|未来\s*\d*\s*(?:个)?(?:小时|天|日|周)|最近\s*\d*\s*(?:个)?(?:小时|天|日|周)|近\s*\d+\s*(?:个)?(?:小时|天|日|周)|今天|今日|明天|明日|后天|大后天|今晚|接下来|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]?|的)?\s*(?:天气|气温|降雨|降水|会下雨|冷不冷|热不热))/u,
+    /(?:天气|气温|降雨|降水)(?:预报)?(?:在|为|关于)\s*([\p{Script=Han}]{2,12})/u
   ]
   for (const pattern of chinesePatterns) {
     const match = normalized.match(pattern)
     const location = match?.[1]
-      ?.replace(/^(?:请|帮我|麻烦|查询|查一下|查看|搜索|告诉我)+/u, '')
-      .replace(/市$/u, '')
+      ?.replace(/^(?:请|帮我|麻烦|问下|想知道|看看|查询|查一下|查看|搜索|告诉我)+/u, '')
+      .replace(WEATHER_TIME_TAIL_RE, '')
+      .replace(/(?:的|市|区)$/u, '')
       .trim()
-    if (location && location.length >= 2) return location
+    if (location && location.length >= 2 && !WEATHER_NON_LOCATIONS.has(location)) return location
   }
 
-  const englishMatch = normalized.match(/\bweather\s+(?:in|for)\s+([a-z][a-z .'-]{1,40})/i)
-  return englishMatch?.[1]?.trim()
+  const englishMatch = normalized.match(
+    /\b(?:weather|forecast)\s+(?:in|for)\s+([a-z][a-z .'-]{1,40}?)(?=\s+(?:next\s+week|this\s+week|weekend|tomorrow|today|next\s+\d+\s+days?|\d+-?day|forecast)\b|[?,!.]|$)/i
+  )
+  const enLoc = englishMatch?.[1]?.trim()
+  if (enLoc) return enLoc
+
+  const leadingEnMatch = normalized.match(
+    /^([a-z][a-z .'-]{1,30}?)\s+(?:next\s+week|this\s+week|tomorrow|today|\d+-?day)?\s*(?:weather|forecast)\b/i
+  )
+  return leadingEnMatch?.[1]?.trim()
 }
 
 async function searchWeather(query: string, signal?: AbortSignal): Promise<WebSearchProviderResponse | undefined> {
   if (!/(?:天气|气温|降雨|降水|weather|forecast)/i.test(query)) {
+    return undefined
+  }
+  if (isUnsupportedWeatherHorizon(query)) {
     return undefined
   }
 
@@ -309,24 +421,39 @@ async function searchWeather(query: string, signal?: AbortSignal): Promise<WebSe
   const location = geocoding.results?.[0]
   if (!location) return undefined
 
+  const forecastDays = resolveRequestedForecastDays(query)
   const forecastUrl = new URL('https://api.open-meteo.com/v1/forecast')
   forecastUrl.searchParams.set('latitude', String(location.latitude))
   forecastUrl.searchParams.set('longitude', String(location.longitude))
   forecastUrl.searchParams.set('timezone', 'auto')
-  forecastUrl.searchParams.set('forecast_days', '2')
+  forecastUrl.searchParams.set('forecast_days', String(forecastDays))
   forecastUrl.searchParams.set(
     'current',
     'temperature_2m,apparent_temperature,precipitation,rain,weather_code,wind_speed_10m'
   )
   forecastUrl.searchParams.set('hourly', 'temperature_2m,precipitation_probability,precipitation,weather_code')
-  forecastUrl.searchParams.set('daily', 'temperature_2m_max,temperature_2m_min,precipitation_probability_max')
+  forecastUrl.searchParams.set(
+    'daily',
+    'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max'
+  )
 
   const forecast = await fetchStructuredJson<OpenMeteoForecastResponse>(forecastUrl.toString(), signal)
-  const dailyLines = (forecast.daily?.time ?? []).slice(0, 2).map((date, index) => {
+  const dailyLines = (forecast.daily?.time ?? []).slice(0, forecastDays).map((date, index) => {
+    const weekday = formatWeekdayLabel(date)
     const max = forecast.daily?.temperature_2m_max?.[index]
     const min = forecast.daily?.temperature_2m_min?.[index]
     const rainChance = forecast.daily?.precipitation_probability_max?.[index]
-    return `${date}: min ${min ?? 'n/a'} C, max ${max ?? 'n/a'} C, max precipitation probability ${rainChance ?? 'n/a'}%`
+    const rainSum = forecast.daily?.precipitation_sum?.[index]
+    const windMax = forecast.daily?.wind_speed_10m_max?.[index]
+    const cond = describeWmoWeatherCode(forecast.daily?.weather_code?.[index])
+    const extras = [
+      cond !== 'unknown' ? cond : null,
+      rainSum !== undefined ? `precip ${rainSum} mm` : null,
+      windMax !== undefined ? `max wind ${windMax} km/h` : null
+    ]
+      .filter(Boolean)
+      .join(', ')
+    return `${date}${weekday ? ` (${weekday})` : ''}: min ${min ?? 'n/a'} C, max ${max ?? 'n/a'} C, max precipitation probability ${rainChance ?? 'n/a'}%${extras ? `, ${extras}` : ''}`
   })
   const hourlyTimes = forecast.hourly?.time ?? []
   const currentTime = forecast.current?.time
@@ -354,23 +481,26 @@ async function searchWeather(query: string, signal?: AbortSignal): Promise<WebSe
     )
     .map(({ text }) => text)
 
+  const currentCond = describeWmoWeatherCode(forecast.current?.weather_code)
+
   return {
     query,
     results: [
       {
-        title: `${location.name} weather forecast from Open-Meteo`,
+        title: `${location.name} ${forecastDays}-day weather forecast from Open-Meteo`,
         url: forecastUrl.toString(),
         content: [
           `Retrieved at: ${new Date().toISOString()}`,
           `Location: ${location.name}, ${location.admin1 || location.country || ''}`,
           `Forecast time zone: ${forecast.timezone || location.timezone || 'unknown'}`,
           `Current observation time: ${forecast.current?.time || 'unknown'}`,
+          `Current condition: ${currentCond}`,
           `Current temperature: ${forecast.current?.temperature_2m ?? 'n/a'} C`,
           `Feels like: ${forecast.current?.apparent_temperature ?? 'n/a'} C`,
           `Current precipitation: ${forecast.current?.precipitation ?? 'n/a'} mm`,
           `Current wind speed: ${forecast.current?.wind_speed_10m ?? 'n/a'} km/h`,
           '',
-          'Daily summary:',
+          `Daily summary (${dailyLines.length} days):`,
           ...dailyLines,
           '',
           'Next 24 hours (3-hour intervals plus precipitation periods):',
@@ -605,16 +735,19 @@ async function searchNodeLts(query: string, signal?: AbortSignal): Promise<WebSe
   }
 }
 
-async function searchStructuredSource(
+async function searchPrecisionStructuredSource(
+  query: string,
+  signal?: AbortSignal
+): Promise<WebSearchProviderResponse | undefined> {
+  return (await searchExchangeRate(query, signal)) ?? (await searchWeather(query, signal))
+}
+
+async function searchFallbackStructuredSource(
   query: string,
   signal?: AbortSignal
 ): Promise<WebSearchProviderResponse | undefined> {
   return (
-    (await searchExchangeRate(query, signal)) ??
-    (await searchWeather(query, signal)) ??
-    (await searchWeiboHot(query, signal)) ??
-    (await searchNews(query, signal)) ??
-    (await searchNodeLts(query, signal))
+    (await searchWeiboHot(query, signal)) ?? (await searchNews(query, signal)) ?? (await searchNodeLts(query, signal))
   )
 }
 
@@ -643,8 +776,8 @@ function hasCategoryRelevance(query: string, response: WebSearchProviderResponse
 
 function buildBrowserQuery(query: string): string {
   if (/(?:天气|气温|降雨|降水|weather|forecast)/i.test(query)) {
-    const location = extractWeatherLocation(query)
-    return location ? `${location} 24-hour weather precipitation minimum maximum temperature` : query
+    const trimmed = query.trim()
+    return trimmed.length > 120 ? trimmed.slice(0, 120) : trimmed
   }
   if (/(?:微博|weibo)/i.test(query) && /(?:热搜|热榜|热点|trending)/i.test(query)) {
     return '微博热搜 实时榜'
@@ -670,26 +803,29 @@ export default class AutoFreeProvider extends BaseWebSearchProvider {
       throw new Error('Search query cannot be empty')
     }
 
+    // 1. Local system clock (0ms, zero network)
     const timeResult = searchCurrentTime(query)
     if (timeResult) {
       return timeResult
     }
 
+    // 2. Precision numeric structured APIs only (exchange rate + <=16-day weather), capped at 3s
     try {
-      const structuredResult = await runSearchStage(
-        'Structured free search',
-        STRUCTURED_SEARCH_TIMEOUT_MS,
+      const precisionResult = await runSearchStage(
+        'Precision structured search',
+        PRE_GATEWAY_STRUCTURED_TIMEOUT_MS,
         httpOptions,
-        (options) => searchStructuredSource(query, options.signal ?? undefined)
+        (options) => searchPrecisionStructuredSource(query, options.signal ?? undefined)
       )
-      if (structuredResult?.results.length) {
-        return structuredResult
+      if (precisionResult?.results.length) {
+        return precisionResult
       }
     } catch (error) {
       if (isAbortError(error)) throw error
-      logger.warn('Structured free search failed; falling back to general search', error as Error)
+      logger.warn('Precision structured search failed; falling back to gateway/general search', error as Error)
     }
 
+    // 3. Managed Zen-API gateway (/v1/web-search: SearXNG/Bocha/Tavily/Exa) — primary engine for all general scenarios
     if (managedSearch) {
       httpOptions?.signal?.throwIfAborted()
       try {
@@ -705,12 +841,28 @@ export default class AutoFreeProvider extends BaseWebSearchProvider {
               content: [excerpt, published].filter(Boolean).join('\n') || title
             }))
           }
-          if (response.results.length && hasCategoryRelevance(query, response)) return response
+          if (response.results.length) return response
         }
       } catch {
         // IPC errors may contain remote details. Never forward credentials or errors to public providers.
         httpOptions?.signal?.throwIfAborted()
       }
+    }
+
+    // 4a. Non-precision keyless feeds (only when gateway is unconfigured or unavailable)
+    try {
+      const fallbackStructured = await runSearchStage(
+        'Fallback structured search',
+        FALLBACK_STRUCTURED_TIMEOUT_MS,
+        httpOptions,
+        (options) => searchFallbackStructuredSource(query, options.signal ?? undefined)
+      )
+      if (fallbackStructured?.results.length) {
+        return fallbackStructured
+      }
+    } catch (error) {
+      if (isAbortError(error)) throw error
+      logger.warn('Fallback structured search failed; continuing to Exa/browser', error as Error)
     }
 
     try {
@@ -742,6 +894,7 @@ export default class AutoFreeProvider extends BaseWebSearchProvider {
       import('./LocalGoogleProvider')
     ])
 
+    // Prioritize China-accessible engines first before DuckDuckGo/Google
     const browserProviders = [
       {
         name: 'Bing',
@@ -753,20 +906,20 @@ export default class AutoFreeProvider extends BaseWebSearchProvider {
         })
       },
       {
-        name: 'DuckDuckGo',
-        instance: new LocalDuckDuckGoProvider({
-          id: 'local-duckduckgo',
-          name: 'DuckDuckGo',
-          url: 'https://html.duckduckgo.com/html/?q=%s',
-          usingBrowser: true
-        })
-      },
-      {
         name: 'Baidu',
         instance: new LocalBaiduProvider({
           id: 'local-baidu',
           name: 'Baidu',
           url: 'https://www.baidu.com/s?wd=%s',
+          usingBrowser: true
+        })
+      },
+      {
+        name: 'DuckDuckGo',
+        instance: new LocalDuckDuckGoProvider({
+          id: 'local-duckduckgo',
+          name: 'DuckDuckGo',
+          url: 'https://html.duckduckgo.com/html/?q=%s',
           usingBrowser: true
         })
       },

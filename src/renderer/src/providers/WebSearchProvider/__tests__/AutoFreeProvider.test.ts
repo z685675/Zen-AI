@@ -278,4 +278,87 @@ describe('auto-free gateway stage', () => {
     })
     expect(exa).toHaveBeenCalledTimes(4)
   })
+
+  it('extracts clean city names from multi-day Chinese and English weather queries', () => {
+    expect(extractWeatherLocation('上海下周天气')).toBe('上海')
+    expect(extractWeatherLocation('请查询北京未来15天天气预报')).toBe('北京')
+    expect(extractWeatherLocation('杭州周末会下雨吗')).toBe('杭州')
+    expect(extractWeatherLocation('weather in Tokyo next week')).toBe('Tokyo')
+    expect(extractWeatherLocation('今天天气怎么样')).toBeUndefined()
+  })
+
+  it('requests 16-day Open-Meteo forecast with weekday and condition for next-week weather', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            results: [{ name: '上海', latitude: 31.23, longitude: 121.47, timezone: 'Asia/Shanghai', country: '中国' }]
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            timezone: 'Asia/Shanghai',
+            current: { time: '2026-12-15T11:00', temperature_2m: 10, weather_code: 2, wind_speed_10m: 12 },
+            daily: {
+              time: ['2026-12-15', '2026-12-21'],
+              weather_code: [2, 61],
+              temperature_2m_max: [12, 14],
+              temperature_2m_min: [5, 7],
+              precipitation_sum: [0, 3.2],
+              precipitation_probability_max: [10, 75],
+              wind_speed_10m_max: [15, 22]
+            }
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      )
+
+    const result = await auto.search('上海下周天气', webSearchState, undefined, gateway)
+
+    expect(gateway).not.toHaveBeenCalled()
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('forecast_days=16')
+    expect(result.results[0].content).toContain('2026-12-21 (Mon/周一)')
+    expect(result.results[0].content).toContain('Light rain / 小雨')
+    expect(result.results[0].content).toContain('precip 3.2 mm')
+  })
+
+  it('routes news, finance, weibo, and >16-day weather straight to managed gateway before free feeds', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    gateway.mockResolvedValue({
+      status: 'ok',
+      sources: [{ title: '上海未来30天气候趋势', url: 'https://weather.example/', excerpt: 'gateway summary' }]
+    })
+
+    const queries = [
+      '请总结最近6小时内最值得关注的5条中国财经新闻',
+      '请查询今日微博热搜前10',
+      '上海未来30天天气趋势',
+      '上海去年12月历史天气'
+    ]
+    for (const q of queries) {
+      const res = await auto.search(q, webSearchState, undefined, gateway)
+      expect(res.results[0].url).toBe('https://weather.example/')
+    }
+    expect(gateway).toHaveBeenCalledTimes(queries.length)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('trusts managed gateway weather results without false rejection when Open-Meteo fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network timeout'))
+    const exa = vi.spyOn(ExaMcpProvider.prototype, 'search').mockRejectedValue(new Error('should not hit exa'))
+    gateway.mockResolvedValue({
+      status: 'ok',
+      sources: [{ title: '上海未来15天天气预报查询', url: 'https://forecast.example/', excerpt: '多云转晴 8-15度' }]
+    })
+
+    const res = await auto.search('上海下周天气', webSearchState, undefined, gateway)
+
+    expect(gateway).toHaveBeenCalledOnce()
+    expect(exa).not.toHaveBeenCalled()
+    expect(res.results[0].title).toBe('上海未来15天天气预报查询')
+  })
 })
