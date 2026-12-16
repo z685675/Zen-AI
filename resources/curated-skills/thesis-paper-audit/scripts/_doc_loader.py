@@ -52,6 +52,7 @@ class TableInfo:
     caption_above: str = ""
     caption_below: str = ""
     borders: TableBordersInfo = field(default_factory=TableBordersInfo)
+    uncertain_grid: bool = False
 
 
 @dataclass
@@ -229,9 +230,15 @@ def _extract_docx_table(tbl_el: ET.Element, idx: int) -> TableInfo:
             ):
                 borders.has_vertical_borders = True
 
+    uncertain = False
+    active_merges: dict[int, int] = {}
+    width = len(tbl_el.findall(f"{W}tblGrid/{W}gridCol"))
     tr_list = tbl_el.findall(f"{W}tr")
     for r_idx, tr in enumerate(tr_list):
         row_cells: list[str] = []
+        next_merges: dict[int, int] = {}
+        if tr.find(f"{W}trPr/{W}gridBefore") is not None or tr.find(f"{W}trPr/{W}gridAfter") is not None:
+            uncertain = True
         for tc in tr.findall(f"{W}tc"):
             tc_pr = tc.find(f"{W}tcPr")
             if tc_pr is not None:
@@ -254,11 +261,43 @@ def _extract_docx_table(tbl_el: ET.Element, idx: int) -> TableInfo:
                 t = "".join(node.text or "" for node in p.findall(f".//{W}t")).strip()
                 if t:
                     cell_texts.append(t)
-            row_cells.append(" ".join(cell_texts).strip())
+            text = " ".join(cell_texts).strip()
+            span_el = tc.find(f"{W}tcPr/{W}gridSpan")
+            span = 1
+            if span_el is not None:
+                raw = span_el.get(f"{W}val", "")
+                # Bound expansion even for an invalid or enormous gridSpan.
+                if not re.fullmatch(r"[0-9]{1,3}", raw) or not 1 <= int(raw) <= 256:
+                    uncertain = True
+                else:
+                    span = int(raw)
+            column = len(row_cells)
+            if column + span > 256 or tc.find(f"{W}tcPr/{W}hMerge") is not None:
+                uncertain = True
+                span = 1
+            merge = tc.find(f"{W}tcPr/{W}vMerge")
+            if merge is not None:
+                state = merge.get(f"{W}val", "continue")
+                if state == "continue":
+                    if active_merges.get(column) != span or text:
+                        uncertain = True
+                    text = ""  # keep the column without counting its value twice
+                elif state != "restart":
+                    uncertain = True
+                next_merges[column] = span
+            if span > 1 and column > 0 and re.search(r"\d", text):
+                uncertain = True
+            row_cells.append(text)
+            row_cells.extend([""] * (span - 1))
+        active_merges = next_merges
+        if not width:
+            width = len(row_cells)
+        if len(row_cells) != width:
+            uncertain = True
         if any(c for c in row_cells):
             rows.append(row_cells)
 
-    return TableInfo(index=idx, rows=rows, borders=borders)
+    return TableInfo(index=idx, rows=rows, borders=borders, uncertain_grid=uncertain)
 
 
 MAX_XML_PART = 16 * 1024 * 1024

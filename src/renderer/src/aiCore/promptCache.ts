@@ -226,12 +226,23 @@ export function attachPromptCacheKeyToProviderOptions(
     context.modelEndpointType || ''
   ].join('|')
   // Bound managed Chat keys and avoid leaking raw topic IDs to account pools.
-  const promptCacheKey = isManagedChat(context)
-    ? uuidv5(
-        JSON.stringify([normalizeApiHost(context.apiHost), context.actualProviderId, context.modelId, topicId]),
-        uuidv5.URL
-      )
-    : buildPromptCacheKey(topicId, context.actualProviderId, context.modelId, serviceScope)
+  const managedResponses =
+    context.runtimeProviderId === 'newapi' &&
+    context.modelEndpointType === 'openai-response' &&
+    isZenManagedApiHost(context.apiHost)
+  const promptCacheKey =
+    isManagedChat(context) || managedResponses
+      ? uuidv5(
+          JSON.stringify([
+            normalizeApiHost(context.apiHost),
+            context.actualProviderId,
+            ...(managedResponses ? [context.modelEndpointType] : []),
+            context.modelId,
+            topicId
+          ]),
+          uuidv5.URL
+        )
+      : buildPromptCacheKey(topicId, context.actualProviderId, context.modelId, serviceScope)
   const extendedRetention =
     context.allowExtendedRetention !== false &&
     nativeOpenAI &&

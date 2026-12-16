@@ -12,6 +12,8 @@ import {
 } from '../../promptCache'
 import { createNewApi, type NewApiEndpointType } from '../../provider/custom/newapi-provider'
 
+vi.unmock('uuid')
+
 afterEach(() => vi.unstubAllGlobals())
 
 describe('prompt cache request options', () => {
@@ -233,4 +235,21 @@ describe('prompt cache request options', () => {
     expect(readDisabledCacheExtensions('gateway', 'model')).toEqual(new Set([extension]))
     expect(readDisabledCacheExtensions('gateway', 'other-model').size).toBe(0)
   })
+})
+
+it('isolates managed Responses keys by endpoint and topic without exposing the topic', () => {
+  const key = (topic: string, modelEndpointType = 'openai-response') =>
+    attachPromptCacheKeyToProviderOptions({}, topic, {
+      runtimeProviderId: 'newapi',
+      actualProviderId: 'new-api',
+      apiHost: 'https://zenai.925636.xyz/v1',
+      modelEndpointType,
+      modelId: 'gpt-6'
+    })?.promptCacheKey
+  const value = key('private-topic')
+  expect(value).toMatch(/^[a-f0-9-]{36}$/)
+  expect(value).not.toContain('private-topic')
+  expect(value).toBe(key('private-topic'))
+  expect(value).not.toBe(key('another-topic'))
+  expect(value).not.toBe(key('private-topic', 'openai'))
 })

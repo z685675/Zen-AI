@@ -12,6 +12,7 @@ Turnitin, or iThenticate and cannot replace official plagiarism reports.
 from __future__ import annotations
 
 import argparse
+import heapq
 import json
 import re
 import sys
@@ -73,26 +74,37 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b)
 
 
-def audit_self_duplication(doc: LoadedDocument, threshold: float = 0.55) -> list[dict[str, Any]]:
+def _self_matches(doc: LoadedDocument, threshold: float) -> tuple[list[dict[str, Any]], int]:
     paras = _body_paragraphs(doc)
-    matches: list[dict[str, Any]] = []
-    for i in range(len(paras)):
-        idx_a, txt_a, sh_a = paras[i]
+    if len(paras) * (len(paras) - 1) // 2 > MAX_PARAGRAPH_PAIRS:
+        raise ValueError("Too many paragraph comparisons")
+    best: list[tuple[float, int, int]] = []
+    hits = 0
+    for i, (_, _, sh_a) in enumerate(paras):
         for j in range(i + 1, len(paras)):
-            idx_b, txt_b, sh_b = paras[j]
-            score = _containment(sh_a, sh_b)
-            if score >= threshold:
-                matches.append(
-                    {
-                        "paragraph_a": idx_a,
-                        "paragraph_b": idx_b,
-                        "similarity": round(score, 3),
-                        "excerpt_a": txt_a[:140],
-                        "excerpt_b": txt_b[:140],
-                    }
-                )
-    matches.sort(key=lambda x: x["similarity"], reverse=True)
-    return matches[:30]
+            score = _containment(sh_a, paras[j][2])
+            if score < threshold:
+                continue
+            hits += 1
+            # Match the original stable sort by displayed score, then document order.
+            candidate = (round(score, 3), -i, -j)
+            if len(best) < 30:
+                heapq.heappush(best, candidate)
+            elif candidate > best[0]:
+                heapq.heapreplace(best, candidate)
+    matches = []
+    for score, neg_i, neg_j in sorted(best, reverse=True):
+        idx_a, txt_a, _ = paras[-neg_i]
+        idx_b, txt_b, _ = paras[-neg_j]
+        matches.append({
+            "paragraph_a": idx_a, "paragraph_b": idx_b, "similarity": score,
+            "excerpt_a": txt_a[:140], "excerpt_b": txt_b[:140],
+        })
+    return matches, hits
+
+
+def audit_self_duplication(doc: LoadedDocument, threshold: float = 0.55) -> list[dict[str, Any]]:
+    return _self_matches(doc, threshold)[0]
 
 
 def compare_two_docs(
@@ -177,9 +189,11 @@ def run_similarity_audit(
     self_dups: dict[str, list[dict[str, Any]]] = {}
     pairwise: list[dict[str, Any]] = []
 
+    self_hits = 0
     for d in docs:
         name = Path(d.path).name
-        dups = audit_self_duplication(d, threshold=max(threshold, 0.55))
+        dups, hits = _self_matches(d, threshold=max(threshold, 0.55))
+        self_hits += hits
         self_dups[name] = dups
         for m in dups[:10]:
             findings.append(
@@ -235,6 +249,7 @@ def run_similarity_audit(
         "metrics": {
             "documents_count": len(docs),
             "pairs_compared": len(pairwise),
+            "self_duplication_hits": self_hits,
             "summary_counts": {"P0": counts["P0"], "P1": counts["P1"], "P2": counts["P2"]},
         },
         "self_duplication": self_dups,

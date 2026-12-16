@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { classifyRealtimeSearchIntent, sanitizeWebSearchQuery, shouldSuppressAutoWebSearch } from './searchIntent'
+import {
+  classifyRealtimeSearchIntent,
+  containsSensitiveSearchContent,
+  sanitizeWebSearchQuery,
+  shouldSuppressAutoWebSearch
+} from './searchIntent'
 
 describe('classifyRealtimeSearchIntent', () => {
   it.each([
@@ -103,3 +108,39 @@ it.each(['token', 'sig', 'signature', 'expires', 'X-Amz-Signature'])(
     )
   }
 )
+
+it.each([
+  'auth_key',
+  'AUTH-KEY',
+  'Auth%5FKey',
+  '%73ession',
+  'secret',
+  'access_token',
+  'api_key',
+  'sig',
+  'signature',
+  'token'
+])('blocks signed URL parameter %s', (key) => {
+  const text = '查 https://files.invalid/doc?a=1&' + key + '=FIXTURE&b=2'
+  expect(containsSensitiveSearchContent(text)).toBe(true)
+  expect(sanitizeWebSearchQuery(text)).not.toContain('FIXTURE')
+})
+it.each(['运单号：123456789012', '快递单号 SF123456789012'])('blocks tracking IDs %s', (text) => {
+  expect(containsSensitiveSearchContent(text)).toBe(true)
+  expect(sanitizeWebSearchQuery(text)).not.toContain('123456789012')
+})
+it.each(['企业邮箱最新价格', 'Email API 最新版本', 'https://docs.invalid/?sessionType=public'])(
+  'keeps public queries %s',
+  (text) => {
+    expect(containsSensitiveSearchContent(text)).toBe(false)
+    expect(sanitizeWebSearchQuery(text)).toBe(text)
+  }
+)
+
+it.each([
+  '请联网查询快递单号 123456789012',
+  '请搜索 https://files.invalid/a?auth_key=EXAMPLE',
+  '请搜索订单号 TEST-20261215-001'
+])('keeps private identifiers out of explicit public fallback %s', (text) => {
+  expect(shouldSuppressAutoWebSearch(text)).toBe(true)
+})

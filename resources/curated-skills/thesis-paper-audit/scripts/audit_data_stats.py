@@ -171,7 +171,8 @@ P_INVALID_RE = re.compile(r"(?<![A-Za-z0-9_])p\s*=\s*(-?\d+\.\d+(?:[eE][+-]?\d+)
 R_ANY_RE = re.compile(r"(?<![A-Za-z0-9_])r\s*=\s*(-?\d+\.\d+)")
 SD_NEG_RE = re.compile(r"(?<![A-Za-z0-9_])SD\s*=\s*(-\d+(?:\.\d+)?)")
 
-TOTAL_ROW_RE = re.compile(r"^(?:total|sum|overall|all|合计|总计|汇总|小计)\b", re.IGNORECASE)
+TOTAL_ROW_RE = re.compile(r"^(?:grand total|sub[- ]?total|total|sum|overall|all|合计|总计|汇总|小计)\b", re.IGNORECASE)
+SUBTOTAL_RE = re.compile(r"^(?:sub[- ]?total|小计)\b", re.IGNORECASE)
 PCT_COL_RE = re.compile(r"(?:%|percent|占比|百分比|比例|构成比|share)", re.IGNORECASE)
 
 
@@ -294,9 +295,35 @@ def _audit_table(tbl: TableInfo, findings: list[dict[str, str]]) -> None:
     ncols = max(len(r) for r in tbl.rows)
     cap_label = (tbl.caption_above or tbl.caption_below or f"Table #{tbl.index}")[:50]
 
-    # Identify total rows
-    total_row_indices = [i for i, r in enumerate(body_rows) if r and TOTAL_ROW_RE.match(r[0].strip())]
-    data_rows = [r for i, r in enumerate(body_rows) if i not in total_row_indices]
+    if tbl.uncertain_grid:
+        findings.append(_finding("P2", "table_grid_review", cap_label,
+                                 "Table grid or merged cells require review.", "",
+                                 "Check logical columns manually before verifying totals."))
+        return
+
+    # Group boundaries index detail rows only. Never add a subtotal to its children.
+    total_row_indices = []
+    data_rows = []
+    spans = {}
+    group_start = section_start = 0
+    for i, row in enumerate(body_rows):
+        label = next((cell.strip() for cell in row if cell.strip()), "")
+        # Labels such as “A组小计” also close a group.
+        suffix = re.search(r"(小计|合计|总计|汇总|\bsub[- ]?total)\s*[:：]?$", label, re.IGNORECASE)
+        if suffix:
+            label = suffix.group(1)
+        if not TOTAL_ROW_RE.match(label):
+            data_rows.append(row)
+            continue
+        total_row_indices.append(i)
+        start = 0
+        if SUBTOTAL_RE.match(label):
+            start = group_start
+        elif label.startswith("合计") or label.lower() == "total":
+            start = section_start
+            section_start = len(data_rows)
+        spans[i] = (start, len(data_rows))
+        group_start = len(data_rows)
 
     for col in range(1, ncols):
         col_name = header[col] if col < len(header) else f"Col {col + 1}"
@@ -310,11 +337,13 @@ def _audit_table(tbl: TableInfo, findings: list[dict[str, str]]) -> None:
         # 1. Recompute Total / 合计 rows
         for t_idx in total_row_indices:
             t_row = body_rows[t_idx]
-            if col < len(t_row) and len(parsed_data) >= 2:
+            start, end = spans[t_idx]
+            if col < len(t_row) and end > start:
                 tp = _parse_number(t_row[col])
-                if tp is not None:
-                    expected_sum = sum(x[0] for x in parsed_data)
-                    tol = max(0.05, 0.01 * len(parsed_data))
+                values = [_parse_number(row[col]) for row in data_rows[start:end] if col < len(row)]
+                if tp is not None and len(values) == end - start and all(v is not None for v in values):
+                    expected_sum = sum(x[0] for x in values)
+                    tol = max(0.05, 0.01 * len(values))
                     if abs(expected_sum - tp[0]) > tol:
                         findings.append(
                             _finding(

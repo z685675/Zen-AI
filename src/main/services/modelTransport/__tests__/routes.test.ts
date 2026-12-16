@@ -317,3 +317,19 @@ it.each(['refresh', 'probe'])('cancels one caller during first %s without blocki
   await b
   expect(s.send).toHaveBeenCalledExactlyOnceWith(IP + '/v1/chat/completions', expect.objectContaining(options))
 })
+
+it.each([true, false])('ignores stale business results after a newer request (success=%s)', async (success) => {
+  const s = setup()
+  await s.router.fetch(url, options, s.send)
+  const delayed = Promise.withResolvers<Response>()
+  const healthy = () => new Response('ok', { headers: { 'x-oneapi-request-id': 'gateway' } })
+  s.send.mockImplementationOnce(() => delayed.promise)
+  const first = s.router.fetch(url, options, s.send)
+  await vi.waitFor(() => expect(s.send).toHaveBeenCalledTimes(2))
+  s.send.mockImplementationOnce(async () => (success ? healthy() : new Response(null, { status: 503 })))
+  await s.router.fetch(url, options, s.send)
+  delayed.resolve(success ? new Response(null, { status: 503 }) : healthy())
+  await first
+  await s.router.fetch(url, options, s.send)
+  expect(s.send.mock.calls.at(-1)?.[0]).toBe(success ? IP + '/v1/chat/completions' : url)
+})

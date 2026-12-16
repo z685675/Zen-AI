@@ -1,4 +1,8 @@
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
+import path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
@@ -39,4 +43,32 @@ describe('release publication gate', () => {
     expect(() => verifyReleaseAssets(release(), 'v1.1.77', '2')).toThrow('mismatch')
     expect(() => verifyReleaseAssets({ ...release(), body: '' }, 'v1.1.76', '2')).toThrow('notes')
   })
+})
+
+it('checks release metadata against actual bytes, including same-size replacements', async () => {
+  const { verifyReleaseMetadata } = createRequire(import.meta.url)('../verify-release-metadata.js')
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'zen-release-'))
+  try {
+    const url = 'Zen-AI-1.2.1-macos-x64.dmg'
+    const sha512 = createHash('sha512').update('good').digest('base64')
+    const file = path.join(dir, url)
+    const manifest = (size: number, reference = url) =>
+      writeFileSync(
+        path.join(dir, 'latest-mac.yml'),
+        JSON.stringify({ files: [{ url: reference, size, sha512 }], path: reference, sha512 })
+      )
+    manifest(4)
+    await expect(verifyReleaseMetadata(dir)).rejects.toThrow('ENOENT')
+    writeFileSync(file, 'evil')
+    await expect(verifyReleaseMetadata(dir)).rejects.toThrow('SHA-512')
+    writeFileSync(file, 'good')
+    manifest(3)
+    await expect(verifyReleaseMetadata(dir)).rejects.toThrow('Size')
+    manifest(4, '../unsafe')
+    await expect(verifyReleaseMetadata(dir)).rejects.toThrow('Invalid')
+    manifest(4, url.replace('Zen-AI', 'Zen%20AI'))
+    await expect(verifyReleaseMetadata(dir)).resolves.toContain('  Zen AI-1.2.1-macos-x64.dmg')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

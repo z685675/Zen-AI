@@ -162,11 +162,11 @@ describe('PluginBuilder', () => {
 
     expect(plugins.some((plugin) => plugin.name === 'geminiCache')).toBe(expected)
   })
-  it('keeps PDF text fallback for a Chat model promoted to native Gemini', async () => {
+  it.each(['openai', 'gemini'] as const)('keeps PDF text fallback for managed Gemini from %s', async (saved) => {
     const original = createModel({
       id: 'gemini-4-neon',
       provider: 'new-api',
-      endpoint_type: 'openai',
+      endpoint_type: saved,
       supported_endpoint_types: ['openai', 'gemini']
     })
     const plugins = buildPlugins({

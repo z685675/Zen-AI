@@ -41,6 +41,13 @@ SSH_OPTS=(
 )
 SSH_CMD="ssh -p ${PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o Compression=no -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20"
 
+# Validate before connecting. Manifest references take priority over optional exclusions.
+checksums="$(node "$(dirname "$0")/verify-release-metadata.js" "$SOURCE_DIR")"
+declare -A referenced=()
+while read -r digest filename; do
+  referenced["$filename"]=1
+done <<< "$checksums"
+
 ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "mkdir -p '${ALI_DEPLOY_PATH}' '${ALI_DEPLOY_PATH}/.rsync-partial'"
 
 # Categorize files:
@@ -66,6 +73,11 @@ for file_path in "${SOURCE_DIR}"/*; do
 
   if [[ "$base_name" == "Zen AI-"*-macos-*.dmg || "$base_name" == "Zen.AI-"*-macos-*.dmg ]]; then
     echo "[skip-duplicate] ${base_name} (hardlinked from canonical DMG on server)"
+    continue
+  fi
+
+  if [[ -n "${referenced[$base_name]:-}" ]]; then
+    payload_files+=("$file_path")
     continue
   fi
 
@@ -101,7 +113,7 @@ upload_payload_file() {
     if rsync -av \
       --partial \
       --partial-dir=.rsync-partial \
-      --size-only \
+      --checksum \
       --chmod=F644 \
       --stats \
       -e "$SSH_CMD" \
@@ -195,6 +207,8 @@ fi
 
 # Publish mutable metadata files last so clients never fetch metadata before installers are ready.
 if (( ${#metadata_files[@]} > 0 )); then
+  # Verify destination bytes including the hardlinked DMG aliases.
+  ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "cd '${ALI_DEPLOY_PATH}' && sha512sum --check --strict -" <<< "$checksums"
   echo "Publishing ${#metadata_files[@]} metadata files..."
   rsync -av \
     --checksum \

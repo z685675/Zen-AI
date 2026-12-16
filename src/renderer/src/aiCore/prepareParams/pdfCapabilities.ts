@@ -1,6 +1,7 @@
 import { isAnthropicModel, isGeminiModel } from '@renderer/config/models'
 import { isOpenAILLMModel } from '@renderer/config/models/openai'
 import type { Model, Provider, ProviderType } from '@renderer/types'
+import { isZenManagedApiHost } from '@shared/config/zenProvider'
 
 const PDF_NATIVE_PROVIDER_TYPES = new Set<ProviderType>([
   'openai-response',
@@ -13,6 +14,10 @@ const PDF_NATIVE_PROVIDER_TYPES = new Set<ProviderType>([
 ])
 
 export function supportsNativePdfInput(provider: Provider, model: Model, runtimeProviderId?: string): boolean {
+  if (provider.type === 'new-api' && isZenManagedApiHost(provider.apiHost) && model.endpoint_type === 'gemini') {
+    const endpoints = (provider.models?.find((entry) => entry.id === model.id) ?? model).supported_endpoint_types
+    return endpoints?.length === 1 && endpoints[0] === 'gemini'
+  }
   if (runtimeProviderId === 'openai' || runtimeProviderId === 'google' || runtimeProviderId === 'anthropic') {
     return true
   }

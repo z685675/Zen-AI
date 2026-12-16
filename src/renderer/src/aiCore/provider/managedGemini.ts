@@ -12,3 +12,21 @@ export function prefersManagedGemini(provider: Provider, model: Model): boolean 
     return false
   return catalog.supported_endpoint_types?.includes('gemini') ?? catalog.endpoint_type === 'gemini'
 }
+
+// Keep saved preferences intact. Only a nonempty authoritative catalog
+// can revoke a previously valid choice for this runtime request.
+export function managedEndpointFallback(
+  provider: Provider,
+  model: Model
+): Exclude<Model['endpoint_type'], 'openai-video'> {
+  if (!isZenManagedApiHost(provider.apiHost) || !model.endpoint_type) return
+  const supported = (provider.models?.find((entry) => entry.id === model.id) ?? model).supported_endpoint_types
+  if (!supported?.length || supported.includes(model.endpoint_type)) return
+  if (supported.includes('openai')) return 'openai'
+  for (const endpoint of supported) {
+    if (endpoint === 'openai-video') continue
+    if (endpoint === 'gemini' && !prefersManagedGemini(provider, { ...model, endpoint_type: 'gemini' })) continue
+    return endpoint
+  }
+  throw new Error('The managed catalog no longer supports this chat endpoint')
+}

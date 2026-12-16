@@ -42,7 +42,7 @@ import { getZenClientHeaders } from '../../utils/zenClientHeaders'
 import type { ProviderConfig } from '../types'
 import { COPILOT_DEFAULT_HEADERS } from './constants'
 import { getAiSdkProviderId } from './factory'
-import { prefersManagedGemini } from './managedGemini'
+import { managedEndpointFallback, prefersManagedGemini } from './managedGemini'
 import { managedModelFetch } from './modelTransport'
 
 const logger = loggerService.withContext('ProviderConfig')
@@ -566,10 +566,12 @@ function formatNewApiBaseURL(baseURL: string, endpointType?: string): string {
 
 function buildNewApiConfig(ctx: BuilderContext): ProviderConfig<'newapi'> {
   const inferred = getEffectiveModelEndpointType(ctx.model, ctx.actualProvider)
-  const managedGemini = prefersManagedGemini(ctx.actualProvider, ctx.model)
+  const fallback = managedEndpointFallback(ctx.actualProvider, ctx.model)
+  const managedGemini = fallback === 'gemini' || prefersManagedGemini(ctx.actualProvider, ctx.model)
   const endpointType = managedGemini
     ? 'gemini'
-    : (ctx.model.endpoint_type ??
+    : (fallback ??
+      ctx.model.endpoint_type ??
       (inferred === 'openai' || inferred === 'openai-response' || inferred === 'anthropic' || inferred === 'gemini'
         ? inferred
         : undefined))

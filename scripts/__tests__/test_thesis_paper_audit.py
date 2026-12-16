@@ -88,6 +88,62 @@ def _tbl(rows: list[list[str]], with_vertical_borders: bool = False) -> str:
 
 
 class TestThesisPaperAudit(unittest.TestCase):
+    def test_similarity_top30_memory(self):
+        import tracemalloc
+        from _doc_loader import LoadedDocument, ParagraphInfo
+        from audit_similarity import _self_matches
+        txt = ("这是中英混合重复段落用于测试查重算法内存占用以及排序稳定性 alpha beta gamma delta " * 4)[:161]
+        doc = LoadedDocument("example.txt", "txt", "zh", [ParagraphInfo(i, txt) for i in range(320)])
+        tracemalloc.start()
+        try:
+            matches, hits = _self_matches(doc, 0.55)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        print(f"320 paragraphs, {len(txt)} chars each, hits={hits}, peak_bytes={peak}")
+        self.assertEqual(hits, 51040)
+        self.assertEqual([(m["paragraph_a"], m["paragraph_b"]) for m in matches],
+                         [(0, j) for j in range(1, 31)])
+        self.assertTrue(all(m["similarity"] == 1 and m["excerpt_a"] == txt[:140] for m in matches))
+        self.assertLess(peak, 8 * 1024 * 1024)
+
+    def test_table_subtotals_and_merges(self):
+        from _doc_loader import TableInfo, W_NS, _extract_docx_table
+        from audit_data_stats import _audit_table
+        import xml.etree.ElementTree as ET
+        rows = [["组", "数量"], ["a", "1"], ["b", "2"], ["A组小计", "3"], ["c", "4"],
+                ["d", "5"], ["小计", "9"], ["合计", "12"], ["e", "4"], ["f", "1"],
+                ["Subtotal", "5"], ["合计", "5"], ["总计", "17"]]
+        findings = []
+        _audit_table(TableInfo(1, rows), findings)
+        self.assertFalse(any(f["severity"] == "P0" for f in findings))
+        rows[6][1] = "90"
+        _audit_table(TableInfo(1, rows), findings)
+        self.assertEqual(sum(f["category"] == "table_arithmetic" for f in findings), 1)
+
+        def cell(text, prop=""):
+            return f"<w:tc><w:tcPr>{prop}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+
+        def row(*cells):
+            return "<w:tr>" + "".join(cells) + "</w:tr>"
+
+        source = (f'<w:tbl xmlns:w="{W_NS}">' + row(cell("类别"), cell("编号"), cell("数量"))
+                  + row(cell("A", '<w:vMerge w:val="restart"/>'), cell("1"), cell("30"))
+                  + row(cell("", "<w:vMerge/>"), cell("2"), cell("40"))
+                  + row(cell("合计", '<w:gridSpan w:val="2"/>'), cell("70")) + "</w:tbl>")
+        tbl = _extract_docx_table(ET.fromstring(source), 1)
+        self.assertEqual(tbl.rows[-1], ["合计", "", "70"])
+        self.assertFalse(tbl.uncertain_grid)
+        findings = []
+        _audit_table(tbl, findings)
+        self.assertFalse(any(f["severity"] == "P0" for f in findings))
+        tbl.rows[-1][-1] = "71"
+        _audit_table(tbl, findings)
+        self.assertTrue(any(f["category"] == "table_arithmetic" for f in findings))
+        findings = []
+        _audit_table(_extract_docx_table(ET.fromstring(source.replace('val="2"', 'val="99999999"')), 1), findings)
+        self.assertEqual([f["severity"] for f in findings], ["P2"])
+
     def test_bilingual_reference_headings(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "paper.docx"

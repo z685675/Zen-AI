@@ -215,9 +215,12 @@ export class ClientConnectionRouter {
     const options = { ...init, redirect: 'error' as const, credentials: 'omit' as const }
     const signal = init?.signal
     const requestEpoch = this.failureEpoch
+    const requestSuccessEpoch = this.successEpoch
     const failed = () => {
       if (
         requestEpoch === this.failureEpoch &&
+        requestSuccessEpoch === this.successEpoch &&
+        policy === this.policy &&
         direct &&
         policy &&
         (!signal?.aborted || signal.reason?.name === 'TimeoutError')

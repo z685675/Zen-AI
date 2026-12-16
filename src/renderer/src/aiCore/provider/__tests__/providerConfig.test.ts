@@ -932,6 +932,21 @@ describe('providerToAiSdkConfig', () => {
   })
 
   describe('NewAPI builder', () => {
+    it('honors explicit catalog withdrawal without changing legacy or non-managed choices', async () => {
+      const p = makeProvider({ id: 'new-api', type: 'new-api', apiHost: 'https://zenai.925636.xyz' })
+      const m = makeModel('gemini-4-hydrogen', p.id, { endpoint_type: 'gemini' })
+      const entry: Model = { ...m, supported_endpoint_types: ['openai'] }
+      expect((await providerToAiSdkConfig({ ...p, models: [entry] }, m)).providerSettings).toMatchObject({
+        endpointType: 'openai'
+      })
+      expect((await providerToAiSdkConfig({ ...p, models: [m] }, m)).providerSettings).toMatchObject({
+        endpointType: 'gemini'
+      })
+      expect(
+        (await providerToAiSdkConfig({ ...p, apiHost: 'https://example.invalid', models: [entry] }, m)).providerSettings
+      ).toMatchObject({ endpointType: 'gemini' })
+      expect(m.endpoint_type).toBe('gemini')
+    })
     it('follows capability changes on catalog refresh even for an older topic snapshot', async () => {
       const provider = makeProvider({ id: 'new-api', type: 'new-api', apiHost: 'https://zenai.925636.xyz' })
       const snapshot = makeModel('gemini-4-hydrogen', provider.id, {
