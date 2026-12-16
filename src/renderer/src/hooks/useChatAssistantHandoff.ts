@@ -129,7 +129,13 @@ export function useChatAssistantHandoff(message: Message, topic: Topic, assistan
           : []
       })
 
-      const [{ data }, defaults] = await Promise.all([client.getModels(), client.getAgent(agentId)])
+      const defaultsReady = client.getAgent(agentId).catch(async (error: unknown) => {
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 'agent_not_found') throw error
+        // The OpenCode list route awaits ensureOpenCodeAgent, just as opening the assistant does.
+        await client.listAgents()
+        return client.getAgent(agentId)
+      })
+      const [{ data }, defaults] = await Promise.all([client.getModels(), defaultsReady])
       const current = store.getState()
       const localModels = new Map<string, Model>(
         current.llm.providers

@@ -3495,6 +3495,7 @@
     "warning": {
       "file": {
         "pdf_exceeds_limit": "PDF 文件 {{name}} 超出大小限制 ({{limit}})，将回退为文本提取",
+        "pdf_no_body": "无法直接提取 PDF「{{name}}」的正文，可能是扫描件或未嵌入字体。请尝试 OCR 文字识别，或转交智能助手处理。",
         "pdf_text_extraction_failed": "无法从 PDF {{name}} 中提取文本",
         "pdf_upload_failed": "上传 PDF {{name}} 失败，将回退为文本提取"
       },

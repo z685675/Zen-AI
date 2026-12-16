@@ -15,6 +15,7 @@ import i18n from 'i18next'
 
 import { getAiSdkProviderId } from '../provider/factory'
 import { getFileSizeLimit, supportsImageInput, supportsLargeFileUpload } from './modelCapabilities'
+import { hasPdfBody } from './pdfBody'
 import { supportsNativePdfInput } from './pdfCapabilities'
 
 const logger = loggerService.withContext('fileProcessor')
@@ -252,6 +253,10 @@ export async function convertFileBlockToTextPart(fileBlock: FileMessageBlock): P
           structuredError as Error
         )
         fileContent = await window.api.file.read(file.id + file.ext, true)
+      }
+      if (file.ext.toLowerCase() === '.pdf' && !hasPdfBody(fileContent)) {
+        window.toast.warning(i18n.t('message.warning.file.pdf_no_body', { name: file.origin_name }))
+        return null
       }
       const textPart = buildTextPartFromContent(file.origin_name, fileContent)
 

@@ -55,6 +55,7 @@ const pdfBlock = { file: pdfFile } as FileMessageBlock
 describe('fileProcessor PDF routing', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.stubGlobal('toast', { warning: vi.fn(), error: vi.fn() })
     mocks.getProviderByModel.mockReturnValue(provider)
     mocks.getAiSdkProviderId.mockReturnValue('custom')
     Object.assign(window.api.file, {
@@ -83,6 +84,44 @@ describe('fileProcessor PDF routing', () => {
       filename: 'report.pdf'
     })
     expect(window.api.file.base64File).toHaveBeenCalledWith('pdf-id.pdf')
+  })
+
+  it.each(['', '  \n...', '1', '=== Page 1 ===\n1', '\n\n-- 1 of 1 --\n\n'])(
+    'rejects PDF page furniture %j',
+    async (text) => {
+      vi.mocked(window.api.file.readStructured).mockResolvedValue({
+        parserVersion: 1,
+        format: 'pdf',
+        sections: [
+          { text, metadata: { page: 1 } },
+          { text: '2', metadata: { page: 2 } }
+        ]
+      })
+      await expect(convertFileBlockToTextPart(pdfBlock)).resolves.toBeNull()
+      expect(window.toast.warning).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/report\.pdf.*OCR/))
+    }
+  )
+
+  it('rejects page-only plain PDF fallback without rejecting the same text from other documents', async () => {
+    vi.mocked(window.api.file.readStructured).mockRejectedValue(new Error('No parser'))
+    const text = '=== Page 1 ===\n1\n=== Page 2 ===\n2'
+    vi.mocked(window.api.file.read).mockResolvedValue(text)
+    await expect(convertFileBlockToTextPart(pdfBlock)).resolves.toBeNull()
+    const doc = { ...pdfBlock, file: { ...pdfFile, ext: '.docx', origin_name: 'report.docx' } }
+    await expect(convertFileBlockToTextPart(doc)).resolves.toMatchObject({ text: expect.stringContaining(text) })
+    expect(window.toast.warning).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/report\.pdf.*OCR/))
+  })
+
+  it.each(['OK', '\u597d', '42', '1 | 2', '3.14', 'x=1', '() => {}'])('keeps short PDF body %j', async (text) => {
+    vi.mocked(window.api.file.readStructured).mockResolvedValue({
+      parserVersion: 1,
+      format: 'pdf',
+      sections: [{ text, metadata: { page: 1 } }]
+    })
+    await expect(convertFileBlockToTextPart(pdfBlock)).resolves.toMatchObject({
+      text: expect.stringContaining(`[page 1]\n` + text)
+    })
+    expect(window.toast.warning).not.toHaveBeenCalled()
   })
 
   it('preserves PDF page locators in extracted text', async () => {

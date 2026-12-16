@@ -3495,6 +3495,7 @@
     "warning": {
       "file": {
         "pdf_exceeds_limit": "PDF file {{name}} exceeds size limit ({{limit}}), falling back to text extraction",
+        "pdf_no_body": "Could not extract body text from PDF {{name}}. It may be a scan or lack embedded fonts. Try OCR or hand it off to the AI assistant.",
         "pdf_text_extraction_failed": "Failed to extract text from PDF {{name}}",
         "pdf_upload_failed": "Failed to upload PDF {{name}}, falling back to text extraction"
       },

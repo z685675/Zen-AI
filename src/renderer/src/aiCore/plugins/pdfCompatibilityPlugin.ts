@@ -7,6 +7,7 @@
 import type { LanguageModelV3FilePart, LanguageModelV3Message } from '@ai-sdk/provider'
 import { definePlugin } from '@cherrystudio/ai-core/core/plugins'
 import { loggerService } from '@logger'
+import { hasPdfBody } from '@renderer/aiCore/prepareParams/pdfBody'
 import { supportsNativePdfInput } from '@renderer/aiCore/prepareParams/pdfCapabilities'
 import type { Model, Provider } from '@renderer/types'
 import { extractPdfText } from '@shared/utils/pdf'
@@ -62,6 +63,10 @@ function pdfCompatibilityMiddleware(
           try {
             const textContent =
               part.data instanceof URL ? await extractPdfText(part.data) : await window.api.pdf.extractText(part.data)
+            if (!hasPdfBody(textContent)) {
+              window.toast.warning(i18n.t('message.warning.file.pdf_no_body', { name: fileName }))
+              continue
+            }
             logger.debug(`Converting PDF FilePart to TextPart for provider ${provider.id} (type: ${provider.type})`)
             newContent.push({ type: 'text', text: `${fileName}\n${textContent.trim()}` })
           } catch (error) {

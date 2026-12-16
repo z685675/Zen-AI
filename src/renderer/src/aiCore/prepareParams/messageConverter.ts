@@ -220,7 +220,10 @@ async function convertMessageToUserModelMessage(
         })
       } else if (documentVisualParts.length === 0) {
         logger.warn(`File ${file.origin_name} could not be processed in any format`)
-        window.toast.error(i18n.t('message.error.file.process_failed', { name: file.origin_name }))
+        // PDF extraction has already shown a specific diagnostic.
+        if (file.type !== FILE_TYPE.DOCUMENT || file.ext.toLowerCase() !== '.pdf') {
+          window.toast.error(i18n.t('message.error.file.process_failed', { name: file.origin_name }))
+        }
       } else {
         logger.info(`File ${file.origin_name} processed as visual-only attachment`)
       }

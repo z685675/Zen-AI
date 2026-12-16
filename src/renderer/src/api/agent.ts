@@ -243,7 +243,15 @@ export class AgentApiClient {
       }
       return data
     } catch (error) {
-      throw processError(error, 'Failed to get agent.')
+      const failure = processError(error, 'Failed to get agent.')
+      if (
+        isAxiosError(error) &&
+        error.response?.status === 404 &&
+        error.response.data?.error?.code === 'agent_not_found'
+      ) {
+        throw Object.assign(failure, { code: 'agent_not_found' })
+      }
+      throw failure
     }
   }
 

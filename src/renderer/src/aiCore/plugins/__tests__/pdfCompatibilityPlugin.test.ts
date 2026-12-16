@@ -202,6 +202,18 @@ describe('pdfCompatibilityPlugin', () => {
     })
   })
 
+  it('drops page-only PDF text from the compatibility fallback', async () => {
+    mockExtractPdfText.mockResolvedValue('\n\n-- 1 of 1 --\n\n')
+    const params = {
+      prompt: [{ role: 'user' as const, content: [makeTextPart('Hello'), makePdfFilePart()] }]
+    } as unknown as LanguageModelV3CallOptions
+    const result = await runMiddleware(makeProvider('ollama', 'ollama'), params)
+    expect(result.prompt[0].content).toEqual([makeTextPart('Hello')])
+    expect(window.toast.warning).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('message.warning.file.pdf_no_body')
+    )
+  })
+
   it('should drop PDF part and warn when text extraction fails', async () => {
     const provider = makeProvider('ollama', 'ollama')
     mockExtractPdfText.mockRejectedValue(new Error('parse failed'))

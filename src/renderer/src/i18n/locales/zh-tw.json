@@ -3495,6 +3495,7 @@
     "warning": {
       "file": {
         "pdf_exceeds_limit": "PDF 檔案 {{name}} 超出大小限制 ({{limit}})，將回退為文字擷取",
+        "pdf_no_body": "無法直接擷取 PDF「{{name}}」的正文，可能是掃描檔或未嵌入字型。請嘗試 OCR 文字辨識，或轉交智慧助手處理。",
         "pdf_text_extraction_failed": "無法從 PDF {{name}} 中擷取文字",
         "pdf_upload_failed": "上傳 PDF {{name}} 失敗，將回退為文字擷取"
       },

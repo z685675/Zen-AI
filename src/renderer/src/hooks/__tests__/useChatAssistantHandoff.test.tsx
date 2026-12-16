@@ -1,3 +1,4 @@
+import { AgentApiClient } from '@renderer/api/agent'
 import { TopicType } from '@renderer/types'
 import { AssistantMessageStatus, type Message, UserMessageStatus } from '@renderer/types/newMessage'
 import { buildAgentSessionTopicId } from '@renderer/utils/agentSession'
@@ -7,11 +8,15 @@ import { beforeEach, expect, it, vi } from 'vitest'
 
 import { useChatAssistantHandoff } from '../useChatAssistantHandoff'
 
+// Exercise the real Axios error mapping with a local, network-free adapter.
+vi.unmock('axios')
+
 const mocks = vi.hoisted(() => ({
   dispatch: vi.fn(),
   navigate: vi.fn(),
   toast: { error: vi.fn(), info: vi.fn(), warning: vi.fn() },
   getAgent: vi.fn(),
+  listAgents: vi.fn(),
   getModels: vi.fn(),
   createSession: vi.fn(),
   saveDraft: vi.fn(),
@@ -43,6 +48,7 @@ vi.mock('../agents/useAgentClient', () => ({
   useAgentClient: () => ({
     getModels: mocks.getModels,
     getAgent: mocks.getAgent,
+    listAgents: mocks.listAgents,
     createSession: mocks.createSession
   })
 }))
@@ -80,6 +86,7 @@ const sessionTopic = buildAgentSessionTopicId('session')
 let history: Message[]
 
 beforeEach(() => {
+  vi.stubGlobal('modal', undefined)
   vi.resetAllMocks()
   window.navigate = mocks.navigate
   vi.stubGlobal('toast', mocks.toast)
@@ -118,6 +125,7 @@ it('creates one Build session, prefers the chat model and sends through the agen
       configuration: expect.objectContaining({ permission_mode: 'default' })
     })
   )
+  expect(mocks.listAgents).not.toHaveBeenCalled()
   expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/new-assistant')
   expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ role: 'user', topicId: sessionTopic }),
@@ -260,4 +268,87 @@ it('falls back to user assistant default model when chat model is disallowed in 
     DEFAULT_OPENCODE_AGENT_ID,
     expect.objectContaining({ model: 'provider:assistant-default' })
   )
+})
+
+it('initializes a missing OpenCode agent once before handing off a confirmed attachment', async () => {
+  const emptyClient = new AgentApiClient(
+    {
+      baseURL: 'http://localhost',
+      headers: { Authorization: 'test' },
+      adapter: async () => {
+        throw Object.assign(new Error('Missing'), {
+          isAxiosError: true,
+          response: {
+            status: 404,
+            data: { error: { code: 'agent_not_found', type: 'not_found', message: 'Agent not found' } }
+          }
+        })
+      }
+    },
+    'v1',
+    'opencode'
+  )
+  const agents: Array<{ id: string; configuration: { permission_mode: string } }> = []
+  mocks.getAgent.mockImplementation(async (id: string) => {
+    const agent = agents.find((item) => item.id === id)
+    return agent ?? emptyClient.getAgent(id)
+  })
+  mocks.listAgents.mockImplementation(async () => {
+    agents.push({ id: DEFAULT_OPENCODE_AGENT_ID, configuration: { permission_mode: 'plan' } })
+    return { data: agents }
+  })
+  const copyHandoffAttachments = vi.fn().mockResolvedValue({
+    copied: [
+      {
+        name: 'budget.xlsx',
+        relativePath: 'handoff-attachments/budget.xlsx',
+        workspacePath: 'C:/ws/handoff-attachments/budget.xlsx'
+      }
+    ],
+    failed: []
+  })
+  const confirm = vi.fn(({ onOk }: { onOk: () => void }) => onOk())
+  vi.stubGlobal('modal', { confirm })
+  vi.stubGlobal('api', { agentLifecycle: { copyHandoffAttachments } })
+  mocks.sendMessage.mockImplementation((sent: Message) => {
+    mocks.selectMessages.mockImplementation((_, topicId: string) =>
+      topicId === sessionTopic ? [sent, { ...reply, askId: sent.id }] : history
+    )
+  })
+  const { result } = renderHook(() => useChatAssistantHandoff(reply, topic, assistant))
+  await act(async () => {
+    await result.current.transfer('execute')
+  })
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(mocks.listAgents).toHaveBeenCalledTimes(1)
+  expect(mocks.getAgent).toHaveBeenCalledTimes(2)
+  expect(mocks.createSession).toHaveBeenCalledExactlyOnceWith(
+    DEFAULT_OPENCODE_AGENT_ID,
+    expect.objectContaining({ model: 'provider:chat' })
+  )
+  expect(copyHandoffAttachments).toHaveBeenCalledExactlyOnceWith('session', [
+    { name: 'budget.xlsx', path: 'C:/work/budget.xlsx' }
+  ])
+  expect(mocks.navigate).toHaveBeenCalledWith('/new-assistant')
+  expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
+  expect(mocks.toast.error).not.toHaveBeenCalled()
+})
+
+it('does not initialize on other failures or retry a missing agent indefinitely', async () => {
+  mocks.getAgent.mockRejectedValueOnce(new Error('unavailable'))
+  const { result } = renderHook(() => useChatAssistantHandoff(reply, topic, assistant))
+  await act(async () => {
+    await result.current.transfer('edit')
+  })
+  expect(mocks.listAgents).not.toHaveBeenCalled()
+  mocks.getAgent.mockRejectedValue(Object.assign(new Error('Missing'), { code: 'agent_not_found' }))
+  mocks.listAgents.mockResolvedValue({ data: [] })
+  await act(async () => {
+    await result.current.transfer('edit')
+  })
+  expect(mocks.listAgents).toHaveBeenCalledTimes(1)
+  expect(mocks.getAgent).toHaveBeenCalledTimes(3)
+  expect(mocks.toast.error).toHaveBeenCalledWith('assistantHandoff.failed')
+  expect(mocks.createSession).not.toHaveBeenCalled()
+  expect(mocks.navigate).not.toHaveBeenCalled()
 })
