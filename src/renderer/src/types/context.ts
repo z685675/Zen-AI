@@ -64,6 +64,8 @@ export type EmbeddedFileImage = {
 
 /** Options used when rendering document pages as visual evidence. */
 export type EmbeddedFileImageOptions = {
+  /** Empty PDF text fallback only. Preserve the whole batch if any page has detail. */
+  skipUniformPdfBatch?: boolean
   /** Explicit 1-based PDF pages to render. */
   pageNumbers?: number[]
   /** Maximum number of rendered pages. The main process applies its own hard cap. */

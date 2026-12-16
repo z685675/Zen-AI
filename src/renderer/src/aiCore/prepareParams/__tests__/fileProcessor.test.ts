@@ -140,6 +140,17 @@ describe('fileProcessor PDF routing', () => {
     })
   })
 
+  it('keeps the OCR warning and passes the empty-text batch guard to PDF rendering', async () => {
+    mocks.supportsImageInput.mockReturnValue(true)
+    vi.mocked(window.api.file.readStructured).mockResolvedValue({ parserVersion: 1, format: 'pdf', sections: [] })
+    vi.mocked(window.api.file.readEmbeddedImages).mockResolvedValue([])
+    const text = await convertFileBlockToTextPart(pdfBlock)
+    expect(text).toBeNull()
+    expect(await convertEmbeddedImagesToParts(pdfBlock, model, { skipUniformPdfBatch: !text })).toEqual([])
+    expect(window.api.file.readEmbeddedImages).toHaveBeenCalledWith('pdf-id.pdf', { skipUniformPdfBatch: true })
+    expect(window.toast.warning).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/report\.pdf.*OCR/))
+  })
+
   it('selects question-relevant pages when a scanned PDF exceeds the visual page budget', async () => {
     mocks.supportsImageInput.mockReturnValue(true)
     vi.mocked(window.api.file.pdfInfo).mockResolvedValue(10)

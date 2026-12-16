@@ -63,6 +63,21 @@ const STRUCTURED_FILE_PARSER_VERSION = 3
 const MAX_STRUCTURED_DOCUMENT_BYTES = 64 * MB
 const AGENT_ATTACHMENT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,160}$/
 
+// Inspect every pixel and channel. Any variation or decoder failure preserves
+// the scan. Decode sequentially to bound peak memory.
+async function allPdfPagesUniform(pages: Uint8Array[]): Promise<boolean> {
+  try {
+    const { default: sharp } = await import('sharp')
+    for (const page of pages) {
+      const { channels } = await sharp(page).stats()
+      if (channels.some(({ min, max }) => min !== max)) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 const resolveAgentAttachmentDirectory = (workspace: string, sessionId: string, messageId?: string): string => {
   if (typeof workspace !== 'string' || !workspace.trim()) {
     throw new Error('智能助手工作区路径无效')
@@ -1047,18 +1062,19 @@ class FileStorage {
           })
           const maxBytes = 24 * MB
           let totalBytes = 0
-          return screenshots.pages.flatMap((page) => {
-            if (!page.data || totalBytes + page.data.length > maxBytes) return []
+          const pages = screenshots.pages.filter((page) => {
+            if (!page.data || totalBytes + page.data.length > maxBytes) return false
             totalBytes += page.data.length
-            return [
-              {
-                name: `page-${page.pageNumber}.png`,
-                mediaType: 'image/png',
-                base64: Buffer.from(page.data).toString('base64'),
-                page: page.pageNumber
-              }
-            ]
+            return true
           })
+          if (options.skipUniformPdfBatch && pages.length && (await allPdfPagesUniform(pages.map((page) => page.data))))
+            return []
+          return pages.map((page) => ({
+            name: `page-${page.pageNumber}.png`,
+            mediaType: 'image/png',
+            base64: Buffer.from(page.data).toString('base64'),
+            page: page.pageNumber
+          }))
         } finally {
           await parser.destroy()
         }

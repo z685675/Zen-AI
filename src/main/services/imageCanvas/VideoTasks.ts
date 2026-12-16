@@ -29,7 +29,7 @@ type StoredTask = Omit<VideoTask, 'download'> & {
   replaceDownload?: boolean
 }
 type ProviderConnection = { base: string; headers: Headers; binding: string }
-type VideoSubmission = { multipart: FormData; json: () => string }
+type VideoSubmission = string | { multipart: FormData; json: () => string }
 type VideoResult = { id?: string; task_id?: string; status?: string }
 type VideoResponse = VideoResult & { data?: VideoResult }
 
@@ -48,7 +48,12 @@ export function videoConnection(provider: ImageCanvasProvider): ProviderConnecti
   return { base, headers, binding }
 }
 
-function videoRequest(input: VideoRequest): { body: VideoSubmission; fingerprint: string } {
+function videoRequest(input: VideoRequest): {
+  body: VideoSubmission
+  fingerprint: string
+  resolution?: string
+  duration?: number
+} {
   if (
     typeof input.modelId !== 'string' ||
     !input.modelId.trim() ||
@@ -59,6 +64,28 @@ function videoRequest(input: VideoRequest): { body: VideoSubmission; fingerprint
     (input.seconds !== undefined && (!Number.isSafeInteger(input.seconds) || input.seconds < 1))
   )
     throw new Error('video_parameters_unsupported')
+  if (/^grok-imagine-video(?:$|-)/i.test(input.modelId)) {
+    const duration = input.seconds ?? 4
+    const shortSide = input.size ? Math.min(...input.size.split('x').map(Number)) : 720
+    const resolution = input.resolution ?? `${shortSide}p`
+    if (duration > 15 || typeof resolution !== 'string' || !['480p', '720p', '1080p'].includes(resolution)) {
+      throw new Error('video_parameters_unsupported')
+    }
+    if (input.firstFrame !== undefined) {
+      if (typeof input.firstFrame !== 'string') throw new Error('invalid_image')
+      decodeImage(input.firstFrame)
+    }
+    const body = JSON.stringify({
+      model: input.modelId,
+      prompt: input.prompt.trim(),
+      duration,
+      resolution,
+      n: 1,
+      input_reference: input.firstFrame
+    })
+    return { body, fingerprint: createHash('sha256').update(body).digest('hex'), resolution, duration }
+  }
+
   const fields: Record<string, string> = { model: input.modelId, prompt: input.prompt.trim() }
   if (input.size !== undefined) fields.size = input.size
   if (input.seconds !== undefined) fields.seconds = String(input.seconds)
@@ -143,7 +170,7 @@ export class VideoTasks {
   }
 
   submit(provider: ImageCanvasProvider, input: VideoRequest): VideoTask {
-    const { body, fingerprint: requestFingerprint } = videoRequest(input)
+    const { body, fingerprint: requestFingerprint, resolution, duration } = videoRequest(input)
     const connection = videoConnection(provider)
     const fingerprint = createHash('sha256')
       .update(JSON.stringify([connection.binding, requestFingerprint]))
@@ -160,7 +187,8 @@ export class VideoTasks {
       modelId: input.modelId,
       prompt: input.prompt,
       size: input.size,
-      seconds: input.seconds,
+      seconds: duration ?? input.seconds,
+      resolution,
       createdAt: new Date().toISOString(),
       status: 'submitting',
       recoverable: false,
@@ -272,12 +300,15 @@ export class VideoTasks {
 
   private async run(task: StoredTask, connection: ProviderConnection, body?: VideoSubmission): Promise<void> {
     if (body) {
-      const result = await this.query(connection, '', body.multipart).catch((error) => {
-        // A 415 explicitly rejects the body encoding. A timeout or server error
-        // doesn't establish that the original submission was rejected.
-        if (!(error instanceof Error) || error.message !== 'video_http_415') throw error
-        return this.query(connection, '', body.json())
-      })
+      const result =
+        typeof body === 'string'
+          ? await this.query(connection, '', body)
+          : await this.query(connection, '', body.multipart).catch((error) => {
+              // A 415 explicitly rejects the body encoding. A timeout or server error
+              // doesn't establish that the original submission was rejected.
+              if (!(error instanceof Error) || error.message !== 'video_http_415') throw error
+              return this.query(connection, '', body.json())
+            })
       const remoteId = result.id || result.task_id
       if (typeof remoteId !== 'string' || !taskIdPattern.test(remoteId)) throw new Error('invalid_video_task_id')
       this.update(task, { remoteId, status: 'queued', recoverable: true })

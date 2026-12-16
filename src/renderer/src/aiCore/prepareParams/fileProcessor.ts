@@ -90,7 +90,7 @@ export function formatStructuredDocument(sections: Awaited<ReturnType<typeof win
 export async function convertEmbeddedImagesToParts(
   fileBlock: FileMessageBlock,
   model?: Model,
-  options: { maxImages?: number; query?: string } = {}
+  options: { maxImages?: number; query?: string; skipUniformPdfBatch?: boolean } = {}
 ): Promise<Array<TextPart | ImagePart>> {
   if (!model || fileBlock.file.type !== FILE_TYPE.DOCUMENT || !supportsImageInput(model)) {
     return []
@@ -116,6 +116,7 @@ export async function convertEmbeddedImagesToParts(
     }
 
     const embeddedImages = await readEmbeddedImages(fileBlock.file.id + fileBlock.file.ext, {
+      ...(options.skipUniformPdfBatch ? { skipUniformPdfBatch: true } : {}),
       ...(pageNumbers?.length ? { pageNumbers } : {}),
       ...(Number.isFinite(maxImages) ? { maxPages: maxImages } : {})
     })

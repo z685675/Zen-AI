@@ -189,9 +189,12 @@ async function convertMessageToUserModelMessage(
     // have no extractable text. If page/embedded images are available, that
     // is still a valid multimodal attachment and should not show a failure
     // toast to the user.
+    const pdfFallback = !processed && file.type === FILE_TYPE.DOCUMENT && file.ext.toLowerCase() === '.pdf'
+    const pdfText = pdfFallback ? await convertFileBlockToTextPart(fileBlock) : null
     const documentVisualParts =
       includeDocumentVisuals && (!processed || file.ext.toLowerCase() !== '.pdf')
         ? await convertEmbeddedImagesToParts(fileBlock, model, {
+            ...(pdfFallback && !pdfText ? { skipUniformPdfBatch: true } : {}),
             maxImages: documentVisualBudget?.remaining,
             query: content
           })
@@ -205,7 +208,7 @@ async function convertMessageToUserModelMessage(
 
     // 如果原生处理失败，回退到文本提取
     if (!processed) {
-      const textPart = await convertFileBlockToTextPart(fileBlock)
+      const textPart = pdfFallback ? pdfText : await convertFileBlockToTextPart(fileBlock)
       if (textPart) {
         parts.push(textPart)
         logger.debug(`File ${file.origin_name} processed as text content`)

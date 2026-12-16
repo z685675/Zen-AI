@@ -37,13 +37,12 @@ export type VideoRequest = {
   modelId: string
   prompt: string
   size?: string
+  resolution?: string
   seconds?: number
   firstFrame?: string
 }
 export type VideoDownloadProgress = { receivedBytes: number; totalBytes?: number }
 export type VideoTask = Omit<VideoRequest, 'firstFrame'> & {
-  /** Kept for the first version of the local history. */
-  resolution?: string
   createdAt: string
   status: 'submitting' | 'queued' | 'running' | 'downloading' | 'completed' | 'failed' | 'uncertain'
   recoverable: boolean

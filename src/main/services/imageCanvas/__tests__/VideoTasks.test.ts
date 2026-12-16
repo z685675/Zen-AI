@@ -169,7 +169,7 @@ describe('video generation tasks', () => {
       .png()
       .toBuffer()
     const firstFrame = withFrame ? `data:image/png;base64,${data.toString('base64')}` : undefined
-    const input = { ...request(), modelId: 'grok-imagine-video-1.5', seconds: 4, size: undefined, firstFrame }
+    const input = { ...request(), modelId: 'sora-2', seconds: 4, size: undefined, firstFrame }
     const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
       if (init?.method === 'POST') {
         if (init.body instanceof FormData) return new Response(null, { status: 415 })
@@ -190,6 +190,83 @@ describe('video generation tasks', () => {
     store.submit(provider, input)
     await vi.waitFor(() => expect(store.history()[0].status).toBe('completed'))
     expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'POST', 'GET', undefined])
+  })
+
+  it.each([
+    { size: undefined, resolution: undefined, seconds: undefined, expected: '720p' },
+    { size: '480x854', resolution: undefined, seconds: 1, expected: '480p' },
+    { size: '1920x1080', resolution: undefined, seconds: 15, expected: '1080p' },
+    { size: '1280x720', resolution: '1080p', seconds: 4, expected: '1080p' }
+  ])('sends one Grok JSON POST then polls and downloads for %o', async ({ size, resolution, seconds, expected }) => {
+    const firstFrame =
+      'data:image/png;base64,' +
+      (
+        await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } })
+          .png()
+          .toBuffer()
+      ).toString('base64')
+    const input = { ...request(), modelId: 'Grok-imagine-video-1.5', size, resolution, seconds, firstFrame }
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ id: 'grok_job' }))
+      .mockResolvedValueOnce(Response.json({ status: 'completed' }))
+      .mockResolvedValueOnce(new Response(clip))
+    const store = new VideoTasks(directory(), fetch)
+    store.submit(provider, input)
+    await vi.waitFor(() => expect(store.history()[0].status).toBe('completed'))
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET', undefined])
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe('https://test.example/v1/videos')
+    expect(new Headers(init?.headers).get('content-type')).toBe('application/json')
+    expect(JSON.parse(init?.body as string)).toEqual({
+      model: input.modelId,
+      prompt: input.prompt,
+      duration: seconds ?? 4,
+      resolution: expected,
+      n: 1,
+      input_reference: firstFrame
+    })
+  })
+
+  it.each([0, -1, 1.5, 16, NaN])('rejects Grok duration %s without a POST', (seconds) => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    const store = new VideoTasks(directory(), fetch)
+    expect(() => store.submit(provider, { ...request(), modelId: 'grok-imagine-video-1.5', seconds })).toThrow(
+      'video_parameters_unsupported'
+    )
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([{ resolution: '2160p' }, { size: '3840x2160' }])(
+    'rejects unsupported Grok resolution %o before POST',
+    (spec) => {
+      const fetch = vi.fn<typeof globalThis.fetch>()
+      const store = new VideoTasks(directory(), fetch)
+      expect(() => store.submit(provider, { ...request(), modelId: 'grok-imagine-video-1.5', ...spec })).toThrow(
+        'video_parameters_unsupported'
+      )
+      expect(fetch).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([415, 502, 'timeout'])('never replays a Grok JSON submission after %s', async (status) => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    if (typeof status === 'number') fetch.mockResolvedValue(new Response(null, { status }))
+    else fetch.mockRejectedValue(new DOMException('Timed out', 'TimeoutError'))
+    const store = new VideoTasks(directory(), fetch)
+    const input = { ...request(), modelId: 'grok-imagine-video-1.5' }
+    store.submit(provider, input)
+    await vi.waitFor(() => expect(store.history()[0].status).not.toBe('submitting'))
+    store.submit(provider, input)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toEqual({
+      model: input.modelId,
+      prompt: input.prompt,
+      duration: 10,
+      resolution: '720p',
+      n: 1
+    })
+    expect(() => store.submit(provider, { ...input, resolution: '1080p' })).toThrow('request_id_conflict')
   })
 
   it('does not replay a submission with an uncertain server error', async () => {

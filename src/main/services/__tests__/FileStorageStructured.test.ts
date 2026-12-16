@@ -5,7 +5,7 @@ import type * as PathModule from 'node:path'
 
 import * as XLSX from '@e965/xlsx'
 import AdmZip from 'adm-zip'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, rgb } from 'pdf-lib'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { fileStorage } from '../FileStorage'
@@ -170,6 +170,27 @@ describe('FileStorage structured Office parsing', () => {
     expect(result).toHaveLength(1)
     expect(result[0]).toMatchObject({ name: 'page-1.png', mediaType: 'image/png' })
     expect(result[0].base64.length).toBeGreaterThan(100)
+  })
+
+  it('suppresses an all-white or solid-color PDF batch only when requested for empty text', async () => {
+    const doc = await PDFDocument.create()
+    doc.addPage([400, 300])
+    doc.addPage([400, 300]).drawRectangle({ x: 0, y: 0, width: 400, height: 300, color: rgb(0.1, 0.5, 0.9) })
+    fs.writeFileSync(path.join(tempDir, 'solid.pdf'), await doc.save())
+    const event = {} as Electron.IpcMainInvokeEvent
+    expect(await fileStorage.readEmbeddedImages(event, 'solid.pdf')).toHaveLength(2)
+    expect(await fileStorage.readEmbeddedImages(event, 'solid.pdf', { skipUniformPdfBatch: true })).toEqual([])
+  })
+
+  it('keeps all pages of an empty-text scan even with a tiny low-contrast mark on one page', async () => {
+    const doc = await PDFDocument.create()
+    doc.addPage([400, 300])
+    doc.addPage([400, 300]).drawRectangle({ x: 331, y: 79, width: 1, height: 1, color: rgb(1, 1, 0.99) })
+    fs.writeFileSync(path.join(tempDir, 'faint.pdf'), await doc.save())
+    const pages = await fileStorage.readEmbeddedImages({} as Electron.IpcMainInvokeEvent, 'faint.pdf', {
+      skipUniformPdfBatch: true
+    })
+    expect(pages.map((p) => p.page)).toEqual([1, 2])
   })
 
   it('renders only explicitly requested PDF pages', async () => {

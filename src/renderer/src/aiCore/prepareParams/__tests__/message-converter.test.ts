@@ -396,6 +396,31 @@ describe('messageConverter', () => {
       ])
     })
 
+    it('does not spend the visual budget on a suppressed PDF batch, and keeps a readable PDF unchanged', async () => {
+      const message = createMessage('user')
+      message.__mockContent = 'Compare'
+      message.__mockFileBlocks = ['empty', 'readable'].map((id) =>
+        createFileBlock(message.id, { file: { id, ext: '.pdf', type: FILE_TYPE.DOCUMENT } })
+      )
+      convertFileBlockToTextPartMock.mockResolvedValueOnce(null).mockResolvedValueOnce({ type: 'text', text: 'OK' })
+      const image = { type: 'image', image: 'scan', mediaType: 'image/png' }
+      convertEmbeddedImagesToPartsMock.mockImplementation(async (_block, _model, options) =>
+        options.skipUniformPdfBatch ? [] : [image]
+      )
+      const budget = { remaining: 1 }
+      const result = await convertMessageToSdkParam(message, true, createModel(), true, budget)
+      expect(
+        convertEmbeddedImagesToPartsMock.mock.calls.map((call) => [call[2].maxImages, call[2].skipUniformPdfBatch])
+      ).toEqual([
+        [1, true],
+        [1, undefined]
+      ])
+      expect(result).toMatchObject({
+        content: [{ type: 'text', text: 'Compare' }, { type: 'text', text: 'OK' }, image]
+      })
+      expect(budget.remaining).toBe(0)
+    })
+
     it('uses visual attachment fallback when a document has no extractable text', async () => {
       const model = createModel()
       const message = createMessage('user')
