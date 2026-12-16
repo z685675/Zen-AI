@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { isPublicIPv4Origin, isRoutableApiRequest, isTrustedDirectOrigin } from '../clientConnections'
+import {
+  isClientConnectionPolicy,
+  isPublicIPv4Origin,
+  isRoutableApiRequest,
+  isTrustedDirectOrigin,
+  parseClientConnectionPolicy
+} from '../clientConnections'
 
 describe('client connection trust boundaries', () => {
   it.each(['https://47.103.91.113', 'https://8.8.4.4', 'https://47.103.91.113:36843'])(
@@ -58,4 +64,40 @@ describe('client connection trust boundaries', () => {
     expect(isRoutableApiRequest('https://zenai.925636.xyz/v1/web-search', 'GET')).toBe(false)
     expect(isRoutableApiRequest('https://example.org/v1/web-search', 'POST')).toBe(false)
   })
+})
+
+it('preserves the v1.2.0 primary policy, discarding invalid secondary addresses independently', () => {
+  const base = {
+    schemaVersion: 1,
+    version: 4,
+    mode: 'auto',
+    directOrigin: 'https://direct.925636.xyz:36843',
+    fallbackOrigin: 'https://zenai.925636.xyz',
+    deploymentId: '1'.repeat(32),
+    updatedAt: '2026-12-01T00:00:00Z'
+  }
+  expect(parseClientConnectionPolicy(base)).toEqual(base)
+  for (const secondaryDirectOrigin of ['https://47.103.91.113:36843', 'https://cloud.925636.xyz']) {
+    const next = { ...base, secondaryDirectOrigin }
+    expect(isClientConnectionPolicy(next)).toBe(true)
+    expect(parseClientConnectionPolicy(next)).toEqual(next)
+  }
+  for (const secondaryDirectOrigin of [
+    base.directOrigin,
+    base.fallbackOrigin,
+    'https://10.0.0.1',
+    'https://cloud.925636.xyz:443',
+    'https://cloud.925636.xyz/',
+    false,
+    42
+  ]) {
+    expect(parseClientConnectionPolicy({ ...base, secondaryDirectOrigin })).toEqual(base)
+  }
+})
+it.each(['GET', 'HEAD'])('routes only single-segment asset IDs for %s', (method) => {
+  const root = 'https://zenai.925636.xyz/api/image-studio/assets/'
+  const uuid = '2f2c3350-9349-4188-8e36-a0564d46ec7f'
+  for (const id of [uuid, 'a'.repeat(64)]) expect(isRoutableApiRequest(root + id, method)).toBe(true)
+  for (const id of ['..', '../jobs', '%2e%2e/jobs', 'x/y', '---', uuid + '/x', uuid + '%2fa'])
+    expect(isRoutableApiRequest(root + id, method)).toBe(false)
 })

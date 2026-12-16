@@ -138,8 +138,8 @@ export type ImageCanvasDownloadAttempt = {
   httpStatus?: number
   edgeRequestId?: string
   addressStrategy?: 'ipv4' | 'default'
-  route?: 'ip-direct' | 'cloudflare'
-  connectionOrigin?: string
+  route?: 'nas-direct' | 'cloud-direct' | 'cloudflare'
+  originNode?: 'nas' | 'cloud'
   policyVersion?: number
   reason?:
     | 'connect-timeout'

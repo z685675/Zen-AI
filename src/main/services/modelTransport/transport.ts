@@ -3,6 +3,7 @@ import { isManagedModelRequest, transportError } from '@shared/modelTransport'
 import { fetch as nodeFetch } from 'undici'
 
 import { type ConnectionRecord, ModelConnectionPool } from './connection'
+import { currentTaskRoute, type TaskRoute } from './taskRoute'
 
 export class ModelApiTransport {
   private pool?: ModelConnectionPool
@@ -11,7 +12,8 @@ export class ModelApiTransport {
     input: RequestInfo | URL,
     init: RequestInit | undefined,
     send: typeof fetch,
-    record: ConnectionRecord
+    record: ConnectionRecord,
+    context?: TaskRoute
   ) => Promise<Response>
 
   async fetch(
@@ -27,7 +29,8 @@ export class ModelApiTransport {
           input,
           init,
           (target, options) => this.send(target, options, record, nativeFetch, true),
-          record
+          record,
+          currentTaskRoute()
         )
     }
     return this.send(input, init, record, nativeFetch)

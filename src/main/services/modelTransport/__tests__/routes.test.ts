@@ -49,7 +49,10 @@ describe('centrally managed client connection routes', () => {
     expect(s.send).toHaveBeenCalledExactlyOnceWith(IP + '/v1/chat/completions', expect.objectContaining(options))
     expect(s.check).toHaveBeenCalledOnce()
     expect(JSON.stringify(s.metadata.mock.calls)).not.toContain('secret')
-    expect(record).toHaveBeenCalledWith('connection-route', expect.objectContaining({ route: 'ip-direct', origin: IP }))
+    expect(record).toHaveBeenCalledWith(
+      'connection-route',
+      expect.objectContaining({ route: 'nas-direct', originNode: 'nas' })
+    )
   })
 
   it('falls back before POST submission if the identity check fails', async () => {
@@ -332,4 +335,349 @@ it.each([true, false])('ignores stale business results after a newer request (su
   await first
   await s.router.fetch(url, options, s.send)
   expect(s.send.mock.calls.at(-1)?.[0]).toBe(success ? IP + '/v1/chat/completions' : url)
+})
+
+const NAS = 'https://direct.925636.xyz:36843'
+const CLOUD = 'https://cloud.925636.xyz'
+const triple = { ...policy, directOrigin: NAS, secondaryDirectOrigin: CLOUD }
+const health = () => json({ schemaVersion: 1, deploymentId: policy.deploymentId })
+function layers(cold = false) {
+  let time = 10000
+  const source = vi.fn(async () => json({ data: triple }))
+  const nas = vi.fn(async () => health())
+  const cloud = vi.fn(async () => health())
+  const metadata = vi.fn<typeof fetch>(async (input, init) => {
+    const u = new URL(String(input))
+    if (init?.credentials !== 'omit' || init.redirect !== 'error' || new Headers(init.headers).has('authorization'))
+      throw new Error('unsafe metadata')
+    if (u.pathname.endsWith('/connections')) {
+      if (u.origin !== CF) throw new Error('untrusted authority')
+      return source()
+    }
+    return u.origin === NAS ? nas() : cloud()
+  })
+  const save = vi.fn()
+  const router = new ClientConnectionRouter({
+    fetch: metadata,
+    load: () => (cold ? null : { ...triple, receivedAt: time }),
+    save,
+    now: () => time
+  })
+  const send = vi.fn<typeof fetch>(async () => new Response('ok', { headers: { 'x-oneapi-request-id': 'test' } }))
+  const record = vi.fn()
+  const call = (init: RequestInit = options, ownerNode?: 'nas' | 'cloud') =>
+    router.fetch(url, init, send, record, { ownerNode })
+  const last = () => new URL(String(send.mock.calls.at(-1)?.[0])).origin
+  return {
+    router,
+    call,
+    last,
+    source,
+    save,
+    send,
+    metadata,
+    nas,
+    cloud,
+    record,
+    advance: (ms: number) => {
+      time += ms
+    }
+  }
+}
+
+describe('three-layer route decisions', () => {
+  it('uses only the canonical origin after a cold policy timeout and never resubmits on late refresh', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = layers(true)
+      const pending = Promise.withResolvers<Response>()
+      s.source.mockReturnValueOnce(pending.promise)
+      const call = s.call()
+      await vi.advanceTimersByTimeAsync(1399)
+      expect(s.send).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await call
+      expect(s.last()).toBe(CF)
+      expect(s.metadata).toHaveBeenCalledOnce()
+      pending.resolve(json({ data: triple }))
+      await s.router.refresh()
+      expect(s.send).toHaveBeenCalledOnce()
+      await s.call()
+      expect(s.last()).toBe(NAS)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('does not authorize a cached secondary without a receipt timestamp', async () => {
+    const s = setup(triple)
+    s.metadata.mockRejectedValue(new Error('offline'))
+    await s.router.fetch(url, options, s.send, undefined, { ownerNode: 'cloud' })
+    expect(s.metadata).toHaveBeenCalledOnce()
+    expect(s.send.mock.calls[0][0]).toBe(url)
+  })
+  it('moves a cloud binding from IP to domain, then rechecks both slots when deployment changes', async () => {
+    const s = layers()
+    const reserve = IP + ':36843'
+    s.source.mockResolvedValueOnce(json({ data: { ...triple, version: 3, secondaryDirectOrigin: reserve } }))
+    await s.router.refresh()
+    await s.call()
+    await s.call(options, 'cloud')
+    expect(s.last()).toBe(reserve)
+    s.advance(60001)
+    s.source.mockResolvedValueOnce(json({ data: { ...triple, version: 4 } }))
+    await s.router.refresh()
+    await s.call(options, 'cloud')
+    expect(s.last()).toBe(CLOUD)
+    await s.call()
+    expect(s.nas).toHaveBeenCalledOnce()
+    s.advance(60001)
+    s.source.mockResolvedValueOnce(json({ data: { ...triple, version: 5, deploymentId: 'b'.repeat(32) } }))
+    await s.router.refresh()
+    await s.call()
+    expect(s.last()).toBe(CF)
+    expect(s.nas).toHaveBeenCalledTimes(2)
+    expect(s.cloud).toHaveBeenCalledTimes(3)
+  })
+  it('backs off only failed policy refreshes, then returns to a minute', async () => {
+    const s = layers(true)
+    s.source.mockRejectedValue(new Error('offline'))
+    for (const [index, delay] of [5000, 15000, 30000, 60000].entries()) {
+      await s.router.refresh()
+      s.advance(delay - 1)
+      await s.router.refresh()
+      expect(s.source).toHaveBeenCalledTimes(index + 1)
+      s.advance(1)
+    }
+    s.source.mockResolvedValueOnce(json({ data: triple }))
+    await s.router.refresh()
+    s.advance(59999)
+    await s.router.refresh()
+    expect(s.source).toHaveBeenCalledTimes(5)
+    expect(s.save).toHaveBeenCalledOnce()
+  })
+  it('never blocks a cached NAS on the slow domain or probes the reserve while NAS is healthy', async () => {
+    const s = layers()
+    s.source.mockReturnValueOnce(new Promise(() => {}))
+    await s.call()
+    expect(s.last()).toBe(NAS)
+    expect(s.cloud).not.toHaveBeenCalled()
+  })
+  it('bounds foreground waits and shares hedged probes across 50 requests', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(0)
+      const pending = () => new Promise<Response>(() => {})
+      const fetcher = vi.fn<typeof fetch>(async (input) =>
+        String(input).endsWith('/connections') ? json({ data: triple }) : pending()
+      )
+      const router = new ClientConnectionRouter({ fetch: fetcher, load: () => null, save: vi.fn() })
+      const send = vi.fn<typeof fetch>(async () => new Response('ok'))
+      const batch = Promise.all(Array.from({ length: 50 }, () => router.fetch(url, options, send)))
+      await vi.advanceTimersByTimeAsync(699)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1800)
+      expect(fetcher).toHaveBeenCalledTimes(3)
+      expect(send).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await batch
+      expect(send).toHaveBeenCalledTimes(50)
+      expect(send.mock.calls.every(([input]) => input === url)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('prefers verified NAS during its priority window even if cloud is ready', async () => {
+    const s = layers()
+    await s.call(options, 'cloud')
+    const probe = Promise.withResolvers<Response>()
+    s.nas.mockReturnValueOnce(probe.promise)
+    const call = s.call()
+    probe.resolve(health())
+    await call
+    expect(s.last()).toBe(NAS)
+  })
+  it('shares one cold selection per layer and actively recovers NAS for new work', async () => {
+    const s = layers(true)
+    s.nas.mockRejectedValueOnce(new TypeError('refused'))
+    await Promise.all(Array.from({ length: 50 }, () => s.call()))
+    expect(s.source).toHaveBeenCalledOnce()
+    expect(s.nas).toHaveBeenCalledOnce()
+    expect(s.cloud).toHaveBeenCalledOnce()
+    expect(s.send.mock.calls.every(([input]) => String(input).startsWith(CLOUD))).toBe(true)
+    s.advance(30001)
+    s.router.maintain()
+    await vi.waitFor(() => expect(s.nas).toHaveBeenCalledTimes(2))
+    await s.call()
+    expect(s.last()).toBe(NAS)
+    expect(s.record).toHaveBeenLastCalledWith(
+      'connection-route',
+      expect.objectContaining({
+        entryRoute: 'nas-direct',
+        originNode: 'nas',
+        routeRecovered: true,
+        policyVersion: 2,
+        probeMs: expect.any(Number),
+        routeWaitMs: expect.any(Number)
+      })
+    )
+    await s.call(options, 'cloud')
+    expect(s.last()).toBe(CLOUD)
+  })
+  it.each(['certificate', 'identity', 'offline'])(
+    'degrades to CF on reserve %s failure without penalizing NAS',
+    async (reason) => {
+      const s = layers()
+      await s.call()
+      if (reason === 'identity') s.cloud.mockResolvedValueOnce(json({ deploymentId: 'incorrect', schemaVersion: 1 }))
+      else s.cloud.mockRejectedValueOnce(new Error(reason))
+      await s.call(options, 'cloud')
+      expect(s.last()).toBe(CF)
+      await s.call()
+      expect(s.last()).toBe(NAS)
+      expect(s.nas).toHaveBeenCalledOnce()
+    }
+  )
+  it('uses the trusted source to renew the same version and expires after 30 minutes offline', async () => {
+    const s = layers()
+    s.advance(1700000)
+    await s.router.refresh()
+    s.source.mockRejectedValue(new Error('offline'))
+    s.advance(200000)
+    await s.call(options, 'cloud')
+    expect(s.last()).toBe(CLOUD)
+    s.advance(1600001)
+    await s.call(options, 'cloud')
+    expect(s.last()).toBe(CF)
+    expect(s.cloud).toHaveBeenCalledOnce()
+  })
+  it('rejects same-version changes and rollback, and ignores revoked in-flight probes', async () => {
+    const s = layers()
+    await s.call()
+    for (const version of [1, 2]) {
+      s.advance(60001)
+      s.source.mockResolvedValueOnce(json({ data: { ...triple, version, directOrigin: 'https://other.925636.xyz' } }))
+      await s.router.refresh()
+    }
+    expect(s.save).toHaveBeenCalledOnce()
+    const late = Promise.withResolvers<Response>()
+    s.cloud.mockReturnValueOnce(late.promise)
+    const call = s.call(options, 'cloud')
+    await vi.waitFor(() => expect(s.cloud).toHaveBeenCalledOnce())
+    s.advance(60001)
+    s.source.mockResolvedValueOnce(json({ data: { ...triple, version: 3, secondaryDirectOrigin: '' } }))
+    await s.router.refresh()
+    late.resolve(health())
+    await call
+    expect(s.last()).toBe(CF)
+    await s.call()
+    expect(s.last()).toBe(NAS)
+    expect(s.nas).toHaveBeenCalledOnce()
+  })
+  it('keeps a recent success through one transient renewal, then confirms failure', async () => {
+    const s = layers()
+    await s.call()
+    s.advance(541000)
+    s.nas.mockRejectedValue(new DOMException('busy', 'TimeoutError'))
+    s.send.mockImplementation(async () => new Response('unmarked'))
+    await s.call()
+    await s.call()
+    expect(s.last()).toBe(NAS)
+    s.advance(31000)
+    s.router.maintain()
+    await vi.waitFor(() => expect(s.nas).toHaveBeenCalledTimes(3))
+    await s.call()
+    expect(s.last()).toBe(CLOUD)
+  })
+  it('does not cross nodes for unavailable NAS owners and coalesces wake probes', async () => {
+    const s = layers()
+    s.nas.mockRejectedValueOnce(new TypeError('offline'))
+    await expect(s.call(options, 'nas')).rejects.toThrow('Task owner unavailable')
+    expect(s.send).not.toHaveBeenCalled()
+    s.router.maintain(true)
+    s.router.maintain(true)
+    await s.call(options, 'nas')
+    expect(s.nas).toHaveBeenCalledTimes(2)
+    expect(s.last()).toBe(NAS)
+  })
+  it('does not replay gateway failures, cancellations or rejected uploads', async () => {
+    const s = layers()
+    s.send.mockResolvedValueOnce(new Response(null, { status: 502, headers: { 'x-oneapi-request-id': 'test' } }))
+    await s.router.fetch(CF + '/v1/videos', options, s.send)
+    s.send.mockRejectedValueOnce(new DOMException('cancel', 'AbortError'))
+    await expect(s.call()).rejects.toThrow('cancel')
+    s.send.mockResolvedValueOnce(new Response(null, { status: 403 }))
+    await s.call()
+    s.send.mockRejectedValueOnce(new TypeError('upload interrupted'))
+    await expect(s.call({ ...options, body: 'a'.repeat(20 * 1024 * 1024) })).rejects.toThrow('upload interrupted')
+    expect(s.send).toHaveBeenCalledTimes(4)
+    expect(s.send.mock.calls.every(([u]) => String(u).startsWith(NAS))).toBe(true)
+  })
+  it('keeps an inline quota turn on cloud through NAS recovery and releases after settlement', async () => {
+    const s = layers()
+    const permit = 'f'.repeat(64)
+    const input = { ...options, headers: { 'X-Zen-Model-Turn': permit, 'X-Zen-Model-Turn-Mode': 'inline-v1' } }
+    s.nas.mockRejectedValueOnce(new TypeError('offline'))
+    await Promise.all(Array.from({ length: 20 }, () => s.call(input)))
+    expect(s.send.mock.calls.every(([u]) => String(u).startsWith(CLOUD))).toBe(true)
+    s.advance(30000)
+    await s.call()
+    expect(s.last()).toBe(NAS)
+    const state = (close: boolean) =>
+      s.router.fetch(
+        CF + '/api/usage/token/model-daily/turn/state',
+        { method: 'POST', body: JSON.stringify({ model: 'm', permit, close }) },
+        s.send
+      )
+    await state(false)
+    expect(s.last()).toBe(CLOUD)
+    s.send.mockResolvedValueOnce(json({ success: true, data: { pending: true } }))
+    await state(true)
+    await s.call(input)
+    expect(s.last()).toBe(CLOUD)
+    expect(JSON.stringify([s.save.mock.calls, s.record.mock.calls, s.metadata.mock.calls])).not.toContain(permit)
+    s.send.mockResolvedValueOnce(json({ success: true, data: { pending: false } }))
+    await state(true)
+    expect(s.last()).toBe(CLOUD)
+    await s.call(input)
+    expect(s.last()).toBe(NAS)
+  })
+})
+
+it('binds a legacy turn reply to its initial node and lets expired bindings go', async () => {
+  const s = layers()
+  const permit = 'd'.repeat(64)
+  s.nas.mockRejectedValueOnce(new Error('offline'))
+  s.send.mockResolvedValueOnce(json({ success: true, data: { permit } }))
+  await s.router.fetch(
+    CF + '/api/usage/token/model-daily/turn',
+    { method: 'POST', body: JSON.stringify({ model: 'm', task_id: 'ab'.repeat(16) }) },
+    s.send
+  )
+  expect(s.last()).toBe(CLOUD)
+  s.advance(31000)
+  await s.call()
+  expect(s.last()).toBe(NAS)
+  const init = { method: 'POST', headers: { 'X-Zen-Model-Turn': permit } }
+  await s.call(init)
+  expect(s.last()).toBe(CLOUD)
+  s.advance(1800001)
+  s.router.maintain()
+  await s.call(init)
+  expect(s.last()).toBe(NAS)
+})
+it('drops an invalid cached reserve and keeps NAS, then accepts a new reserve without resetting primary health', async () => {
+  const s = layers()
+  s.source.mockResolvedValueOnce(json({ data: { ...triple, version: 3, secondaryDirectOrigin: 'https://127.0.0.1' } }))
+  await s.router.refresh()
+  await s.call(options, 'cloud')
+  expect(s.last()).toBe(CF)
+  await s.call()
+  expect(s.last()).toBe(NAS)
+  s.advance(61000)
+  s.source.mockResolvedValueOnce(json({ data: { ...triple, version: 4 } }))
+  await s.router.refresh()
+  await s.call()
+  expect(s.nas).toHaveBeenCalledOnce()
+  await s.call(options, 'cloud')
+  expect(s.last()).toBe(CLOUD)
 })

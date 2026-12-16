@@ -1,5 +1,5 @@
 import { MODEL_TRANSPORT_IPC } from '@shared/modelTransport'
-import { app, net, session } from 'electron'
+import { app, net, powerMonitor, session } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
 vi.mock('electron', async () => ({
   app: { isPackaged: false, once: vi.fn() },
   ipcMain: { handle: vi.fn((name, handler) => state.handlers.set(name, handler)) },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
   net: { fetch: vi.fn() },
   session: { defaultSession: { resolveProxy: vi.fn().mockResolvedValue('DIRECT') } }
 }))
@@ -122,4 +123,14 @@ describe('model transport IPC trust and lifecycle', () => {
       )
     }
   )
+})
+
+it('unregisters the same resume listener when the main process exits', () => {
+  const handler = vi.mocked(powerMonitor.on).mock.calls.at(-1)?.[1]
+  expect(handler).toBeTypeOf('function')
+  const cleanup = vi.mocked(app.once).mock.calls.find(([event]) => event === 'will-quit')?.[1] as
+    | (() => void)
+    | undefined
+  cleanup?.()
+  expect(powerMonitor.removeListener).toHaveBeenCalledWith('resume', handler)
 })

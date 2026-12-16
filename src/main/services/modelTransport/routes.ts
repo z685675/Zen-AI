@@ -1,29 +1,100 @@
+import { createHash } from 'node:crypto'
+
 import {
   CLIENT_CONNECTION_HEALTH,
   CLIENT_CONNECTION_ORIGIN,
   CLIENT_CONNECTION_PATH,
   type ClientConnectionPolicy,
-  isClientConnectionPolicy,
-  isRoutableApiRequest
+  isRoutableApiRequest,
+  parseClientConnectionPolicy
 } from '@shared/clientConnections'
 
 import type { ConnectionRecord } from './connection'
+import type { BusinessNode, TaskRoute } from './taskRoute'
 
 const REFRESH_MS = 60_000
 const PROBE_MS = 30_000
 const PROBE_TIMEOUT_MS = 3_000
 const COOLDOWN_STEPS_MS = [30_000, 60_000, 120_000] as const
-const HEALTH_VALID_MS = 600_000
-const RENEW_AHEAD_MS = 60_000
+const LEASE_MS = 30 * 60_000
+const REFRESH_RETRIES = [5000, 15000, 30000, REFRESH_MS]
+const ROUTE_BUDGET = 2500
 
-type RouteMetadata = { route: 'ip-direct' | 'cloudflare'; connectionOrigin: string; policyVersion?: number }
+type RouteMetadata = {
+  route: 'nas-direct' | 'cloud-direct' | 'cloudflare'
+  originNode: BusinessNode
+  policyVersion?: number
+}
+class DirectRouteState {
+  healthyUntil = 0
+  failedUntil = 0
+  lastProbe = -Infinity
+  lastBusinessSuccess = -Infinity
+  failureEpoch = 0
+  successEpoch = 0
+  consecutiveFailures = 0
+  probePending?: Promise<boolean>
+  confirming = false
+  recovered = false
+  probeMs = 0
+  constructor(
+    readonly origin: string,
+    readonly epoch: number,
+    readonly node: BusinessNode
+  ) {}
+}
+
+const turnDigest = (value: string) => createHash('sha256').update(value).digest('hex')
+const isPermit = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+
+function turnIdentity(url: URL, init?: RequestInit): { key: string; close?: boolean; begin?: boolean } | undefined {
+  if (init?.method?.toUpperCase() !== 'POST') return
+  const headers = new Headers(init.headers)
+  const permit = headers.get('X-Zen-Model-Turn')
+  if (
+    /^\/api\/usage\/token\/model-daily\/turn(?:\/state)?\/?$/.test(url.pathname) &&
+    typeof init.body === 'string' &&
+    init.body.length <= 8192
+  ) {
+    try {
+      const data = JSON.parse(init.body)
+      if (isPermit(data.permit)) return { key: turnDigest(data.permit), close: data.close === true }
+      if (/\/turn\/?$/.test(url.pathname) && typeof data.task_id === 'string' && typeof data.model === 'string') {
+        // Legacy admission assigns the permit in the reply. Bind concurrent opens by their task scope.
+        return {
+          key: turnDigest(JSON.stringify([headers.get('authorization'), data.model, data.task_id])),
+          begin: true
+        }
+      }
+    } catch {
+      return
+    }
+  }
+  return isPermit(permit) ? { key: turnDigest(permit) } : undefined
+}
+
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  if (ms <= 0) return
+  let timer: ReturnType<typeof setTimeout> | number | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(resolve, ms)
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const responseRoutes = new WeakMap<Response, RouteMetadata>()
 export const clientResponseRoute = (response: Response) => responseRoutes.get(response)
 
 interface Dependencies {
   fetch: typeof fetch
   load: () => unknown
-  save: (policy: ClientConnectionPolicy) => void
+  save: (policy: ClientConnectionPolicy, receivedAt: number) => void
   now?: () => number
 }
 
@@ -47,29 +118,67 @@ async function waitForRoute<T>(pending: Promise<T>, signal?: AbortSignal | null)
 export class ClientConnectionRouter {
   private policy?: ClientConnectionPolicy
   private refreshPending?: Promise<void>
-  private probePending?: Promise<boolean>
-  private lastRefresh = -Infinity
-  private lastProbe = -Infinity
-  private healthyUntil = 0
-  private failedUntil = 0
-  private failureEpoch = 0
-  private successEpoch = 0
-  private consecutiveFailures = 0
-  private now: () => number
+  private primary?: DirectRouteState
+  private secondary?: DirectRouteState
+  private policyEpoch = 0
+  private receivedAt = -Infinity
+  private nextRefresh = -Infinity
+  private refreshFailures = 0
+  private activeUntil = 0
+  private inFlight = 0
+  private readonly turns = new Map<string, { node: BusinessNode; expiresAt: number }>()
+  private readonly selecting = new Map<string, Promise<DirectRouteState | undefined>>()
+  private readonly now: () => number
 
   constructor(private deps: Dependencies) {
     this.now = deps.now ?? Date.now
     const cached = deps.load()
-    if (isClientConnectionPolicy(cached)) this.policy = cached
+    const policy = parseClientConnectionPolicy(cached)
+    if (policy) {
+      this.install(policy)
+      const receivedAt = (cached as { receivedAt?: number }).receivedAt
+      if (typeof receivedAt === 'number' && Number.isSafeInteger(receivedAt) && receivedAt <= this.now())
+        this.receivedAt = receivedAt
+    }
+  }
+
+  private install(next: ClientConnectionPolicy) {
+    const reset = this.policy?.mode !== next.mode || this.policy?.deploymentId !== next.deploymentId
+    this.policyEpoch++
+    const slot = (old: DirectRouteState | undefined, origin: string | undefined, node: BusinessNode) => {
+      if (next.mode !== 'auto' || !origin) return
+      return !reset && old?.origin === origin ? old : new DirectRouteState(origin, this.policyEpoch, node)
+    }
+    this.primary = slot(this.primary, next.directOrigin, 'nas')
+    this.secondary = slot(this.secondary, next.secondaryDirectOrigin, 'cloud')
+    this.policy = next
+  }
+
+  private authorized(state: DirectRouteState) {
+    // The slot's epoch changes only when this origin is replaced, including A → B → A.
+    const slot = state.node === 'nas' ? this.primary : this.secondary
+    if (slot?.epoch !== state.epoch || slot.origin !== state.origin) return false
+    if (state.node === 'nas') return true
+    const age = this.now() - this.receivedAt
+    return age >= 0 && age < LEASE_MS
+  }
+
+  maintain(resume = false) {
+    void this.refresh()
+    const now = this.now()
+    for (const [key, turn] of this.turns) if (turn.expiresAt <= now) this.turns.delete(key)
+    const nas = this.primary
+    if (!nas || (!resume && now >= this.activeUntil && !this.inFlight)) return
+    if (nas.healthyUntil > now && !nas.confirming) return
+    if (resume || now >= Math.min(nas.failedUntil, nas.lastProbe + 60000)) void this.probe(nas, true, resume)
   }
 
   async refresh(): Promise<void> {
     if (this.refreshPending) return this.refreshPending
-    if (this.now() - this.lastRefresh < REFRESH_MS) return
-    this.lastRefresh = this.now()
+    if (this.now() < this.nextRefresh) return
+    let accepted = false
     this.refreshPending = (async () => {
-      // Only the original HTTPS domain can authorize credential routing.
-      // A previous IP is a data path, never a policy authority.
+      // Only the original HTTPS origin can authorize credential routing.
       try {
         const response = await this.deps.fetch(CLIENT_CONNECTION_ORIGIN + CLIENT_CONNECTION_PATH, {
           signal: AbortSignal.timeout(3500),
@@ -82,27 +191,22 @@ export class ClientConnectionRouter {
           await response.body?.cancel()
           return
         }
-        const payload = await this.readJSON(response)
-        const next = (payload as { data?: unknown }).data
-        if (!isClientConnectionPolicy(next) || (this.policy && next.version < this.policy.version)) return
-        if (this.policy && next.version === this.policy.version) return
-        if (
-          next.directOrigin !== this.policy?.directOrigin ||
-          next.mode !== this.policy?.mode ||
-          next.deploymentId !== this.policy?.deploymentId
-        ) {
-          this.healthyUntil = 0
-          this.failedUntil = 0
-          this.consecutiveFailures = 0
-          this.lastProbe = -Infinity
-        }
-        this.deps.save(next)
-        this.policy = next
-        return
+        const payload = (await this.readJSON(response)) as { data?: unknown }
+        const next = parseClientConnectionPolicy(payload.data)
+        if (!next || (this.policy && next.version < this.policy.version)) return
+        if (next.version === this.policy?.version) {
+          // Both objects have the same canonical field order after parsing.
+          if (JSON.stringify(next) !== JSON.stringify(this.policy)) return
+        } else this.install(next)
+        this.receivedAt = this.now()
+        accepted = true
+        this.deps.save(next, this.receivedAt)
       } catch {
-        /* Keep the last policy authorized by the original HTTPS domain. */
+        // No response payload, credentials or network errors in logs.
       }
     })().finally(() => {
+      if (accepted) this.refreshFailures = 0
+      this.nextRefresh = this.now() + (accepted ? REFRESH_MS : REFRESH_RETRIES[Math.min(this.refreshFailures++, 3)])
       this.refreshPending = undefined
     })
     return this.refreshPending
@@ -123,109 +227,193 @@ export class ClientConnectionRouter {
         text += decoder.decode(item.value, { stream: true })
       }
     } finally {
-      await reader.cancel().catch(() => {})
+      void reader.cancel().catch(() => {})
       reader.releaseLock()
     }
   }
 
-  private async probe(background = false): Promise<boolean> {
-    if (this.probePending) return this.probePending
-    if (!background && this.now() < this.failedUntil) return false
-    if (this.now() - this.lastProbe < PROBE_MS) return false
-    const epoch = this.failureEpoch
-    const success = this.successEpoch
-    const policy = this.policy!
-    this.lastProbe = this.now()
-    this.probePending = (async () => {
+  private healthy(state: DirectRouteState) {
+    return this.authorized(state) && state.healthyUntil > this.now()
+  }
+
+  private succeed(state: DirectRouteState) {
+    if (state.consecutiveFailures) state.recovered = true
+    state.consecutiveFailures = 0
+    state.confirming = false
+    state.failedUntil = 0
+    state.healthyUntil = this.now() + (state.node === 'nas' ? 600000 : 120000)
+  }
+
+  private fail(state: DirectRouteState) {
+    const cooldown = COOLDOWN_STEPS_MS[Math.min(state.consecutiveFailures++, 2)]
+    state.failureEpoch++
+    state.confirming = false
+    state.recovered = false
+    state.healthyUntil = 0
+    state.failedUntil = this.now() + cooldown
+    state.lastProbe = this.now()
+  }
+
+  private async probe(state: DirectRouteState, background = false, force = false): Promise<boolean> {
+    if (!this.authorized(state)) return false
+    if (state.probePending) return state.probePending
+    const start = this.now()
+    if (!force && ((!background && start < state.failedUntil) || start - state.lastProbe < PROBE_MS)) return false
+    const { failureEpoch, successEpoch } = state
+    const current = () => this.authorized(state) && failureEpoch === state.failureEpoch
+    state.lastProbe = start
+    state.probePending = (async () => {
+      let transient = false
+      const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS)
       try {
-        const response = await this.deps.fetch(policy.directOrigin + CLIENT_CONNECTION_HEALTH, {
-          signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+        const response = await this.deps.fetch(state.origin + CLIENT_CONNECTION_HEALTH, {
+          signal,
           redirect: 'error',
           credentials: 'omit',
           cache: 'no-store'
         })
         if (!response.ok) {
+          transient = response.status >= 500 || response.status === 429
           await response.body?.cancel()
           throw new Error('Health check failed')
         }
         const health = (await this.readJSON(response)) as { schemaVersion?: number; deploymentId?: string }
-        if (health.schemaVersion !== 1 || health.deploymentId !== policy.deploymentId)
+        if (health.schemaVersion !== 1 || health.deploymentId !== this.policy?.deploymentId)
           throw new Error('Service identity mismatch')
-        if (policy !== this.policy || epoch !== this.failureEpoch) return false
-        this.consecutiveFailures = 0
-        this.failedUntil = 0
-        this.healthyUntil = this.now() + HEALTH_VALID_MS
+        if (!current()) return false
+        this.succeed(state)
         return true
-      } catch {
-        if (policy === this.policy && epoch === this.failureEpoch && success === this.successEpoch) this.fail(policy)
+      } catch (error) {
+        if (current() && successEpoch === state.successEpoch) {
+          const timeout = signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+          if (
+            background &&
+            state.node === 'nas' &&
+            this.healthy(state) &&
+            !state.confirming &&
+            start - state.lastBusinessSuccess <= 600000 &&
+            (transient || timeout)
+          ) {
+            state.confirming = true
+          } else this.fail(state)
+        }
         return false
       }
     })().finally(() => {
-      this.probePending = undefined
+      state.probeMs = this.now() - start
+      state.probePending = undefined
     })
-    return this.probePending
+    return state.probePending
   }
 
-  private fail(policy: ClientConnectionPolicy) {
-    if (this.policy !== policy) return
-    const cooldown = COOLDOWN_STEPS_MS[Math.min(this.consecutiveFailures, COOLDOWN_STEPS_MS.length - 1)]
-    this.failureEpoch++
-    this.consecutiveFailures++
-    this.healthyUntil = 0
-    this.failedUntil = this.now() + cooldown
+  private ready(state: DirectRouteState) {
+    if (!this.healthy(state)) return this.probe(state)
+    if (state.healthyUntil - this.now() <= (state.node === 'nas' ? 60000 : 30000)) void this.probe(state, true)
+    return Promise.resolve(true)
+  }
+
+  private async select(owner?: BusinessNode) {
+    const deadline = this.now() + ROUTE_BUDGET
+    if (!this.policy) await within(this.refresh(), 1400)
+    else void this.refresh()
+    const primary = owner === 'cloud' ? undefined : this.primary
+    const secondary = owner === 'nas' ? undefined : this.secondary
+    const available = secondary && this.authorized(secondary)
+    const remaining = () => deadline - this.now()
+    if (primary) {
+      const first = this.ready(primary)
+      const result = await within(first, available ? Math.min(700, remaining()) : remaining())
+      if (this.healthy(primary)) return primary
+      if (result === undefined && available) {
+        // Hedge only the unauthenticated probes. Keep waiting if either probe fails first.
+        const second = this.ready(secondary)
+        await within(Promise.race([first.then((ok) => ok || second), second.then((ok) => ok || first)]), remaining())
+        if (this.healthy(primary)) return primary
+        if (this.healthy(secondary)) return secondary
+        return
+      }
+    }
+    if (available && remaining() > 0) {
+      await within(this.ready(secondary), remaining())
+      if (primary && this.healthy(primary)) return primary
+      if (this.healthy(secondary)) return secondary
+    }
+    return
+  }
+
+  private selectTurn(key: string) {
+    const binding = this.turns.get(key)
+    if (binding && binding.expiresAt > this.now()) {
+      binding.expiresAt = this.now() + LEASE_MS
+      return this.select(binding.node)
+    }
+    this.turns.delete(key)
+    let pending = this.selecting.get(key)
+    if (!pending) {
+      pending = this.select().finally(() => this.selecting.delete(key))
+      this.selecting.set(key, pending)
+    }
+    return pending
   }
 
   async fetch(
     input: RequestInfo | URL,
     init: RequestInit | undefined,
     send: typeof fetch,
-    record: ConnectionRecord = () => {}
+    record: ConnectionRecord = () => {},
+    context?: TaskRoute
   ): Promise<Response> {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : undefined
     if (!url || !isRoutableApiRequest(url, init?.method)) return send(input, init)
-    init?.signal?.throwIfAborted()
-    if (!this.policy) await waitForRoute(this.refresh(), init?.signal)
-    else void this.refresh()
-    let policy = this.policy
-    let direct = false
-    if (policy?.mode === 'auto') {
-      const now = this.now()
-      if (now < this.healthyUntil) {
-        direct = true
-        if (this.healthyUntil - now <= RENEW_AHEAD_MS) void this.probe(true)
-      } else {
-        direct = await waitForRoute(this.probe(), init?.signal)
-      }
-    }
-    // Configuration may change while a probe is pending.
-    if (policy !== this.policy || this.policy?.mode !== 'auto') direct = false
-    policy = this.policy
-    init?.signal?.throwIfAborted()
+    const signal = init?.signal
+    signal?.throwIfAborted()
+    const started = this.now()
+    this.activeUntil = started + 120000
     const target = new URL(url)
-    if (direct && policy) target.host = new URL(policy.directOrigin).host
+    const turn = turnIdentity(target, init)
+    const selected = await waitForRoute(turn ? this.selectTurn(turn.key) : this.select(context?.ownerNode), signal)
+    signal?.throwIfAborted()
+    const owner = turn ? this.turns.get(turn.key)?.node : context?.ownerNode
+    const direct = selected && this.healthy(selected) ? selected : undefined
+    const originNode = direct?.node ?? 'cloud'
+    if (owner && owner !== originNode) throw new Error('Task owner unavailable')
+    if (direct) target.host = new URL(direct.origin).host
+    // A cancelled waiter must not pin an unsubmitted turn.
+    if (turn && !owner) this.turns.set(turn.key, { node: originNode, expiresAt: this.now() + LEASE_MS })
+    context?.selected?.(originNode)
+    const route = direct ? (direct.node === 'nas' ? 'nas-direct' : 'cloud-direct') : 'cloudflare'
+    const meta: RouteMetadata = { route, originNode, policyVersion: this.policy?.version }
     try {
       record('connection-route', {
-        route: direct ? 'ip-direct' : 'cloudflare',
-        origin: target.origin,
-        policyVersion: policy?.version
+        ...meta,
+        entryRoute: route,
+        routeReason: owner
+          ? 'bound'
+          : direct?.node === 'nas'
+            ? 'preferred'
+            : this.policy?.mode === 'cloudflare'
+              ? 'forced'
+              : 'fallback',
+        probeMs: (direct ?? this.primary)?.probeMs ?? 0,
+        routeWaitMs: this.now() - started,
+        routeRecovered: direct?.recovered ?? false
       })
+      if (direct) direct.recovered = false
     } catch {
       /* diagnostics only */
     }
     const options = { ...init, redirect: 'error' as const, credentials: 'omit' as const }
-    const signal = init?.signal
-    const requestEpoch = this.failureEpoch
-    const requestSuccessEpoch = this.successEpoch
+    const failureEpoch = direct?.failureEpoch
+    const successEpoch = direct?.successEpoch
+    const current = () => direct && this.authorized(direct) && failureEpoch === direct.failureEpoch
     const failed = () => {
       if (
-        requestEpoch === this.failureEpoch &&
-        requestSuccessEpoch === this.successEpoch &&
-        policy === this.policy &&
         direct &&
-        policy &&
+        current() &&
+        successEpoch === direct.successEpoch &&
         (!signal?.aborted || signal.reason?.name === 'TimeoutError')
       )
-        this.fail(policy)
+        this.fail(direct)
     }
     const cleanup = () => signal?.removeEventListener('abort', aborted)
     const aborted = () => {
@@ -234,27 +422,37 @@ export class ClientConnectionRouter {
     }
     if (direct) signal?.addEventListener('abort', aborted, { once: true })
     const tag = (response: Response) => {
-      responseRoutes.set(response, {
-        route: direct ? 'ip-direct' : 'cloudflare',
-        connectionOrigin: target.origin,
-        policyVersion: policy?.version
-      })
+      responseRoutes.set(response, meta)
       return response
     }
+    this.inFlight++
     try {
       const response = await send(target.href, options)
-      const gatewayResponded = response.headers.has('x-oneapi-request-id')
-      if (direct && policy && gatewayResponded && policy === this.policy && requestEpoch === this.failureEpoch) {
-        this.successEpoch++
-        // Direct NAS gateway answered; renew health and do not blame NAS for later upstream stream errors.
-        this.consecutiveFailures = 0
-        this.failedUntil = 0
-        this.healthyUntil = Math.max(this.healthyUntil, this.now() + HEALTH_VALID_MS)
+      if ((turn?.close || turn?.begin) && response.ok) {
+        // A pending settlement is polled again with this same permit.
+        const reply = (await this.readJSON(response.clone()).catch(() => undefined)) as
+          | { success?: boolean; data?: { pending?: boolean; permit?: unknown } }
+          | undefined
+        const binding = this.turns.get(turn.key)
+        if (binding && reply?.success) {
+          if (turn.begin && isPermit(reply.data?.permit)) {
+            this.turns.set(turnDigest(reply.data.permit), binding)
+          } else if (turn.close && reply.data?.pending !== true) {
+            for (const [key, value] of this.turns) if (value === binding) this.turns.delete(key)
+          }
+        }
+      }
+      const gatewayResponded =
+        response.headers.has('x-oneapi-request-id') || (response.status >= 400 && response.status < 500)
+      if (direct && gatewayResponded && current()) {
+        direct.successEpoch++
+        direct.lastBusinessSuccess = this.now()
+        this.succeed(direct)
         cleanup()
-      } else if (direct && policy && [502, 503, 504].includes(response.status)) {
+      } else if (direct && [502, 503, 504].includes(response.status)) {
         failed()
       }
-      if (!direct || !policy || !response.body || gatewayResponded) {
+      if (!direct || !response.body || gatewayResponded) {
         cleanup()
         return tag(response)
       }
@@ -285,9 +483,11 @@ export class ClientConnectionRouter {
         new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
       )
     } catch (error) {
-      failed()
+      if (!(error instanceof Error && error.name === 'AbortError')) failed()
       cleanup()
       throw error
+    } finally {
+      this.inFlight--
     }
   }
 }

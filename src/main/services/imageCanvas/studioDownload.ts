@@ -128,7 +128,6 @@ export async function downloadStudioAsset(
       const route = clientResponseRoute(response)
       if (route) {
         Object.assign(detail, route)
-        if (route.route === 'ip-direct') detail.addressStrategy = 'ipv4'
       }
       detail.headersMs = Math.round(performance.now() - started)
       const ray = response.headers.get('cf-ray')

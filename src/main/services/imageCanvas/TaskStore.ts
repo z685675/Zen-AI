@@ -443,7 +443,7 @@ export class ImageCanvasTaskStore {
       throw error
     }
     if (task.providerBinding && /^[a-f0-9]{64}$/.test(task.providerBinding)) {
-      const downloads = this.studioAssets.forScope(task.providerBinding).downloads
+      const downloads = this.studioAssets.forScope(task.providerBinding, task.remote?.ownerNode).downloads
       for (const download of task.diagnostics?.downloads || [])
         if (/^[a-f0-9-]{32,64}$/.test(download.assetId)) downloads?.remove(download.assetId)
     }
@@ -519,8 +519,8 @@ export class ImageCanvasTaskStore {
       this.persist()
     }
     try {
-      const studioAssets = isZenManagedApiHost(provider.apiHost)
-        ? this.studioAssets.forScope(providerBinding(provider))
+      let studioAssets = isZenManagedApiHost(provider.apiHost)
+        ? this.studioAssets.forScope(providerBinding(provider), task.remote?.ownerNode)
         : undefined
       try {
         for (const reference of input?.references || [])
@@ -536,6 +536,7 @@ export class ImageCanvasTaskStore {
             this.request,
             (remote) => {
               task.remote = remote
+              if (remote.ownerNode && studioAssets?.forNode) studioAssets = studioAssets.forNode(remote.ownerNode)
               if (task.diagnostics?.transport === 'studio') task.diagnostics.generationSubmitted = true
               this.persist()
             },

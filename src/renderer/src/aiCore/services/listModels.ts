@@ -9,10 +9,12 @@ import {
   zodSchema
 } from '@ai-sdk/provider-utils'
 import { loggerService } from '@logger'
+import { managedModelFetch } from '@renderer/aiCore/provider/modelTransport'
 import type { EndpointType, Model, Provider } from '@renderer/types'
 import { EndPointTypeSchema, SystemProviderIds } from '@renderer/types'
 import { formatApiHost, withoutTrailingSlash } from '@renderer/utils'
 import { isAIGatewayProvider, isGeminiProvider, isOllamaProvider } from '@renderer/utils/provider'
+import { isRoutableApiRequest } from '@shared/clientConnections'
 import { modelCapacityFields, parseModelCapabilities, registerModelCapabilities } from '@shared/modelCapabilities'
 import { defaultAppHeaders } from '@shared/utils'
 import { splitApiKeyString } from '@shared/utils/apiKeys'
@@ -71,7 +73,8 @@ async function getFromApi<T>({
       requestHeaders.set('Cache-Control', 'no-cache, no-store')
       requestHeaders.set('Pragma', 'no-cache')
 
-      return fetch(input, {
+      const send = isRoutableApiRequest(url) ? managedModelFetch(fetch) : fetch
+      return send(input, {
         ...init,
         cache: 'no-store',
         headers: requestHeaders

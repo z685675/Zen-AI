@@ -16,12 +16,14 @@ import {
   validateImageCapabilities
 } from '@shared/config/imageCapabilities'
 
+import { type BusinessNode, taskFetch, type TaskRoute } from '../modelTransport/taskRoute'
 import { decodeImage, geminiImageConfig, imageCanvasTimeout, type ImageFetch } from './protocol'
 import type { StudioAssets } from './StudioAssetCache'
 import { downloadStudioAsset } from './studioDownload'
 import { ImageStudioRequestError, studioJson as json } from './studioRequest'
 
 export type CanvasRemoteJob = {
+  ownerNode?: BusinessNode
   origin: string
   submissionId: string
   kind?: 'dashscope' | 'comfyui' | 'results'
@@ -206,6 +208,13 @@ export async function generateStudioImages(
 ): Promise<Buffer[]> {
   const root = endpoint(provider)
   const auth = headers(provider)
+  const route: TaskRoute = {
+    selected: (node) => {
+      route.ownerNode ??= node
+    }
+  }
+  const originalRequest = request
+  request = taskFetch(request, route)
   let capabilities: { models: Capability[]; submission_lookup?: boolean; asset_reuse?: boolean }
   progress('configuring')
   try {
@@ -218,6 +227,7 @@ export async function generateStudioImages(
       throw new ImageStudioRequestError(error.failure, 'studio_upgrade_required')
     throw error
   }
+  if (route.ownerNode && studioAssets?.forNode) studioAssets = studioAssets.forNode(route.ownerNode)
   if (capabilities.submission_lookup !== true) throw new Error('studio_upgrade_required')
   const model = capabilities.models?.find((model) => model.id === input.modelId)
   if (!model) throw new Error('studio_model_unavailable')
@@ -278,7 +288,7 @@ export async function generateStudioImages(
     assetIds.push(asset.id)
   }
   const maskAssetId = input.mask ? assetIds.pop() : undefined
-  const remote = { origin: new URL(root).origin, submissionId: input.id }
+  const remote = { origin: new URL(root).origin, submissionId: input.id, ownerNode: route.ownerNode }
   // Persist the submission identity before POST. A lost response can only trigger
   // status lookup; it never triggers another billable generation request.
   signal?.throwIfAborted()
@@ -311,7 +321,7 @@ export async function generateStudioImages(
       throw error
     // The server may already own this task. Look up the same submission key.
   }
-  return readStudioImages(provider, remote, request, initial, progress, studioAssets, signal, onConfirmed)
+  return readStudioImages(provider, remote, originalRequest, initial, progress, studioAssets, signal, onConfirmed)
 }
 
 export async function readStudioImages(
@@ -325,6 +335,10 @@ export async function readStudioImages(
   onConfirmed?: () => void
 ): Promise<Buffer[]> {
   const root = endpoint(provider, remote)
+  if (remote.ownerNode) {
+    request = taskFetch(request, { ownerNode: remote.ownerNode })
+    if (studioAssets?.forNode) studioAssets = studioAssets.forNode(remote.ownerNode)
+  }
   const auth = headers(provider)
   const deadline = Date.now() + imageCanvasTimeout
   let view = initial

@@ -4,9 +4,11 @@ import { join } from 'node:path'
 
 import { loggerService } from '@logger'
 
+import type { BusinessNode } from '../modelTransport/taskRoute'
 import { type DownloadCheckpoints, StudioDownloadCache } from './StudioDownloadCache'
 
 export type StudioAssets = {
+  forNode?: (node: BusinessNode) => StudioAssets
   find: (bytes: Buffer) => string | undefined
   remember: (bytes: Buffer, id: string) => void
   forget: (bytes: Buffer) => void
@@ -54,7 +56,9 @@ export class StudioAssetCache {
     }
   }
 
-  forScope(scope: string): StudioAssets {
+  forScope(providerScope: string, node?: BusinessNode): StudioAssets {
+    // Old unscoped IDs remain available to legacy tasks. Never guess their node.
+    const scope = node ? digest(Buffer.from(providerScope + ':' + node)) : providerScope
     const find = (bytes: Buffer) => {
       const hash = digest(bytes)
       return this.entries.find(
@@ -77,6 +81,7 @@ export class StudioAssetCache {
       this.persist()
     }
     return {
+      forNode: (owner) => this.forScope(providerScope, owner),
       downloads: this.downloads.forScope(scope),
       find,
       forget,

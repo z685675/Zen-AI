@@ -8,6 +8,6 @@ export function getClientConnectionRouter(): ClientConnectionRouter {
   return (router ??= new ClientConnectionRouter({
     fetch: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
     load: () => configManager.get<unknown>(ConfigKeys.ClientConnectionPolicy),
-    save: (policy) => configManager.set(ConfigKeys.ClientConnectionPolicy, policy)
+    save: (policy, receivedAt) => configManager.set(ConfigKeys.ClientConnectionPolicy, { ...policy, receivedAt })
   }))
 }

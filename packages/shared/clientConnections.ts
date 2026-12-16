@@ -7,6 +7,7 @@ export interface ClientConnectionPolicy {
   version: number
   mode: 'auto' | 'cloudflare'
   directOrigin: string
+  secondaryDirectOrigin?: string
   fallbackOrigin: typeof CLIENT_CONNECTION_ORIGIN
   deploymentId: string
   updatedAt: string
@@ -68,6 +69,7 @@ export function isClientConnectionPolicy(value: unknown): value is ClientConnect
     p.version > 0 &&
     (p.mode === 'auto' || p.mode === 'cloudflare') &&
     p.fallbackOrigin === CLIENT_CONNECTION_ORIGIN &&
+    typeof p.directOrigin === 'string' &&
     (isTrustedDirectOrigin(p.directOrigin) || (p.mode === 'cloudflare' && p.directOrigin === '')) &&
     typeof p.deploymentId === 'string' &&
     /^[a-f0-9]{32}$/i.test(p.deploymentId) &&
@@ -76,9 +78,36 @@ export function isClientConnectionPolicy(value: unknown): value is ClientConnect
   )
 }
 
+/** Keep only known fields. Old clients validate the primary policy independently. */
+export function parseClientConnectionPolicy(value: unknown): ClientConnectionPolicy | undefined {
+  if (!isClientConnectionPolicy(value)) return
+  const { schemaVersion, version, mode, directOrigin, fallbackOrigin, deploymentId, updatedAt, secondaryDirectOrigin } =
+    value
+  const policy: ClientConnectionPolicy = {
+    schemaVersion,
+    version,
+    mode,
+    directOrigin,
+    fallbackOrigin,
+    deploymentId,
+    updatedAt
+  }
+  if (
+    typeof secondaryDirectOrigin === 'string' &&
+    secondaryDirectOrigin !== directOrigin &&
+    secondaryDirectOrigin !== fallbackOrigin &&
+    isTrustedDirectOrigin(secondaryDirectOrigin)
+  ) {
+    policy.secondaryDirectOrigin = secondaryDirectOrigin
+  }
+  return policy
+}
+
 /** Only the owned API origin is eligible. Downloads and browser websites are excluded. */
 export function isRoutableApiRequest(value: string, method = 'GET'): boolean {
   try {
+    // URL normalizes dot segments before pathname validation.
+    if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)|\\/i.test(value.split(/[?#]/, 1)[0])) return false
     const u = new URL(value)
     if (u.origin !== CLIENT_CONNECTION_ORIGIN || u.username || u.password || u.hash) return false
     const verb = method.toUpperCase()
@@ -90,7 +119,7 @@ export function isRoutableApiRequest(value: string, method = 'GET'): boolean {
     )
       return ['GET', 'HEAD'].includes(verb)
     if (
-      /^\/api\/image-studio\/(?:bootstrap|models|jobs(?:\/(?:by-submission\/)?[a-zA-Z0-9_-]+)?|assets(?:\/[a-f0-9]+)?)\/?$/.test(
+      /^\/api\/image-studio\/(?:bootstrap|models|jobs(?:\/(?:by-submission\/)?[a-zA-Z0-9_-]+)?|assets(?:\/(?:[\da-fA-F]+|[\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12}))?)\/?$/.test(
         u.pathname
       )
     )

@@ -8,6 +8,8 @@ import type { VideoRequest } from '@shared/config/videoGeneration'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { installClientConnectionRouter, routeManagedFetch } from '../../modelTransport/apiFetch'
+import { ClientConnectionRouter } from '../../modelTransport/routes'
 import { VideoTasks } from '../VideoTasks'
 
 vi.unmock('node:fs')
@@ -285,4 +287,60 @@ describe('video generation tasks', () => {
     expect(() => store.submit(provider, { ...request(), seconds: -1 })).toThrow('video_parameters_unsupported')
     expect(fetch).not.toHaveBeenCalled()
   })
+})
+
+it('pins video polling to cloud and resumes a download over CF after the reserve fails', async () => {
+  const path = directory()
+  const cloud = 'https://cloud.925636.xyz'
+  const apiHost = 'https://zenai.925636.xyz'
+  const source = { ...provider, apiHost }
+  const input = request()
+  const policy = {
+    schemaVersion: 1,
+    mode: 'auto',
+    directOrigin: 'https://direct.925636.xyz:36843',
+    secondaryDirectOrigin: cloud,
+    fallbackOrigin: apiHost,
+    version: 3,
+    deploymentId: 'a'.repeat(32),
+    updatedAt: '2026-12-01T00:00:00Z'
+  }
+  let restored = false
+  const makeRouter = () =>
+    new ClientConnectionRouter({
+      load: () => ({ ...policy, receivedAt: Date.now() }),
+      save: vi.fn(),
+      fetch: async (target) => {
+        const u = new URL(String(target))
+        if (u.origin === apiHost) return Response.json({ data: policy })
+        if ((u.origin === cloud) === restored) throw new Error('unavailable')
+        return Response.json(policy)
+      }
+    })
+  installClientConnectionRouter(makeRouter())
+  const seen: string[] = []
+  const send = routeManagedFetch(async (target, init) => {
+    const u = new URL(String(target))
+    seen.push(u.origin)
+    if (init?.method === 'POST') {
+      expect(JSON.parse(readFileSync(join(path, 'tasks.json'), 'utf8'))[0].ownerNode).toBe('cloud')
+      return Response.json({ id: 'remote' })
+    }
+    if (!u.pathname.endsWith('/content')) return Response.json({ status: 'completed' })
+    if (!restored) throw new Error('download interrupted')
+    return new Response(clip)
+  })
+  const first = new VideoTasks(path, send)
+  first.submit(source, input)
+  await vi.waitFor(() => expect(first.history()[0].readyToDownload).toBe(true))
+  await vi.waitFor(() => expect(first.history()[0].status).toBe('uncertain'))
+  const disk = readFileSync(join(path, 'tasks.json'), 'utf8')
+  expect(disk).not.toContain(cloud)
+  expect(disk).not.toContain('36843')
+  restored = true
+  installClientConnectionRouter(makeRouter())
+  const second = new VideoTasks(path, send)
+  second.recover(source, input.id)
+  await vi.waitFor(() => expect(second.history()[0].status).toBe('completed'))
+  expect(seen).toEqual([cloud, cloud, cloud, apiHost])
 })

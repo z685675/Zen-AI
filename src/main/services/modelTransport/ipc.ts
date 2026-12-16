@@ -2,7 +2,7 @@ import path from 'node:path'
 
 import { DIAGNOSTIC_OPERATION_HEADER, DIAGNOSTIC_TRACE_HEADER } from '@shared/diagnostics'
 import { MODEL_TRANSPORT_IPC, type ModelTransportRequest } from '@shared/modelTransport'
-import { app, ipcMain, net, session } from 'electron'
+import { app, ipcMain, net, powerMonitor, session } from 'electron'
 
 import { getClientConnectionRouter } from '../ClientConnectionService'
 import { recordMainDiagnostic } from '../DiagnosticEvidenceService'
@@ -15,9 +15,11 @@ export function registerModelTransportIpc() {
   modelApiTransport.resolveProxy = (url) => session.defaultSession.resolveProxy(url)
   const routes = getClientConnectionRouter()
   installClientConnectionRouter(routes)
-  modelApiTransport.route = (input, init, send, record) => routes.fetch(input, init, send, record)
+  modelApiTransport.route = (input, init, send, record, context) => routes.fetch(input, init, send, record, context)
   void routes.refresh()
-  const refresh = setInterval(() => void routes.refresh(), 60_000)
+  const resume = () => routes.maintain(true)
+  powerMonitor.on('resume', resume)
+  const refresh = setInterval(() => routes.maintain(), 5000)
   refresh.unref()
   const broker = new ModelTransportBroker((request, signal) => {
     const headers = new Headers(request.headers)
@@ -79,6 +81,7 @@ export function registerModelTransportIpc() {
   )
   app.once('will-quit', () => {
     clearInterval(refresh)
+    powerMonitor.removeListener('resume', resume)
     broker.stop()
     void modelApiTransport.destroy()
   })

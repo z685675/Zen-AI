@@ -125,6 +125,7 @@ function report(value: unknown): CallToolResult {
 }
 
 type TaskRecord = {
+  ownerNode?: 'nas' | 'cloud'
   model: string
   state: 'reserved' | 'accepted' | 'rejected' | 'unknown' | 'completed'
   missing?: boolean
@@ -226,7 +227,7 @@ export async function callAssistantMediaTool(
   const confirm = () => {
     const current = readTask(marker)
     if (current && (current.state === 'reserved' || current.state === 'unknown'))
-      recordTask(marker, { model, state: 'accepted' })
+      recordTask(marker, { model, ownerNode: current.ownerNode, state: 'accepted' })
   }
   if (!payload && known?.state === 'rejected')
     return report({
@@ -239,7 +240,7 @@ export async function callAssistantMediaTool(
     if ((known && known.state !== 'rejected') || !payload) {
       results = await readStudioImages(
         provider,
-        { origin, submissionId: id },
+        { origin, submissionId: id, ownerNode: known?.ownerNode },
         request,
         undefined,
         undefined,
@@ -253,10 +254,10 @@ export async function callAssistantMediaTool(
         provider,
         { ...payload, id, providerId: provider.id, size: 'auto', background: 'auto', quality: 'auto', count: 1 },
         request,
-        () => {
+        (remote) => {
           // Atomic reservation before POST. Concurrent or restarted calls only read status.
           const existing = readTask(marker)
-          const record: TaskRecord = { state: 'reserved', model }
+          const record: TaskRecord = { state: 'reserved', model, ownerNode: remote.ownerNode }
           if (existing) {
             if (existing.state !== 'rejected') throw new Error('Submission already reserved')
             recordTask(marker, record)
@@ -291,9 +292,9 @@ export async function callAssistantMediaTool(
       // A lost POST may race the first lookup. Require a second independent
       // miss, and never reopen a previously confirmed or still active job.
       if (denied || (missing && current.state === 'unknown' && current.missing && !submitting.has(marker))) {
-        recordTask(marker, { model, state: 'rejected' })
+        recordTask(marker, { model, ownerNode: current.ownerNode, state: 'rejected' })
       } else if ((reserved || !submitting.has(marker)) && current.state !== 'accepted') {
-        recordTask(marker, { model, state: 'unknown', missing })
+        recordTask(marker, { model, ownerNode: current.ownerNode, state: 'unknown', missing })
       }
     }
     turn.throwIfAborted()
@@ -319,7 +320,7 @@ export async function callAssistantMediaTool(
     .png()
     .toBuffer({ resolveWithObject: true })
   const saved = await writeAssistantOutput(output, data, roots, options)
-  recordTask(marker, { model, state: 'completed' })
+  recordTask(marker, { model, ownerNode: readTask(marker)?.ownerNode, state: 'completed' })
   const result = report({
     status: 'completed',
     task_id: id,

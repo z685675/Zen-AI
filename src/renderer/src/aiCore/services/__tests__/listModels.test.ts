@@ -6,6 +6,8 @@ import type { Provider } from '@renderer/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockGetFromApi = vi.fn()
+const managed = vi.hoisted(() => vi.fn((send: typeof fetch) => send))
+vi.mock('@renderer/aiCore/provider/modelTransport', () => ({ managedModelFetch: managed }))
 vi.mock('@ai-sdk/provider-utils', () => ({
   createJsonResponseHandler: vi.fn(() => 'json-handler'),
   createJsonErrorResponseHandler: vi.fn(() => 'error-handler'),
@@ -445,4 +447,23 @@ describe('listModels', () => {
       expect(models).toEqual([])
     })
   })
+})
+
+it('only bridges the managed new-api directory', async () => {
+  const send = vi.fn(async () => Response.json({ data: [] }))
+  vi.stubGlobal('fetch', send)
+  try {
+    managed.mockClear()
+    mockGetFromApi.mockImplementation(async ({ url, fetch: request }) => {
+      await request(url)
+      return { value: { data: [] } }
+    })
+    for (const apiHost of ['https://example.org/v1', 'https://zenai.925636.xyz/v1']) {
+      await listModels(makeProvider({ id: 'panel', type: 'new-api', apiHost }))
+      expect(managed).toHaveBeenCalledTimes(apiHost.includes('zenai') ? 1 : 0)
+    }
+    expect(send).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

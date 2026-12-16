@@ -16,6 +16,7 @@ import {
 } from '@shared/config/videoGeneration'
 import { splitApiKeyString } from '@shared/utils/apiKeys'
 
+import { type BusinessNode, taskFetch } from '../modelTransport/taskRoute'
 import { decodeImage, imageEndpoint, limitedBytes } from './protocol'
 
 const logger = loggerService.withContext('VideoTasks')
@@ -26,8 +27,10 @@ type StoredTask = Omit<VideoTask, 'download'> & {
   binding: string
   fingerprint: string
   remoteId?: string
+  ownerNode?: BusinessNode
   replaceDownload?: boolean
 }
+type TaskConnection = ProviderConnection & { request: typeof fetch }
 type ProviderConnection = { base: string; headers: Headers; binding: string }
 type VideoSubmission = string | { multipart: FormData; json: () => string }
 type VideoResult = { id?: string; task_id?: string; status?: string }
@@ -242,7 +245,16 @@ export class VideoTasks {
 
   private start(task: StoredTask, connection: ProviderConnection, body?: VideoSubmission): void {
     this.active.add(task.id)
-    void this.run(task, connection, body)
+    const context = {
+      ownerNode: task.ownerNode,
+      selected: (node: BusinessNode) => {
+        if (!context.ownerNode) {
+          this.update(task, { ownerNode: node })
+          context.ownerNode = node
+        }
+      }
+    }
+    void this.run(task, { ...connection, request: taskFetch(this.request, context) }, body)
       .catch((error) => {
         const code =
           error instanceof Error && /^(?:video_http_\d{3}|model_price_not_configured)$/.test(error.message)
@@ -262,10 +274,10 @@ export class VideoTasks {
       .finally(() => this.active.delete(task.id))
   }
 
-  private async query(connection: ProviderConnection, path: string, body?: FormData | string): Promise<VideoResult> {
+  private async query(connection: TaskConnection, path: string, body?: FormData | string): Promise<VideoResult> {
     const headers = new Headers(connection.headers)
     if (body instanceof FormData) headers.delete('content-type')
-    const response = await this.request(`${connection.base}/videos${path}`, {
+    const response = await connection.request(`${connection.base}/videos${path}`, {
       method: body ? 'POST' : 'GET',
       body,
       headers,
@@ -298,7 +310,7 @@ export class VideoTasks {
     }
   }
 
-  private async run(task: StoredTask, connection: ProviderConnection, body?: VideoSubmission): Promise<void> {
+  private async run(task: StoredTask, connection: TaskConnection, body?: VideoSubmission): Promise<void> {
     if (body) {
       const result =
         typeof body === 'string'
@@ -358,12 +370,12 @@ export class VideoTasks {
     }
   }
 
-  private async download(task: StoredTask, connection: ProviderConnection, path: string): Promise<void> {
+  private async download(task: StoredTask, connection: TaskConnection, path: string): Promise<void> {
     const final = join(this.directory, `${task.id}.mp4`)
     if (!task.replaceDownload && existsSync(final)) return
     const scratch = `${final}.part`
     const signal = AbortSignal.timeout(5 * 60_000)
-    const response = await this.request(`${connection.base}/videos${path}`, {
+    const response = await connection.request(`${connection.base}/videos${path}`, {
       headers: connection.headers,
       credentials: 'omit',
       redirect: 'error',

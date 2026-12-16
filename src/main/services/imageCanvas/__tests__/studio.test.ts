@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import type { ImageCanvasProvider, ImageCanvasRequest } from '@shared/config/imageCanvas'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { installClientConnectionRouter, routeManagedFetch } from '../../modelTransport/apiFetch'
+import { ClientConnectionRouter } from '../../modelTransport/routes'
 import { generateCanvasImages } from '../protocol'
 import { readStudioImages, studioModels } from '../studio'
 import type { StudioAssets } from '../StudioAssetCache'
@@ -547,4 +549,64 @@ describe('background Zen image jobs', () => {
     await expect(readStudioImages(provider, remote, request, job)).rejects.toThrow('result_too_large')
     expect(request).toHaveBeenCalledOnce()
   })
+})
+
+it('keeps the entire studio job on cloud after NAS recovers during bootstrap', async () => {
+  const cloud = 'https://cloud.925636.xyz'
+  const policy = {
+    schemaVersion: 1,
+    mode: 'auto',
+    directOrigin: 'https://direct.925636.xyz:36843',
+    secondaryDirectOrigin: cloud,
+    fallbackOrigin: provider.apiHost,
+    version: 4,
+    deploymentId: 'a'.repeat(32),
+    updatedAt: '2026-12-01T00:00:00Z'
+  }
+  let recovered = false
+  const router = new ClientConnectionRouter({
+    load: () => ({ ...policy, receivedAt: Date.now() }),
+    save: vi.fn(),
+    fetch: async (target) => {
+      const origin = new URL(String(target)).origin
+      if (origin === provider.apiHost) return Response.json({ data: policy })
+      if (origin === policy.directOrigin && !recovered) throw new Error('offline')
+      return Response.json(policy)
+    }
+  })
+  installClientConnectionRouter(router)
+  const seen: string[] = []
+  const accepted = vi.fn()
+  const cache: StudioAssets = { find: () => randomUUID(), remember: vi.fn(), forget: vi.fn(), alias: vi.fn() }
+  const send = routeManagedFetch(async (target, init) => {
+    const u = new URL(String(target))
+    seen.push(u.origin)
+    expect(new Headers(init?.headers).has('ownerNode')).toBe(false)
+    if (u.pathname.endsWith('/bootstrap')) {
+      recovered = true
+      router.maintain(true)
+      const data = await bootstrap().json()
+      return json({ ...data.data, asset_reuse: true })
+    }
+    if (init?.method === 'HEAD') return new Response(null, { status: 404 })
+    if (u.pathname.endsWith('/assets')) return json({ id: randomUUID() })
+    if (u.pathname.endsWith('/jobs')) throw new Error('submission response lost')
+    if (u.pathname.includes('/by-submission/')) return json(job)
+    return new Response('image')
+  })
+  await generateCanvasImages(
+    provider,
+    { ...input(), references: ['data:image/png;base64,iVBORw0KGgo='] },
+    send,
+    accepted,
+    undefined,
+    cache
+  )
+  expect(accepted).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ ownerNode: 'cloud', origin: provider.apiHost })
+  )
+  // Lost POST cools L2. Only status and download may continue over L3, never NAS.
+  expect(seen).toEqual([cloud, cloud, cloud, cloud, provider.apiHost, provider.apiHost])
+  await send(provider.apiHost + '/api/status')
+  expect(seen.at(-1)).toBe(policy.directOrigin)
 })
