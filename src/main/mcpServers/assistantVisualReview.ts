@@ -1,11 +1,10 @@
-import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import sharp from 'sharp'
 
-import { writeAssistantOutput } from './assistantFileSafety'
 import type { AssistantProductOptions } from './assistantProductTools'
+import { cleanupVisualReviews, visualPreviewStore } from './assistantVisualPreviewStore'
 
 export class VisualCheckError extends Error {
   constructor(
@@ -81,12 +80,12 @@ export function startVisualReview(product: AssistantProductOptions, file: string
   if (round > 2) throw new Error('Visual repair limit reached. ' + reviewRule)
   rounds.set(key, round + 1)
   const remaining = () => Math.max(0, 3 - (rounds.get(key) ?? 3))
-  const directory = path.join(product.workspace, '.zen-verify', randomUUID())
+  const store = visualPreviewStore(product, file)
   const previews: Array<{ page: number | string; path: string }> = []
   const images: CallToolResult['content'] = []
   const attached: Array<number | string> = []
   const requested = new Set<number | string>()
-  const save = async (page: number | string, png: Buffer) => {
+  const savePage = async (page: number | string, png: Buffer) => {
     signal?.throwIfAborted()
     requested.add(page)
     if (previews.length >= 4) return
@@ -98,9 +97,7 @@ export function startVisualReview(product: AssistantProductOptions, file: string
     if (data.length > 1536 * 1024)
       data = await sharp(data).resize({ width: 1200, height: 1550, fit: 'inside' }).png({ palette: true }).toBuffer()
     if (data.length > 1536 * 1024) throw new Error('Preview exceeds 1.5 MiB limit')
-    const saved = await writeAssistantOutput(path.join(directory, 'page-' + page + '.png'), data, [product.workspace], {
-      signal
-    })
+    const saved = await store.save(page, data, signal)
     previews.push({ page, path: saved.path })
     const image = await inlinePreview(product, data)
     if (image) {
@@ -108,7 +105,14 @@ export function startVisualReview(product: AssistantProductOptions, file: string
       attached.push(page)
     }
   }
+  let writes = Promise.resolve()
+  const save = (page: number | string, png: Buffer) => {
+    const next = writes.then(() => savePage(page, png))
+    writes = next.catch(() => undefined)
+    return next
+  }
   function finish(payload: object, unavailable = false, isError = false): CallToolResult {
+    void cleanupVisualReviews(product.workspace)
     if (unavailable) rounds.set(key, 3)
     const meta = payload as { verification?: { details?: Record<string, unknown> }; slide_count?: number }
     const details = meta.verification?.details
@@ -135,5 +139,5 @@ export function startVisualReview(product: AssistantProductOptions, file: string
     if (!(error instanceof VisualCheckError)) throw error
     return finish({ status: 'failed', verified: false, reason: error.message }, error.unavailable, true)
   }
-  return { save, finish, failed, remaining }
+  return { save, finish, failed, remaining, bindArtifact: store.bindArtifact }
 }

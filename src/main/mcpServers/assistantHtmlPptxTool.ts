@@ -199,6 +199,7 @@ export async function callHtmlPptxTool(
     approve: product.approveOverwrite,
     onWrite: product.onFileWrite
   })
+  if (saved.path !== outputPath) await review.bindArtifact(saved.path)
   const file = {
     path: saved.path,
     format: 'pptx',

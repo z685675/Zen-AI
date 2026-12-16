@@ -184,6 +184,8 @@ describe('HTML PPTX tools through Assistant MCP', () => {
     })
     const second = await client.call(exportPptx, args)
     expect(second.data.path).toBe(path.join(workspace, 'result (1).pptx'))
+    const marker = path.join(path.dirname(second.data.rendered_previews[0].path), '.zen-verify-meta.json')
+    expect(JSON.parse(await fs.readFile(marker, 'utf8')).artifact).toBe('result (1).pptx')
     expect(onFileWrite).toHaveBeenCalledWith(second.data.path)
     expect(onDelivery).toHaveBeenLastCalledWith({
       htmlExport: true,
