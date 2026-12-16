@@ -1,3 +1,4 @@
+import type * as ChildProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 
 import AdmZip from 'adm-zip'
@@ -88,4 +89,106 @@ it.each([
   expect(spawn).toHaveBeenCalledTimes(expected ? 2 : 1)
   cleanup.emit('close', 0)
   await expect(run).resolves.toMatchObject({ status: 'failed' })
+})
+
+it('limits Excel retries to the three selected operations and parses only safe diagnostics', async () => {
+  const child = childProcess()
+  spawn.mockReturnValueOnce(child)
+  const run = recalculateWorkbook(input, 'required')
+  await vi.advanceTimersByTimeAsync(0)
+  const script = writeFile.mock.calls[1][1] as string
+  expect(script.match(/Invoke-ExcelStep '[a-z]+'/g)).toEqual([
+    "Invoke-ExcelStep 'open'",
+    "Invoke-ExcelStep 'recalc'",
+    "Invoke-ExcelStep 'save'"
+  ])
+  expect(script).toContain("$code -notin @('0x80010001','0x800AC472')")
+  expect(script).toContain('$retry -ge 2')
+  expect(script).toContain('300 * ($retry + 1)')
+  expect(script).toContain("Start-OfficeStage 'export'")
+  child.stdout.emit('data', 'ZEN_OFFICE_STAGE=com-create\r\nZEN_OFFICE_STAGE_MS=20\r\nZEN_OFFICE_STAGE=save\r\n')
+  child.stdout.emit('data', 'ZEN_OFFICE_STAGE_MS=925\r\nZEN_OFFICE_HRESULT=0x800AC472\r\n')
+  child.stdout.emit('data', 'ZEN_OFFICE_STAGE=secret\nZEN_OFFICE_HRESULT=0x80010001 secret.xlsx\n')
+  child.emit('close', 1)
+  const result = await run
+  expect(result.diagnostics).toEqual({
+    stage: 'save',
+    stageMs: 925,
+    hresult: '0x800AC472',
+    timings: { 'com-create': 20, save: 925 }
+  })
+  expect(JSON.stringify(result)).not.toContain('secret')
+})
+
+it('times a stalled stage without extending the host timeout', async () => {
+  const child = childProcess()
+  spawn.mockReturnValueOnce(child)
+  const run = recalculateWorkbook(input, 'required')
+  await vi.advanceTimersByTimeAsync(500)
+  child.stdout.emit('data', 'ZEN_OFFICE_STAGE=open\r\n')
+  await vi.advanceTimersByTimeAsync(61_000)
+  await expect(run).resolves.toMatchObject({ status: 'failed', diagnostics: { stage: 'open', stageMs: 59_500 } })
+})
+
+it('does not forward raw COM startup output on unavailable hosts', async () => {
+  const child = childProcess()
+  spawn.mockReturnValueOnce(child)
+  const run = recalculateWorkbook(input, 'required')
+  await vi.advanceTimersByTimeAsync(0)
+  child.stdout.emit('data', 'secret.xlsx\nZEN_OFFICE_STAGE=com-create\nZEN_OFFICE_HRESULT=0x80040154\n')
+  child.emit('close', 44)
+  const result = await run
+  expect(result.diagnostics?.hresult).toBe('0x80040154')
+  expect(result.reason).not.toContain('secret')
+})
+
+it.runIf(process.platform === 'win32')('executes the retry helper against simulated COM failures', async () => {
+  const { execFileSync } = await vi.importActual<typeof ChildProcess>('node:child_process')
+  const child = childProcess()
+  spawn.mockReturnValueOnce(child)
+  const run = recalculateWorkbook(input, 'required')
+  await vi.advanceTimersByTimeAsync(0)
+  child.emit('close', 1)
+  await run
+  const script = writeFile.mock.calls[1][1] as string
+  const helpers = script.slice(
+    script.indexOf('$stageTimer = $null'),
+    script.indexOf("try {\n  Start-OfficeStage 'com-create'")
+  )
+  const command =
+    helpers +
+    `
+function Start-Sleep($Milliseconds) { [Console]::WriteLine("delay=$Milliseconds") }
+foreach ($hr in @(0x80010001,0x800AC472,0x80004005)) {
+  $tries = 0
+  try {
+    Invoke-ExcelStep 'open' {
+      $script:tries++
+      if ($hr -ne 0x80010001 -or $tries -lt 3) {
+        throw [Runtime.InteropServices.COMException]::new("secret.xlsx", $hr)
+      }
+    }
+  } catch { [Console]::WriteLine("failure=$(Get-OfficeHResult $_)") }
+  [Console]::WriteLine("tries=$tries")
+}
+Write-OfficeElapsed
+`
+  const output = execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')],
+    { encoding: 'utf8', windowsHide: true, timeout: 4000 }
+  )
+  expect(output.match(/(?:delay|tries|failure)=\w+/g)).toEqual([
+    'delay=300',
+    'delay=600',
+    'tries=3',
+    'delay=300',
+    'delay=600',
+    'failure=0x800AC472',
+    'tries=3',
+    'failure=0x80004005',
+    'tries=1'
+  ])
+  expect(output.match(/ZEN_OFFICE_STAGE_MS=\d+/g)).toHaveLength(3)
+  expect(output).not.toContain('secret')
 })

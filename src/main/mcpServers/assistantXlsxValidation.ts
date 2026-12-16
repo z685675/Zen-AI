@@ -77,9 +77,15 @@ export async function validateWorkbook(
     }
   }
   result.details.recalculation = 'unavailable'
+  if (converted.diagnostics) {
+    const { stage, stageMs, hresult } = converted.diagnostics
+    if (stage) result.details.recalculation_stage = stage
+    if (stageMs !== undefined) result.details.recalculation_stage_ms = stageMs
+    if (hresult) result.details.recalculation_hresult = hresult
+  }
   const warning =
     'Formula recalculation is not verified. ' + (converted.reason || 'Recalculated cells missing or inconsistent.')
-  if (mode === 'required') throw new Error(warning)
+  if (mode === 'required') throw Object.assign(new Error(warning), { diagnostics: converted.diagnostics })
   result.warnings.push(warning)
 }
 

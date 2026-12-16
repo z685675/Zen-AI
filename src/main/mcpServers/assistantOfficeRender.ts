@@ -16,6 +16,7 @@ export interface OfficeRenderResult {
   pdf?: Buffer
   workbook?: Buffer
   reason?: string
+  diagnostics?: OfficeDiagnostics
 }
 
 const RENDER_TIMEOUT_MS = 60_000
@@ -94,6 +95,9 @@ async function convert(
       const result = await microsoft()
       if (result.status === 'rendered' || !libreOffice) return result
       await fsp.rm(outputPath, { force: true })
+      const fallback = await renderWithLibreOffice(libreOffice, inputPath, outputPath, tempDir)
+      if (fallback.status !== 'rendered') fallback.diagnostics = result.diagnostics
+      return fallback
     }
     if (libreOffice) return await renderWithLibreOffice(libreOffice, inputPath, outputPath, tempDir)
     if (process.platform === 'win32') return await microsoft()
@@ -174,6 +178,27 @@ async function renderWithMicrosoftOffice(
   }
 }
 
+interface OfficeDiagnostics {
+  stage?: string
+  stageMs?: number
+  hresult?: string
+  timings: Record<string, number>
+}
+
+function officeDiagnostics(stdout: string): OfficeDiagnostics {
+  const diagnostics: OfficeDiagnostics = { timings: {} }
+  for (const line of stdout.split(/\r?\n/)) {
+    const stage = /^ZEN_OFFICE_STAGE=(com-create|verify-host|configure|open|recalc|save|export)$/.exec(line)?.[1]
+    if (stage) diagnostics.stage = stage
+    const ms = /^ZEN_OFFICE_STAGE_MS=(\d{1,9})$/.exec(line)?.[1]
+    if (ms && diagnostics.stage) diagnostics.timings[diagnostics.stage] = Number(ms)
+    const code = /^ZEN_OFFICE_HRESULT=(0x[\da-fA-F]{8})$/.exec(line)?.[1]
+    if (code) diagnostics.hresult = code
+  }
+  if (diagnostics.stage) diagnostics.stageMs = diagnostics.timings[diagnostics.stage]
+  return diagnostics
+}
+
 async function convertPrivateCopy(
   format: ConversionFormat,
   inputPath: string,
@@ -188,19 +213,22 @@ async function convertPrivateCopy(
     RENDER_TIMEOUT_MS,
     format
   )
+  const diagnostics = officeDiagnostics(result.stdout)
   if (result.exitCode !== 0) {
-    const stageMatches = [...result.stdout.matchAll(/^ZEN_OFFICE_STAGE=([a-z0-9_-]+)$/gm)]
-    const lastStage = stageMatches[stageMatches.length - 1]?.[1]
-    const stageSuffix = lastStage ? ` (stage: ${lastStage})` : ''
+    const { stage, stageMs, hresult } = diagnostics
+    const context = [stage && 'stage: ' + stage, stageMs !== undefined && stageMs + ' ms', hresult].filter(Boolean)
+    let reason = 'Microsoft Office could not convert the private copy'
+    if (result.exitCode === 124) reason = 'Microsoft Office timed out'
+    if (result.exitCode === 44) {
+      reason = result.stdout.startsWith('Office already in use, refusing to attach')
+        ? 'Office already in use, refusing to attach'
+        : 'Microsoft Office unavailable'
+    }
     return {
       status: result.exitCode === 44 ? 'unavailable' : 'failed',
       renderer: 'microsoft-office',
-      reason:
-        result.exitCode === 44
-          ? result.stdout.split(/\r?\n/)[0] || 'Microsoft Office unavailable'
-          : result.exitCode === 124
-            ? `Microsoft Office timed out${stageSuffix}`
-            : `Microsoft Office could not convert the private copy${stageSuffix}`
+      diagnostics,
+      reason: context.length ? reason + ' (' + context.join(', ') + ')' : reason
     }
   }
   try {
@@ -209,11 +237,12 @@ async function convertPrivateCopy(
       renderer: 'microsoft-office',
       [outputPath.endsWith('.xlsx') ? 'workbook' : 'pdf']: await fsp.readFile(outputPath)
     }
-  } catch (error) {
+  } catch {
     return {
       status: 'failed',
       renderer: 'microsoft-office',
-      reason: `Microsoft Office did not create the output: ${errorMessage(error)}`
+      diagnostics,
+      reason: 'Microsoft Office did not create the output'
     }
   }
 }
@@ -280,6 +309,7 @@ function runProcess(executable: string, args: string[], timeoutMs: number, offic
     let stderr = ''
     let settled = false
     let timedOut = false
+    let stageStarted: number | undefined
     let grace: NodeJS.Timeout | undefined
     const finish = (code: number) => {
       if (settled) return
@@ -296,6 +326,10 @@ function runProcess(executable: string, args: string[], timeoutMs: number, offic
       timedOut = true
       stderr = 'Renderer timed out'
       if (office) {
+        // A blocked COM call cannot emit its own elapsed marker.
+        if (stageStarted !== undefined && officeDiagnostics(stdout).stageMs === undefined) {
+          stdout += '\nZEN_OFFICE_STAGE_MS=' + Math.max(0, Date.now() - stageStarted) + '\n'
+        }
         // Give finally a chance to release COM. Only terminate the script itself
         // here, as an Office process may have acquired a user window.
         grace = setTimeout(() => {
@@ -320,7 +354,10 @@ function runProcess(executable: string, args: string[], timeoutMs: number, offic
     }, timeoutMs)
     timer.unref()
     child.stdout.on('data', (chunk) => {
-      if (stdout.length < 4096) stdout += String(chunk)
+      if (stdout.length >= 4096) return
+      const previousStage = office && officeDiagnostics(stdout).stage
+      stdout += String(chunk)
+      if (office && previousStage !== officeDiagnostics(stdout).stage) stageStarted = Date.now()
     })
     child.stderr.on('data', (chunk) => {
       if (stderr.length < 4096) stderr += String(chunk)
@@ -351,12 +388,40 @@ for ($n=0; $n -lt 8 -and (Get-Process -Name $name -ErrorAction SilentlyContinue)
 }
 if (Get-Process -Name $name -ErrorAction SilentlyContinue) { Write-Output 'Office already in use, refusing to attach'; exit 44 }
 $owned = $false
-$stage = 'init'
+$stageTimer = $null
+function Write-OfficeElapsed {
+  if ($null -ne $stageTimer) {
+    [Console]::Out.WriteLine("ZEN_OFFICE_STAGE_MS=$($stageTimer.ElapsedMilliseconds)")
+  }
+}
+function Start-OfficeStage([string]$Name) {
+  Write-OfficeElapsed
+  $script:stage = $Name
+  $script:stageTimer = [Diagnostics.Stopwatch]::StartNew()
+  [Console]::Out.WriteLine("ZEN_OFFICE_STAGE=$Name")
+  [Console]::Out.Flush()
+}
+function Get-OfficeHResult($failure) {
+  return ('0x{0:X8}' -f $failure.Exception.GetBaseException().HResult)
+}
+function Invoke-ExcelStep([string]$Step, [scriptblock]$Action) {
+  Start-OfficeStage $Step
+  for ($retry = 0; ; $retry++) {
+    try {
+      & $Action
+      return
+    } catch {
+      $code = Get-OfficeHResult $_
+      if ($retry -ge 2 -or $code -notin @('0x80010001','0x800AC472')) { throw }
+      Start-Sleep -Milliseconds (300 * ($retry + 1))
+    }
+  }
+}
 try {
-  $stage = 'com-create'
+  Start-OfficeStage 'com-create'
   $started = [DateTime]::UtcNow
-  try { $application = New-Object -ComObject "$prog.Application" } catch { Write-Output 'Office COM unavailable'; exit 44 }
-  $stage = 'verify-host'
+  $application = New-Object -ComObject "$prog.Application"
+  Start-OfficeStage 'verify-host'
   $hosts = @(Get-CimInstance Win32_Process -Filter "Name='$name.exe'")
   if ($hosts.Count -ne 1 -or $hosts[0].CommandLine -notmatch '(?:^|\s)[-/](automation|embedding)\b') {
     Write-Output 'Cannot confirm a private automation process'; exit 44
@@ -369,35 +434,35 @@ try {
   [Console]::Out.WriteLine("ZEN_OFFICE_PID=$($privateProcess.Id),$($privateProcess.StartTime.ToUniversalTime().Ticks)")
   [Console]::Out.Flush()
   if ($Format -eq 'xlsx') { Start-Sleep -Milliseconds 900 }
-  $stage = 'configure'
+  Start-OfficeStage 'configure'
   $application.AutomationSecurity = 3
   if ($Format -eq 'pptx') {
     $application.DisplayAlerts = 1
-    $stage = 'open'; Write-Output "ZEN_OFFICE_STAGE=$stage"
+    Start-OfficeStage 'open'
     $document = $application.Presentations.Open($InputPath, $true, $true, $false)
-    $stage = 'export'; Write-Output "ZEN_OFFICE_STAGE=$stage"
+    Start-OfficeStage 'export'
     $document.SaveAs($OutputPath, 32)
   } elseif ($Format -eq 'docx') {
     $application.Visible = $false
     $application.DisplayAlerts = 0
-    $stage = 'open'; Write-Output "ZEN_OFFICE_STAGE=$stage"
+    Start-OfficeStage 'open'
     $document = $application.Documents.Open($InputPath, $false, $true, $false)
-    $stage = 'export'; Write-Output "ZEN_OFFICE_STAGE=$stage"
+    Start-OfficeStage 'export'
     $document.ExportAsFixedFormat($OutputPath, 17)
   } else {
     $application.Visible = $false
     $application.DisplayAlerts = $false
     $application.EnableEvents = $false
     $application.AskToUpdateLinks = $false
-    $stage = 'open'; Write-Output "ZEN_OFFICE_STAGE=$stage"
-    $document = $application.Workbooks.Open($InputPath, 0, $true)
-    $stage = 'recalc'; Write-Output "ZEN_OFFICE_STAGE=$stage"
-    $application.CalculateFullRebuild()
-    $stage = 'save'; Write-Output "ZEN_OFFICE_STAGE=$stage"
-    $document.SaveCopyAs($OutputPath)
+    Invoke-ExcelStep 'open' { $script:document = $application.Workbooks.Open($InputPath, 0, $true) }
+    Invoke-ExcelStep 'recalc' { $application.CalculateFullRebuild() }
+    Invoke-ExcelStep 'save' { $document.SaveCopyAs($OutputPath) }
   }
+  Write-OfficeElapsed
 } catch {
-  Write-Output "ZEN_OFFICE_STAGE=$stage"
+  Write-OfficeElapsed
+  [Console]::Out.WriteLine("ZEN_OFFICE_HRESULT=$(Get-OfficeHResult $_)")
+  if ($stage -eq 'com-create') { exit 44 }
   exit 1
 } finally {
   try {

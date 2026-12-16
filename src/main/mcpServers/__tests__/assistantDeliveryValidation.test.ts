@@ -280,6 +280,22 @@ it('detects a missing worksheet and a static total', async () => {
   await expect(check('report.xlsx', workbook('<f>missing!B1+1</f><v>1</v>'))).rejects.toThrow('missing sheet')
   expect((await check('report.xlsx', workbook('<v>10</v>'))).warnings.join(' ')).toContain('B3')
 })
+it('keeps sanitized COM diagnostics when formula verification is unavailable or required', async () => {
+  const buffer = workbook('<f>1+2</f><v>3</v>')
+  const diagnostics = { stage: 'recalc', stageMs: 917, hresult: '0x800AC472', timings: { recalc: 917 } }
+  vi.spyOn(office, 'recalculateWorkbook').mockResolvedValue({ status: 'failed', diagnostics })
+  const result = await verifyGeneratedOutput({ format: 'xlsx', buffer })
+  expect(result.details).toMatchObject({
+    recalculation: 'unavailable',
+    recalculation_stage: 'recalc',
+    recalculation_stage_ms: 917,
+    recalculation_hresult: '0x800AC472'
+  })
+  await expect(verifyGeneratedOutput({ format: 'xlsx', buffer, renderValidation: 'required' })).rejects.toMatchObject({
+    diagnostics
+  })
+})
+
 it('rereads a separately recalculated workbook, never trusting the input cache', async () => {
   const buffer = workbook('<f>1+2</f><v>3</v>')
   const recalc = vi
