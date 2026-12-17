@@ -117,6 +117,8 @@ export enum IpcChannel {
   // agent messages
   AgentMessage_PersistExchange = 'agent-message:persist-exchange',
   AgentMessage_GetHistory = 'agent-message:get-history',
+  ProviderPairing_Redeem = 'provider-pairing:redeem',
+  ProviderPairing_Refresh = 'provider-pairing:refresh',
   Agent_BootstrapBuiltins = 'agent:bootstrap-builtins',
   Agent_RecoveredUpdated = 'agent:recovered-updated',
   Agent_PreviewImage = 'agent:preview-image',

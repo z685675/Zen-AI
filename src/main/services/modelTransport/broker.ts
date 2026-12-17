@@ -1,4 +1,4 @@
-import { isRoutableApiRequest } from '@shared/clientConnections'
+import { isRoutableApiRequest, PAIRING_REDEEM_PATH } from '@shared/clientConnections'
 import {
   discardResponseBody,
   isManagedModelRequest,
@@ -126,6 +126,7 @@ export class ModelTransportBroker {
       typeof request.id !== 'string' ||
       !/^[\w-]{1,128}$/.test(request.id) ||
       typeof request.url !== 'string' ||
+      request.url.includes(PAIRING_REDEEM_PATH) ||
       typeof request.method !== 'string' ||
       !(isManagedModelRequest(request.url, request.method) || isRoutableApiRequest(request.url, request.method)) ||
       (request.body !== undefined && (typeof request.body !== 'string' || request.method.toUpperCase() !== 'POST')) ||

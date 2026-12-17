@@ -1,4 +1,5 @@
 export const CLIENT_CONNECTION_ORIGIN = 'https://zenai.925636.xyz'
+export const PAIRING_REDEEM_PATH = '/api/client/pairing/redeem'
 export const CLIENT_CONNECTION_PATH = '/api/client/connections'
 export const CLIENT_CONNECTION_HEALTH = '/api/client/connection-health'
 
@@ -111,6 +112,8 @@ export function isRoutableApiRequest(value: string, method = 'GET'): boolean {
     const u = new URL(value)
     if (u.origin !== CLIENT_CONNECTION_ORIGIN || u.username || u.password || u.hash) return false
     const verb = method.toUpperCase()
+    if (u.pathname === PAIRING_REDEEM_PATH)
+      return verb === 'POST' && value === CLIENT_CONNECTION_ORIGIN + PAIRING_REDEEM_PATH
     if (!['GET', 'HEAD', 'POST', 'DELETE'].includes(verb)) return false
     if (u.pathname === '/v1/web-search' || u.pathname === '/v1/audio/transcribe') return verb === 'POST'
     if (

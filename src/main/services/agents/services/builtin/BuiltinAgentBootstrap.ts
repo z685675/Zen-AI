@@ -26,13 +26,13 @@ const logger = loggerService.withContext('BuiltinAgentBootstrap')
  * Skills are installed first (shared dependency). Agent inits run in parallel
  * since they operate on different rows and don't conflict.
  */
-export async function bootstrapBuiltinAgents(): Promise<void> {
+export async function bootstrapBuiltinAgents(requireReady = false): Promise<void> {
   try {
     await installBuiltinSkills()
   } catch (error) {
     logger.error('Failed to install built-in skills', error as Error)
   }
-  await initFusionAgent()
+  await initFusionAgent(requireReady)
   await cleanupLegacyBuiltinEmptySessions()
   await markLegacyAgentsDeprecated()
 }
@@ -71,14 +71,17 @@ async function cleanupLegacyBuiltinEmptySessions(): Promise<void> {
 
 // ── Cherry Assistant ────────────────────────────────────────────────
 
-async function initFusionAgent(): Promise<void> {
+async function initFusionAgent(requireReady: boolean): Promise<void> {
   try {
     const agentId = await agentService.initBuiltinAgent({
       id: DEFAULT_FUSION_AGENT_ID,
       builtinRole: 'fusion',
       provisionWorkspace: provisionBuiltinAgent
     })
-    if (!agentId) return
+    if (!agentId) {
+      if (requireReady) throw new Error('assistant_not_ready')
+      return
+    }
 
     const { total } = await sessionService.listSessions(agentId, { limit: 1 })
     if (total === 0) {
@@ -89,6 +92,7 @@ async function initFusionAgent(): Promise<void> {
     await syncBuiltinSessionDefaults(agentId)
     await schedulerService.ensureHeartbeatTask(agentId, 30)
   } catch (error) {
+    if (requireReady) throw new Error('assistant_not_ready')
     logger.warn('Failed to init fusion agent:', error as Error)
   }
 }

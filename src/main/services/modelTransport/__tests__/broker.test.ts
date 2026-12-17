@@ -107,6 +107,7 @@ describe('model response streaming broker', () => {
   })
 
   it.each([
+    { url: 'https://zenai.925636.xyz/api/client/pairing/redeem' },
     { url: 'https://evil.example/v1/chat/completions' },
     { url: 'https://zenai.925636.xyz/api/image-studio/tasks' },
     { headers: [['cookie', 'private-cookie']] },

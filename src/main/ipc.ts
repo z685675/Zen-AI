@@ -68,6 +68,7 @@ import BackupManager from './services/BackupManager'
 import { registerBrowserLiveIpc } from './services/browserLiveIpc'
 import { browserLiveService } from './services/BrowserLiveService'
 import CherryINOAuthService from './services/CherryINOAuthService'
+import { getClientConnectionRouter } from './services/ClientConnectionService'
 import { codeToolsService } from './services/CodeToolsService'
 import { ConfigKeys, configManager } from './services/ConfigManager'
 import CopilotService from './services/CopilotService'
@@ -96,6 +97,7 @@ import { ocrService } from './services/ocr/OcrService'
 import { openClawService } from './services/OpenClawService'
 import { isOvmsSupported } from './services/OvmsManager'
 import powerMonitorService from './services/PowerMonitorService'
+import { redeemPairing } from './services/ProviderPairingService'
 import { proxyManager } from './services/ProxyManager'
 import { pythonService } from './services/PythonService'
 import { releaseHistoryService } from './services/ReleaseHistoryService'
@@ -120,6 +122,7 @@ import {
 } from './services/SpanCacheService'
 import storeSyncService from './services/StoreSyncService'
 import { themeService } from './services/ThemeService'
+import { trustedRendererFrame } from './services/trustedRendererFrame'
 import VertexAIService from './services/VertexAIService'
 import { webPageReaderService } from './services/WebPageReaderService'
 import { setOpenLinkExternal } from './services/WebviewService'
@@ -179,6 +182,22 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
     !!window && event.sender === window.webContents && event.senderFrame === event.sender.mainFrame
 
   registerModelTransportIpc()
+  const pairingSender = (event: Electron.IpcMainInvokeEvent) => {
+    if (!isMainFrame(event, getMainWindow())) return false
+    const dev = process.env.ELECTRON_RENDERER_URL
+    return (
+      trustedRendererFrame(event, path.resolve(__dirname, '../renderer')) ||
+      Boolean(
+        !app.isPackaged && dev && event.senderFrame?.url.split(/[?#]/)[0].replace(/\/$/, '') === dev.replace(/\/$/, '')
+      )
+    )
+  }
+  ipcMain.handle(IpcChannel.ProviderPairing_Redeem, (event, code: unknown) =>
+    pairingSender(event) ? redeemPairing(code) : { ok: false, error: 'invalid' }
+  )
+  ipcMain.handle(IpcChannel.ProviderPairing_Refresh, (event) => {
+    if (pairingSender(event)) void getClientConnectionRouter().refresh()
+  })
   registerBrowserLiveIpc((event) => isMainFrame(event, getMainWindow()))
   const assertDesktopControlSender = (event: Electron.IpcMainInvokeEvent) => {
     if (!isMainFrame(event, getMainWindow())) throw new Error('Invalid desktop control sender')
@@ -451,7 +470,9 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
     const intent = getSessionModelRecoveryIntent(sessionId)
     return intent && (intent.actual || '') === (session.model || '') ? intent : undefined
   })
-  ipcMain.handle(IpcChannel.Agent_BootstrapBuiltins, () => bootstrapBuiltinAgents())
+  ipcMain.handle(IpcChannel.Agent_BootstrapBuiltins, (_event, requireReady?: boolean) =>
+    bootstrapBuiltinAgents(requireReady === true)
+  )
   ipcMain.handle(IpcChannel.Agent_ProbeMcp, async (_, id: unknown) => {
     if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Invalid MCP connection')
     return (await import('./services/agents/services/opencode/mcpIntegrations')).probeAssistantMcp(id)

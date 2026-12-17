@@ -6,19 +6,19 @@ import {
   useDraggableReorder
 } from '@renderer/components/DraggableList'
 import { DeleteIcon, EditIcon } from '@renderer/components/Icons'
+import { showPairing } from '@renderer/components/Popups/ProviderPairingDialog'
 import { ProviderAvatar } from '@renderer/components/ProviderAvatar'
 import { useAllProviders, useProviders, useSystemProviders, useUserProviders } from '@renderer/hooks/useProvider'
 import { useTimer } from '@renderer/hooks/useTimer'
-import { fetchModels } from '@renderer/services/ApiService'
 import ImageStorage from '@renderer/services/ImageStorage'
-import { mergeSyncedProviderModels } from '@renderer/services/ProviderModelSyncUtils'
+import { syncImportModels } from '@renderer/services/ProviderImportService'
 import { reconcileRemoteModelPolicyDefaults } from '@renderer/services/RemoteModelPolicyService'
 import type { Provider, ProviderType } from '@renderer/types'
 import { getFancyProviderName, matchKeywordsInModel, matchKeywordsInProvider, uuid } from '@renderer/utils'
 import { isAnthropicSupportedProvider, isNewApiProvider } from '@renderer/utils/provider'
 import type { MenuProps } from 'antd'
 import { Button, Dropdown, Input, Tag } from 'antd'
-import { Check, FileUp, Filter, GripVertical, PlusIcon, Search, UserPen } from 'lucide-react'
+import { Check, FileUp, Filter, GripVertical, KeyRound, PlusIcon, Search, UserPen } from 'lucide-react'
 import type { FC } from 'react'
 import { startTransition, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,7 +34,7 @@ import UrlSchemaInfoPopup from './UrlSchemaInfoPopup'
 const logger = loggerService.withContext('ProviderList')
 
 const BUTTON_WRAPPER_HEIGHT = 50
-const FOOTER_BUTTON_WRAPPER_HEIGHT = 96
+const FOOTER_BUTTON_WRAPPER_HEIGHT = 136
 
 const getIsOvmsSupported = async (): Promise<boolean> => {
   try {
@@ -187,11 +187,7 @@ const ProviderList: FC<ProviderListProps> = ({ isOnboarding = false }) => {
         return
       }
 
-      let finalProvider = normalizeImportedProvider(updatedProvider)
-      const models = await fetchModels(updatedProvider)
-      if (models.length > 0) {
-        finalProvider = mergeSyncedProviderModels({ ...finalProvider, models: [] }, models)
-      }
+      const { provider: finalProvider, models } = await syncImportModels(normalizeImportedProvider(updatedProvider))
 
       const disableOtherProviders = options?.disableOtherProviders === true
       const nextProviders: Provider[] = allProviders.map((provider) => ({
@@ -355,13 +351,20 @@ const ProviderList: FC<ProviderListProps> = ({ isOnboarding = false }) => {
   }, [syncImportedProvider, t])
 
   useEffect(() => {
+    if (searchParams.get('action') === 'pair') {
+      const params = new URLSearchParams(searchParams)
+      params.delete('action')
+      setSearchParams(params, { replace: true })
+      showPairing(setSelectedProvider)
+      return
+    }
     if (searchParams.get('action') !== 'import') return
 
     const nextSearchParams = new URLSearchParams(searchParams)
     nextSearchParams.delete('action')
     setSearchParams(nextSearchParams, { replace: true })
     void onImportProvider()
-  }, [onImportProvider, searchParams, setSearchParams])
+  }, [onImportProvider, searchParams, setSearchParams, setSelectedProvider])
 
   const getDropdownMenus = (provider: Provider): MenuProps['items'] => {
     const noteMenu = {
@@ -586,6 +589,13 @@ const ProviderList: FC<ProviderListProps> = ({ isOnboarding = false }) => {
         )}
         <FooterActionWrapper>
           <FooterButtonGroup>
+            <Button
+              style={{ width: '100%', borderRadius: 'var(--list-item-border-radius)' }}
+              icon={<KeyRound size={16} />}
+              disabled={dragging}
+              onClick={() => showPairing(setSelectedProvider)}>
+              {t('pairing.import')}
+            </Button>
             <Button
               style={{ width: '100%', borderRadius: 'var(--list-item-border-radius)' }}
               icon={<FileUp size={16} />}

@@ -1,8 +1,10 @@
 import { Button } from 'antd'
-import { Bot, FileUp, Settings2 } from 'lucide-react'
+import { Bot, FileUp, KeyRound, Settings2 } from 'lucide-react'
 import type { FC } from 'react'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
+
+import { showPairing } from './Popups/ProviderPairingDialog'
 
 interface Props {
   compact?: boolean
@@ -36,7 +38,10 @@ const ModelSetupGuide: FC<Props> = ({ compact = false }) => {
         </div>
       </div>
       <div className="flex shrink-0 flex-wrap justify-center gap-2">
-        <Button type="primary" icon={<FileUp size={15} />} onClick={handleImport}>
+        <Button type="primary" icon={<KeyRound size={15} />} onClick={() => showPairing()}>
+          {t('pairing.quick')}
+        </Button>
+        <Button icon={<FileUp size={15} />} onClick={handleImport}>
           {t('model_setup.import')}
         </Button>
         <Button icon={<Settings2 size={15} />} onClick={handleOpenSettings}>

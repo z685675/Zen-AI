@@ -4483,6 +4483,31 @@
       }
     }
   },
+  "pairing": {
+    "assistantError": "The assistant is not ready. Your provider is saved.",
+    "busy": "Too many attempts. Try again later.",
+    "chat": "Start chatting",
+    "conflict": "Code redeemed. The existing provider has a different address or type and was left unchanged. Contact your administrator.",
+    "finish": "Done",
+    "import": "Import with pairing code",
+    "invalid": "Invalid or expired pairing code.",
+    "paste": "Paste from clipboard",
+    "pasteError": "Clipboard unavailable. Paste manually.",
+    "quick": "Set up with a pairing code",
+    "redeemed": "Key redeemed",
+    "replace": "Confirm replacement",
+    "replaceHint": "Code redeemed. Replacing this provider removes its previous key and custom settings. Closing discards this import.",
+    "retry": "Retry model sync",
+    "retryAgent": "Retry assistant setup",
+    "saved": "Provider configured",
+    "submit": "Redeem and set up",
+    "subtitle": "Enter the pairing code from your administrator to set up models automatically.",
+    "syncError": "No models available yet. Retry syncing without redeeming again.",
+    "synced": "Models synced · {{count}}",
+    "syncing": "Syncing models…",
+    "unavailable": "Pairing is unavailable. Try later or ask your administrator if the code has expired.",
+    "uncertain": "The result is uncertain. Ask your administrator if you need a new code."
+  },
   "plugins": {
     "actions": "Actions",
     "agents": "Agents",

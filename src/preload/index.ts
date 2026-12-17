@@ -61,6 +61,7 @@ import type {
 import type { ManagedSearchRequest, ManagedSearchResponse } from '@shared/managedSearch'
 import { MODEL_CAPACITY_IPC, type ModelCapacityCatalog } from '@shared/modelCapacity'
 import { MODEL_TRANSPORT_IPC, type ModelTransportBridge } from '@shared/modelTransport'
+import type { PairingReply } from '@shared/providerPairing'
 import type { ReleaseHistorySnapshot } from '@shared/releaseHistory'
 import type { Notification } from '@types'
 import type {
@@ -547,6 +548,10 @@ const api = {
     availability: (provider: Provider): Promise<ModelAvailabilitySnapshot | undefined> =>
       ipcRenderer.invoke(IpcChannel.ModelAvailability_Refresh, provider)
   },
+  providerPairing: {
+    redeem: (code: string): Promise<PairingReply> => ipcRenderer.invoke(IpcChannel.ProviderPairing_Redeem, code),
+    refresh: (): Promise<void> => ipcRenderer.invoke(IpcChannel.ProviderPairing_Refresh)
+  },
   agentLifecycle: {
     previewImage: (sessionId: string, file: string): Promise<string | null> =>
       ipcRenderer.invoke(IpcChannel.Agent_PreviewImage, sessionId, file),
@@ -559,7 +564,8 @@ const api = {
       copied: Array<{ name: string; relativePath: string; workspacePath: string }>
       failed: Array<{ name: string; reason: string }>
     }> => ipcRenderer.invoke(IpcChannel.Agent_CopyHandoffAttachments, sessionId, items),
-    bootstrapBuiltins: (): Promise<void> => ipcRenderer.invoke(IpcChannel.Agent_BootstrapBuiltins),
+    bootstrapBuiltins: (requireReady = false): Promise<void> =>
+      ipcRenderer.invoke(IpcChannel.Agent_BootstrapBuiltins, requireReady),
     probeMcp: (id: string): Promise<string[]> => ipcRenderer.invoke(IpcChannel.Agent_ProbeMcp, id),
     recoveredOutputs: (sessionId: string): Promise<string[]> =>
       ipcRenderer.invoke(IpcChannel.Agent_RecoveredOutputs, sessionId),
