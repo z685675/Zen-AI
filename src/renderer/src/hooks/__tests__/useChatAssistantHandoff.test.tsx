@@ -352,3 +352,18 @@ it('does not initialize on other failures or retry a missing agent indefinitely'
   expect(mocks.createSession).not.toHaveBeenCalled()
   expect(mocks.navigate).not.toHaveBeenCalled()
 })
+
+it('warns about unavailable models instead of Agent not found when policy/models are not ready yet', async () => {
+  mocks.getModels.mockResolvedValue({ data: [] })
+  mocks.getAgent.mockRejectedValue(Object.assign(new Error('Missing'), { code: 'agent_not_found' }))
+  mocks.listAgents.mockResolvedValue({ data: [] })
+  const { result } = renderHook(() => useChatAssistantHandoff(reply, topic, assistant))
+  await act(async () => {
+    await result.current.transfer('edit')
+  })
+  expect(mocks.listAgents).toHaveBeenCalledTimes(1)
+  expect(mocks.toast.warning).toHaveBeenCalledWith('agent.modelPolicy.noFallback')
+  expect(mocks.toast.error).not.toHaveBeenCalled()
+  expect(mocks.createSession).not.toHaveBeenCalled()
+  expect(mocks.navigate).not.toHaveBeenCalled()
+})

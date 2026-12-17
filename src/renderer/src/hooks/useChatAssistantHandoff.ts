@@ -129,11 +129,18 @@ export function useChatAssistantHandoff(message: Message, topic: Topic, assistan
           : []
       })
 
+      let missingAgentError: unknown
       const defaultsReady = client.getAgent(agentId).catch(async (error: unknown) => {
         if (!(error instanceof Error) || !('code' in error) || error.code !== 'agent_not_found') throw error
         // The OpenCode list route awaits ensureOpenCodeAgent, just as opening the assistant does.
         await client.listAgents()
-        return client.getAgent(agentId)
+        return client.getAgent(agentId).catch((retryError: unknown) => {
+          if (retryError instanceof Error && 'code' in retryError && retryError.code === 'agent_not_found') {
+            missingAgentError = retryError
+            return undefined
+          }
+          throw retryError
+        })
       })
       const [{ data }, defaults] = await Promise.all([client.getModels(), defaultsReady])
       const current = store.getState()
@@ -154,6 +161,9 @@ export function useChatAssistantHandoff(message: Message, topic: Topic, assistan
       if (!selected || !selectedModel) {
         window.toast.warning(t('agent.modelPolicy.noFallback'))
         return
+      }
+      if (!defaults) {
+        throw missingAgentError ?? Object.assign(new Error('Agent not found'), { code: 'agent_not_found' })
       }
       const session = await client.createSession(agentId, {
         ...defaults,
