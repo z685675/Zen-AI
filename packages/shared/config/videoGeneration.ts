@@ -24,7 +24,7 @@ export function isVideoEndpointModel(model: VideoEndpointDeclaration): boolean {
     return true
   if (model.endpoint_type && !['openai', 'openai-response'].includes(model.endpoint_type)) return false
   // Older gateway versions don't advertise video. Model settings can mark any alias explicitly.
-  return /(?:^|[/:._-])(?:seedance|sora|veo|kling|vidu|hailuo|t2v|i2v)(?:$|[._-]|\d)|(?:^|[/:._-])grok-imagine-video(?:$|[._-])/i.test(
+  return /(?:^|[/:._-])(?:seedance|sora|veo|kling|vidu|hailuo|t2v|i2v)(?:$|[._-]|\d)|(?:^|[/:._-])(?:grok-imagine-video|wan\d*(?:\.\d+)?-video|minimax-h\d+)(?:$|[._-])/i.test(
     model.id
   )
 }

@@ -562,6 +562,17 @@ export function VideoWorkbench({
         </main>
         <form
           className="composer video-form"
+          onPaste={(event) => {
+            const { files, items } = event.clipboardData
+            const image =
+              Array.from(files ?? []).find((file) => file.type.startsWith('image/')) ??
+              Array.from(items ?? [])
+                .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+                ?.getAsFile()
+            if (!image) return
+            event.preventDefault()
+            if (hydrated && !reading) setFrame(image)
+          }}
           onSubmit={(event) => {
             event.preventDefault()
             if (!hydrated || !model || !prompt.trim() || !validParameters || reading || action.current) return

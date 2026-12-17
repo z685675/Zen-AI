@@ -113,6 +113,30 @@ describe('image workbench workflows', () => {
     expect(window.imageCanvas!.submit).not.toHaveBeenCalled()
   })
 
+  it.each(['files', 'items'])('pastes the first video frame from clipboard %s', async (source) => {
+    mockVideoBridge()
+    render(<VideoWorkbench active />)
+    const prompt = screen.getByLabelText('Prompt')
+    await waitFor(() => expect(prompt).toBeEnabled())
+    const file = new File(['abc'], 'frame.png', { type: 'image/png' })
+    const clipboardData =
+      source === 'files' ? { files: [file] } : { items: [{ kind: 'file', type: file.type, getAsFile: () => file }] }
+    expect(fireEvent.paste(prompt, { clipboardData })).toBe(false)
+    expect(await screen.findByAltText('First frame (optional)')).toHaveAttribute('src', 'data:image/png;base64,YWJj')
+  })
+
+  it('allows native text paste and rejects unsupported video frames', async () => {
+    mockVideoBridge()
+    render(<VideoWorkbench active />)
+    const prompt = screen.getByLabelText('Prompt')
+    await waitFor(() => expect(prompt).toBeEnabled())
+    expect(fireEvent.paste(prompt, { clipboardData: { items: [{ kind: 'string', type: 'text/plain' }] } })).toBe(true)
+    const file = new File(['gif'], 'frame.gif', { type: 'image/gif' })
+    expect(fireEvent.paste(prompt, { clipboardData: { files: [file] } })).toBe(false)
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(screen.queryByAltText('First frame (optional)')).not.toBeInTheDocument()
+  })
+
   it('restores video text, first frame and settings from recent drafts and removes the draft after submission', async () => {
     const reference = 'data:image/png;base64,iVBORw0KGgo='
     const record = {

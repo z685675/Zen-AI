@@ -87,12 +87,13 @@ function builtinImageCapabilities(model: ImageCanvasModel): ImageCanvasCapabilit
     source: 'builtin'
   }
   if (model.protocol === 'gemini') {
-    const resolutions: Array<'1K' | '2K' | '4K' | undefined> = /gemini-3|gemini.*pro.*image/.test(name)
-      ? ['1K', '2K', '4K']
-      : [undefined]
+    const resolutions: Array<'1K' | '2K' | '4K' | undefined> =
+      /gemini-3|gemini.*pro.*image|gemini-nano-banana-3(?:$|[._-])/.test(name) ? ['1K', '2K', '4K'] : [undefined]
     return {
       ...base,
-      maxReferences: /gemini-3-pro-image|gemini-3\.1-flash-image|gemini-nano-banana-2\.1/.test(name) ? 14 : 3,
+      maxReferences: /gemini-3-pro-image|gemini-3\.1-flash-image|gemini-nano-banana-(?:2\.1|3(?:$|[._-]))/.test(name)
+        ? 14
+        : 3,
       dimensions: imageRatios.flatMap((ratio) =>
         resolutions.map((resolution) => ({ ratio, size: ratio, ...(resolution ? { resolution } : {}) }))
       )

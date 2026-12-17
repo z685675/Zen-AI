@@ -283,7 +283,7 @@ export class VideoTasks {
       headers,
       credentials: 'omit',
       redirect: 'error',
-      signal: AbortSignal.timeout(35_000)
+      signal: AbortSignal.timeout(body ? 90_000 : 35_000)
     })
     if (!response.ok) {
       if (body && response.status === 400) {

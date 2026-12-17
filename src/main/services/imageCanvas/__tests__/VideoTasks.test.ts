@@ -45,6 +45,22 @@ const request = (): VideoRequest => ({
 })
 
 describe('video generation tasks', () => {
+  it('uses 90 seconds for submission and 35 seconds for polling', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    try {
+      const fetch = vi.fn<typeof globalThis.fetch>(async (_, init) =>
+        Response.json(init?.method === 'POST' ? { id: 'task_deadline' } : { status: 'failed' })
+      )
+      const store = new VideoTasks(directory(), fetch)
+      store.submit(provider, request())
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+      expect(timeout.mock.calls.slice(0, 2)).toEqual([[90_000], [35_000]])
+      expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET'])
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
   it('sends the selected duration and first frame, then retries only the download after reopening', async () => {
     const data = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } })
       .png()
