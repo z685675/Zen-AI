@@ -88,10 +88,12 @@ function builtinImageCapabilities(model: ImageCanvasModel): ImageCanvasCapabilit
   }
   if (model.protocol === 'gemini') {
     const resolutions: Array<'1K' | '2K' | '4K' | undefined> =
-      /gemini-3|gemini.*pro.*image|gemini-nano-banana-3(?:$|[._-])/.test(name) ? ['1K', '2K', '4K'] : [undefined]
+      /gemini-3|gemini.*pro.*image|(?:gemini-)?nano-banana-3(?:$|[._-])/.test(name) ? ['1K', '2K', '4K'] : [undefined]
     return {
       ...base,
-      maxReferences: /gemini-3-pro-image|gemini-3\.1-flash-image|gemini-nano-banana-(?:2\.1|3(?:$|[._-]))/.test(name)
+      maxReferences: /gemini-3-pro-image|gemini-3\.1-flash-image|(?:gemini-)?nano-banana-(?:2\.1|3(?:$|[._-]))/.test(
+        name
+      )
         ? 14
         : 3,
       dimensions: imageRatios.flatMap((ratio) =>

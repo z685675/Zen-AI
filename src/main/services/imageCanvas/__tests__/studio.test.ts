@@ -582,6 +582,8 @@ it('keeps the entire studio job on cloud after NAS recovers during bootstrap', a
     const u = new URL(String(target))
     seen.push(u.origin)
     expect(new Headers(init?.headers).has('ownerNode')).toBe(false)
+    expect(new Headers(init?.headers).has('X-Zen-Model-Turn')).toBe(false)
+    expect(new Headers(init?.headers).has('X-Zen-Model-Turn-Mode')).toBe(false)
     if (u.pathname.endsWith('/bootstrap')) {
       recovered = true
       router.maintain(true)
@@ -595,7 +597,7 @@ it('keeps the entire studio job on cloud after NAS recovers during bootstrap', a
     return new Response('image')
   })
   await generateCanvasImages(
-    provider,
+    { ...provider, headers: { 'X-Zen-Model-Turn': 'f'.repeat(64), 'X-Zen-Model-Turn-Mode': 'inline-v1' } },
     { ...input(), references: ['data:image/png;base64,iVBORw0KGgo='] },
     send,
     accepted,
@@ -609,4 +611,50 @@ it('keeps the entire studio job on cloud after NAS recovers during bootstrap', a
   expect(seen).toEqual([cloud, cloud, cloud, cloud, provider.apiHost, provider.apiHost])
   await send(provider.apiHost + '/api/status')
   expect(seen.at(-1)).toBe(policy.directOrigin)
+})
+
+describe('bounded post-loss visibility window', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  it.each([true, false])('waits 2, 4 and 8 seconds after a lost POST, success=%s', async (success) => {
+    vi.useFakeTimers()
+    const times: number[] = []
+    const start = Date.now()
+    let posts = 0
+    const request = vi.fn(async (url: string) => {
+      if (url.endsWith('/bootstrap')) return bootstrap()
+      if (url.endsWith('/jobs')) {
+        posts++
+        throw new TypeError('lost')
+      }
+      if (url.includes('/by-submission/')) {
+        times.push(Date.now() - start)
+        if (times.length === 4 && success) return json(job)
+        return new Response(null, { status: 404 })
+      }
+      return new Response('image')
+    })
+    const result = generateCanvasImages(provider, input(), request)
+    const check = success ? expect(result).resolves.toHaveLength(1) : expect(result).rejects.toThrow('studio_http_404')
+    await vi.advanceTimersByTimeAsync(14000)
+    await check
+    expect(times).toEqual([0, 2000, 6000, 14000])
+    expect(posts).toBe(1)
+  })
+  it.each([400, 401, 403, 404])('does not retry %i on denial or normal polling', async (status) => {
+    vi.useFakeTimers()
+    const request = vi.fn(async (url: string) => {
+      if (url.endsWith('/bootstrap')) return bootstrap()
+      if (url.endsWith('/jobs')) {
+        if (status === 404) return json({ job: { state: 'queued' } })
+        throw new TypeError('lost')
+      }
+      return new Response(null, { status })
+    })
+    const check = expect(generateCanvasImages(provider, input(), request)).rejects.toThrow('studio_http_' + status)
+    await vi.advanceTimersByTimeAsync(20000)
+    await check
+    expect(request).toHaveBeenCalledTimes(3)
+  })
 })

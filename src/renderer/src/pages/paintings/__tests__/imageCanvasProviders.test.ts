@@ -84,4 +84,49 @@ describe('canvas provider catalog', () => {
     expect(result).toHaveLength(1)
     expect(result[0].models[0].protocol).toBe('seedream')
   })
+  it('routes Gemini native image models on OpenAI/New-API gateways to gemini protocol unless restricted to openai', () => {
+    const result = imageCanvasProviders([
+      provider({
+        id: 'lan-new-api',
+        type: 'new-api',
+        apiHost: 'http://192.168.124.8:3000',
+        models: [
+          {
+            id: 'gemini-nano-banana-3',
+            name: 'gemini-nano-banana-3',
+            provider: 'lan-new-api',
+            group: 'Gemini',
+            supported_endpoint_types: ['image-generation', 'gemini', 'openai']
+          },
+          {
+            id: 'nano-banana-3',
+            name: 'nano-banana-3',
+            provider: 'lan-new-api',
+            group: 'Gemini'
+          },
+          {
+            id: 'gemini-nano-banana-3-openai-only',
+            name: 'gemini-nano-banana-3-openai-only',
+            provider: 'lan-new-api',
+            group: 'Gemini',
+            supported_endpoint_types: ['image-generation', 'openai']
+          },
+          {
+            id: 'gemini-nano-banana-3-explicit-image',
+            name: 'gemini-nano-banana-3-explicit-image',
+            provider: 'lan-new-api',
+            group: 'Gemini',
+            endpoint_type: 'image-generation',
+            supported_endpoint_types: ['image-generation', 'gemini', 'openai']
+          }
+        ]
+      })
+    ])
+    expect(result[0].models).toEqual([
+      { id: 'gemini-nano-banana-3', name: 'gemini-nano-banana-3', protocol: 'gemini' },
+      { id: 'nano-banana-3', name: 'nano-banana-3', protocol: 'gemini' },
+      { id: 'gemini-nano-banana-3-openai-only', name: 'gemini-nano-banana-3-openai-only', protocol: 'openai' },
+      { id: 'gemini-nano-banana-3-explicit-image', name: 'gemini-nano-banana-3-explicit-image', protocol: 'openai' }
+    ])
+  })
 })

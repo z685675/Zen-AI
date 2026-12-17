@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.unmock('node:fs')
 vi.unmock('node:os')
 
+import { installClientConnectionRouter, routeManagedFetch } from '../../modelTransport/apiFetch'
+import { ClientConnectionRouter } from '../../modelTransport/routes'
 import { ImageCanvasTaskStore } from '../TaskStore'
 
 const directories: string[] = []
@@ -579,4 +581,75 @@ describe('durable image canvas tasks', () => {
     expect(readFileSync(join(path, 'tasks.json'), 'utf8')).not.toContain(provider.apiKey)
     expect(request).toHaveBeenCalledOnce()
   })
+})
+
+it.each([404, 401, 403, 429, 500, 0])('locates legacy image jobs only for an explicit miss (%i)', async (status) => {
+  const nas = 'https://direct.925636.xyz:36843'
+  const cloud = 'https://zenai.925636.xyz'
+  const policy = {
+    schemaVersion: 1,
+    mode: 'auto',
+    directOrigin: nas,
+    fallbackOrigin: cloud,
+    version: 3,
+    deploymentId: 'a'.repeat(32),
+    updatedAt: '2026-12-01T00:00:00Z'
+  }
+  installClientConnectionRouter(
+    new ClientConnectionRouter({
+      load: () => policy,
+      save: vi.fn(),
+      fetch: async (target) => Response.json(String(target).endsWith('/connections') ? { data: policy } : policy)
+    })
+  )
+  const zen = { ...provider, apiHost: cloud }
+  const path = directory()
+  const id = randomUUID()
+  const file = join(path, 'tasks.json')
+  const providerBinding = createHash('sha256')
+    .update(JSON.stringify([cloud, zen.apiKey, []]))
+    .digest('hex')
+  writeFileSync(
+    file,
+    JSON.stringify([
+      {
+        ...input(),
+        id,
+        status: 'uncertain',
+        createdAt: new Date().toISOString(),
+        assets: [],
+        fingerprint: 'old',
+        providerBinding,
+        remote: { origin: cloud, submissionId: id }
+      }
+    ])
+  )
+  const owner = () => JSON.parse(readFileSync(file, 'utf8'))[0].remote.ownerNode
+  const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'blue' } })
+    .png()
+    .toBuffer()
+  const seen: string[] = []
+  const request = routeManagedFetch(async (target, init) => {
+    expect(init?.method).toBe('GET')
+    const u = new URL(String(target))
+    seen.push(u.origin)
+    if (u.pathname.includes('/assets/')) {
+      expect(owner()).toBe('cloud')
+      return new Response(new Uint8Array(png))
+    }
+    expect(owner()).toBeUndefined()
+    if (u.origin === nas)
+      return Response.json(
+        { success: false, message: status ? 'job_unavailable' : 'unknown' },
+        { status: status || 404 }
+      )
+    return Response.json({ success: true, data: { job: { state: 'succeeded' }, assets: [randomUUID()] } })
+  })
+  const store = new ImageCanvasTaskStore(path, request)
+  expect(() => store.recover({ ...zen, apiKey: 'changed' }, id)).toThrow('provider_configuration_changed')
+  store.recover(zen, id)
+  await vi.waitFor(() => expect(store.task(id)?.status).not.toBe('running'))
+  expect(seen).toEqual(status === 404 ? [nas, cloud, cloud] : [nas])
+  expect(owner()).toBe(status === 404 ? 'cloud' : undefined)
+  if (status === 404) expect(store.task(id)?.status).toBe('completed')
 })

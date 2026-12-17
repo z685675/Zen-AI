@@ -176,6 +176,26 @@ describe('image workbench workflows', () => {
     )
   })
 
+  it('offers only recovery for a recoverable historical video lookup failure', async () => {
+    const task: VideoTask = {
+      id: 'legacy',
+      providerId: 'local',
+      modelId: 'video',
+      prompt: 'Legacy clip',
+      status: 'failed',
+      error: 'video_http_400',
+      recoverable: true,
+      createdAt: new Date().toISOString()
+    }
+    const bridge = mockVideoBridge({ history: vi.fn(async () => [task]) })
+    render(<VideoWorkbench active />)
+    fireEvent.click(screen.getByRole('button', { name: /Recent videos/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Legacy clip/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Download video' }))
+    await waitFor(() => expect(bridge.recover).toHaveBeenCalledExactlyOnceWith(task.id))
+    expect(bridge.submit).not.toHaveBeenCalled()
+  })
+
   it('copies the selected video prompt and confirms record deletion below the player', async () => {
     const finished: VideoTask = {
       id: 'finished',

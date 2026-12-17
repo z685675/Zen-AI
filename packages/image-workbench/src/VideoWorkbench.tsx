@@ -153,7 +153,9 @@ export function VideoWorkbench({
   const loadingClip = !!completedId && !currentPreview
   const previewFailed = currentPreview?.failed
   const showPreviewWarning = previewFailed || task?.status === 'failed' || task?.status === 'uncertain'
-  const canDownload = !!task?.recoverable && (task.status === 'uncertain' || previewFailed)
+  const canDownload =
+    !!task?.recoverable &&
+    (task.status === 'uncertain' || (task.status === 'failed' && task.error === 'video_http_400') || previewFailed)
   const duration = seconds ? Number(seconds) : undefined
   const size = width || height ? `${width}x${height}` : undefined
   const validParameters =

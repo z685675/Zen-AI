@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { installClientConnectionRouter, routeManagedFetch } from '../../modelTransport/apiFetch'
 import { ClientConnectionRouter } from '../../modelTransport/routes'
-import { VideoTasks } from '../VideoTasks'
+import { videoConnection, VideoTasks } from '../VideoTasks'
 
 vi.unmock('node:fs')
 vi.unmock('node:fs/promises')
@@ -359,4 +359,170 @@ it('pins video polling to cloud and resumes a download over CF after the reserve
   second.recover(source, input.id)
   await vi.waitFor(() => expect(second.history()[0].status).toBe('completed'))
   expect(seen).toEqual([cloud, cloud, cloud, apiHost])
+})
+
+describe('legacy video status lookup', () => {
+  const nas = 'https://direct.925636.xyz:36843'
+  const cloud = 'https://zenai.925636.xyz'
+  const source = {
+    ...provider,
+    apiHost: cloud,
+    headers: { 'X-Zen-Model-Turn': 'a'.repeat(64), 'X-Zen-Model-Turn-Mode': 'inline-v1' }
+  }
+  function fixture(status: 'failed' | 'queued' | 'completed' = 'failed', ownerNode?: 'nas') {
+    const path = directory()
+    const id = randomUUID()
+    const policy = {
+      schemaVersion: 1,
+      mode: 'auto',
+      directOrigin: nas,
+      fallbackOrigin: cloud,
+      version: 3,
+      deploymentId: 'a'.repeat(32),
+      updatedAt: '2026-12-01T00:00:00Z'
+    }
+    installClientConnectionRouter(
+      new ClientConnectionRouter({
+        load: () => policy,
+        save: vi.fn(),
+        fetch: async (target) => Response.json(String(target).endsWith('/connections') ? { data: policy } : policy)
+      })
+    )
+    const file = join(path, 'tasks.json')
+    writeFileSync(
+      file,
+      JSON.stringify([
+        {
+          ...request(),
+          id,
+          status,
+          ownerNode,
+          remoteId: 'task_old',
+          binding: videoConnection(source).binding,
+          error: status === 'failed' ? 'video_http_400' : undefined,
+          recoverable: status !== 'failed',
+          readyToDownload: status === 'completed'
+        }
+      ])
+    )
+    return { path, id, stored: () => JSON.parse(readFileSync(file, 'utf8'))[0] }
+  }
+
+  it.each(['failed', 'queued', 'completed'] as const)(
+    'locates %s via status before saving and downloading',
+    async (status) => {
+      const { path, id, stored } = fixture(status)
+      const seen: string[] = []
+      const fetch = routeManagedFetch(async (input, init) => {
+        expect(init?.method ?? 'GET').toBe('GET')
+        expect(new Headers(init?.headers).has('X-Zen-Model-Turn')).toBe(false)
+        expect(new Headers(init?.headers).has('X-Zen-Model-Turn-Mode')).toBe(false)
+        const url = String(input)
+        seen.push(url)
+        if (url.endsWith('/content')) {
+          expect(stored().ownerNode).toBe('cloud')
+          return new Response(clip)
+        }
+        expect(stored().ownerNode).toBeUndefined()
+        if (url.startsWith(nas)) return Response.json({ code: 'task_not_exist' }, { status: 400 })
+        return Response.json({ id: 'task_old', status: 'completed' })
+      })
+      const store = new VideoTasks(path, fetch)
+      expect(store.history()[0].recoverable).toBe(true)
+      expect(() => store.recover({ ...source, apiKey: 'changed' }, id)).toThrow('provider_configuration_changed')
+      if (status === 'queued') store.resume([source])
+      else store.recover(source, id)
+      await vi.waitFor(() => expect(stored().status).toBe('completed'))
+      const suffix = '/v1/videos/task_old'
+      expect(seen).toEqual([nas + suffix, cloud + suffix, cloud + suffix + '/content'])
+      expect(stored().ownerNode).toBe('cloud')
+    }
+  )
+
+  it.each([400, 401, 403, 429, 500, 504, 0, 200])('does not guess the owner for %i', async (status) => {
+    const { path, id, stored } = fixture()
+    const send = vi.fn(async () => {
+      if (!status) throw new DOMException('deadline', 'TimeoutError')
+      return Response.json({ message: 'other error' }, { status })
+    })
+    const store = new VideoTasks(path, routeManagedFetch(send))
+    store.recover(source, id)
+    await vi.waitFor(() => expect(stored().status).toBe('uncertain'))
+    expect(send).toHaveBeenCalledOnce()
+    expect(stored().ownerNode).toBeUndefined()
+  })
+
+  it('uses the first confirmed owner and never probes a second node for an oversized miss', async () => {
+    for (const oversized of [true, false]) {
+      const { path, id, stored } = fixture()
+      const send = vi.fn(async (target: RequestInfo | URL) => {
+        const url = String(target)
+        if (oversized) return Response.json({ code: 'task_not_exist', extra: 'x'.repeat(4096) }, { status: 400 })
+        if (url.endsWith('/content')) return new Response(clip)
+        return Response.json({ status: 'completed' })
+      })
+      new VideoTasks(path, routeManagedFetch(send)).recover(source, id)
+      await vi.waitFor(() => expect(stored().status).toBe(oversized ? 'uncertain' : 'completed'))
+      expect(stored().ownerNode).toBe(oversized ? undefined : 'nas')
+      expect(send).toHaveBeenCalledTimes(oversized ? 1 : 2)
+      expect(send.mock.calls.every(([target]) => String(target).startsWith(nas))).toBe(true)
+    }
+  })
+
+  it('can find an old NAS task after a cloud miss and NAS recovery', async () => {
+    const { path, id, stored } = fixture()
+    const policy = {
+      schemaVersion: 1,
+      mode: 'auto',
+      directOrigin: nas,
+      fallbackOrigin: cloud,
+      version: 3,
+      deploymentId: 'a'.repeat(32),
+      updatedAt: '2026-12-01T00:00:00Z'
+    }
+    let online = false
+    const router = new ClientConnectionRouter({
+      load: () => policy,
+      save: vi.fn(),
+      fetch: async (target) => {
+        if (String(target).endsWith('/connections')) return Response.json({ data: policy })
+        if (!online) throw new Error('unavailable')
+        return Response.json(policy)
+      }
+    })
+    installClientConnectionRouter(router)
+    const seen: string[] = []
+    const send = routeManagedFetch(async (target) => {
+      const url = new URL(String(target))
+      seen.push(url.origin)
+      if (url.origin === cloud) {
+        online = true
+        router.maintain(true)
+        return Response.json({ code: 'task_not_exist' }, { status: 400 })
+      }
+      return url.pathname.endsWith('/content')
+        ? new Response(clip)
+        : Response.json({ id: 'task_old', status: 'completed' })
+    })
+    new VideoTasks(path, send).recover(source, id)
+    await vi.waitFor(() => expect(stored().status).toBe('completed'))
+    expect(seen).toEqual([cloud, nas, nas])
+    expect(stored().ownerNode).toBe('nas')
+  })
+
+  it('stops after two confirmed misses without persisting a guess', async () => {
+    const { path, id, stored } = fixture()
+    const send = vi.fn(async () => new Response('task_not_exist', { status: 400 }))
+    new VideoTasks(path, routeManagedFetch(send)).recover(source, id)
+    await vi.waitFor(() => expect(stored().status).toBe('uncertain'))
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(stored().ownerNode).toBeUndefined()
+  })
+
+  it('does not reopen a failed task with an existing owner', () => {
+    const { path, id } = fixture('failed', 'nas')
+    const send = vi.fn()
+    expect(() => new VideoTasks(path, send).recover(source, id)).toThrow('video_task_unavailable')
+    expect(send).not.toHaveBeenCalled()
+  })
 })

@@ -3,6 +3,8 @@ import type { Provider } from '@renderer/types'
 import type { ImageCanvasProtocol, ImageCanvasProvider } from '@shared/config/imageCanvas'
 import { isVideoEndpointModel } from '@shared/config/videoGeneration'
 
+const GEMINI_NATIVE_IMAGE_MODEL_REGEX = /(?:gemini.*image|nano[-_.]?banana)/i
+
 export function imageCanvasProviders(providers: Provider[]): ImageCanvasProvider[] {
   return providers
     .filter(
@@ -44,21 +46,29 @@ export function imageCanvasProviders(providers: Provider[]): ImageCanvasProvider
             (model) =>
               isImageGenerationEndpointModel(model, provider) ||
               (nativeGemini
-                ? /(?:gemini.*image|nano.banana)/i.test(model.id)
+                ? GEMINI_NATIVE_IMAGE_MODEL_REGEX.test(model.id)
                 : /(?:gpt-image|gptimage|dall-e|seedream|grok-imagine-image|qwen.*image|wan.*(?:t2i|i2i|image))/i.test(
                     model.id
-                  ))
+                  ) || GEMINI_NATIVE_IMAGE_MODEL_REGEX.test(model.id))
           )
-          .map((model) => ({
-            id: model.id,
-            name: model.name || model.id,
-            protocol:
-              model.endpoint_type === 'gemini'
+          .map((model) => {
+            const preferGemini =
+              model.endpoint_type === 'gemini' ||
+              (model.endpoint_type !== 'image-generation' &&
+                !nativeSeedream &&
+                !nativeDashscope &&
+                GEMINI_NATIVE_IMAGE_MODEL_REGEX.test(model.id) &&
+                (!model.supported_endpoint_types?.length || model.supported_endpoint_types.includes('gemini')))
+            return {
+              id: model.id,
+              name: model.name || model.id,
+              protocol: preferGemini
                 ? ('gemini' as const)
                 : model.endpoint_type === 'image-generation' && nativeGemini
                   ? ('openai' as const)
                   : protocol
-          }))
+            }
+          })
       }
     })
     .filter(

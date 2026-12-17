@@ -1,4 +1,5 @@
 import { loggerService } from '@logger'
+import { isRoutableApiRequest } from '@shared/clientConnections'
 import type {
   ImageCanvasModel,
   ImageCanvasProgress,
@@ -17,6 +18,7 @@ import {
 } from '@shared/config/imageCapabilities'
 
 import { type BusinessNode, taskFetch, type TaskRoute } from '../modelTransport/taskRoute'
+import { locateMediaTask } from './legacyTask'
 import { decodeImage, geminiImageConfig, imageCanvasTimeout, type ImageFetch } from './protocol'
 import type { StudioAssets } from './StudioAssetCache'
 import { downloadStudioAsset } from './studioDownload'
@@ -134,6 +136,8 @@ function headers(provider: ImageCanvasProvider): Headers {
     .map((value) => value.trim().replace(/\\,/g, ','))
     .find(Boolean)
   if (!key) throw new Error('provider_key_missing')
+  result.delete('X-Zen-Model-Turn')
+  result.delete('X-Zen-Model-Turn-Mode')
   result.delete('host')
   result.delete('content-length')
   result.delete('content-type')
@@ -321,7 +325,9 @@ export async function generateStudioImages(
       throw error
     // The server may already own this task. Look up the same submission key.
   }
-  return readStudioImages(provider, remote, originalRequest, initial, progress, studioAssets, signal, onConfirmed)
+  return readStudioImages(provider, remote, originalRequest, initial, progress, studioAssets, signal, onConfirmed, {
+    lostSubmission: !initial
+  })
 }
 
 export async function readStudioImages(
@@ -332,14 +338,37 @@ export async function readStudioImages(
   progress: ImageCanvasProgress = () => {},
   studioAssets?: StudioAssets,
   signal?: AbortSignal,
-  onConfirmed?: () => void
+  onConfirmed?: () => void,
+  recovery: { lostSubmission?: boolean; saveOwner?: (node: BusinessNode) => void } = {}
 ): Promise<Buffer[]> {
   const root = endpoint(provider, remote)
+  const auth = headers(provider)
+  const statusURL = `${root}/jobs/by-submission/${remote.submissionId}`
+  const status = (get: ImageFetch) =>
+    json<JobView>(get, statusURL, auth, undefined, {
+      operation: 'job-status',
+      taskId: remote.submissionId
+    })
+  if (!remote.ownerNode && recovery.saveOwner && isRoutableApiRequest(statusURL)) {
+    initial = await locateMediaTask(
+      request,
+      statusURL,
+      async (get) => {
+        const view = await status(get)
+        if (typeof view?.job?.state !== 'string' || !view.job.state.trim()) throw new Error('studio_invalid_result')
+        return view
+      },
+      (node) => {
+        remote.ownerNode = node
+        recovery.saveOwner?.(node)
+      }
+    )
+  }
   if (remote.ownerNode) {
     request = taskFetch(request, { ownerNode: remote.ownerNode })
     if (studioAssets?.forNode) studioAssets = studioAssets.forNode(remote.ownerNode)
   }
-  const auth = headers(provider)
+  const delays = recovery.lostSubmission ? [2000, 4000, 8000] : []
   const deadline = Date.now() + imageCanvasTimeout
   let view = initial
   let reportedRevision: string | undefined
@@ -348,11 +377,14 @@ export async function readStudioImages(
     signal?.throwIfAborted()
     if (!view) {
       try {
-        view = await json<JobView>(request, `${root}/jobs/by-submission/${remote.submissionId}`, auth, undefined, {
-          operation: 'job-status',
-          taskId: remote.submissionId
-        })
+        view = await status(request)
+        delays.length = 0
       } catch (error) {
+        if (error instanceof ImageStudioRequestError && error.message === 'studio_http_404' && delays.length) {
+          signal?.throwIfAborted()
+          await new Promise((resolve) => setTimeout(resolve, delays.shift()))
+          continue
+        }
         if (error instanceof Error && /^studio_http_4\d\d$/.test(error.message)) throw error
         signal?.throwIfAborted()
         // Retry reads only. The generation POST above is never repeated.

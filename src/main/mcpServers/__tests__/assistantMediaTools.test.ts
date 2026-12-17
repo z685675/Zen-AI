@@ -87,9 +87,21 @@ async function call(name: string, args: Record<string, unknown>) {
   const result = await callAssistantMediaTool(name, args, product, new AbortController().signal)
   return { ...JSON.parse(String(result.content[0].text)), preview: result.content[1]?.type }
 }
+async function lostSubmission(args: Record<string, unknown>) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const pending = call('generate_image', args)
+    await vi.waitFor(() => expect(reads).toBe(1))
+    await vi.advanceTimersByTimeAsync(14000)
+    expect(reads).toBe(4)
+    return await pending
+  } finally {
+    vi.useRealTimers()
+  }
+}
 it('recovers a lost POST by submission only, including after reconnect and a changed filename', async () => {
   mode = 'lost'
-  const first = await call('generate_image', { prompt: 'poster' })
+  const first = await lostSubmission({ prompt: 'poster' })
   expect(first.status).toBe('pending')
   expect(product.onDelivery).not.toHaveBeenCalled()
   expect(first.task_id).toBeTruthy()
@@ -102,7 +114,7 @@ it('recovers a lost POST by submission only, including after reconnect and a cha
   })
   await call('generate_image', { prompt: 'poster', output_path: 'second.png' })
   expect(submitted).toHaveLength(1)
-  expect(reads).toBe(3)
+  expect(reads).toBe(6)
   product.imageStudio!.session = 'other'
   await expect(call('generate_image', { task_id: first.task_id })).rejects.toThrow('Unknown task')
 })
@@ -186,7 +198,7 @@ it('hides unconfirmed image tools and rejects direct calls without submitting a 
 it.each(['lost', 'denied'])('permits explicit retry only after confirmed rejection %s', async (failure) => {
   mode = failure
   const args = { prompt: 'retry this' }
-  let result = await call('generate_image', args)
+  let result = failure === 'lost' ? await lostSubmission(args) : await call('generate_image', args)
   if (failure === 'lost') {
     expect(result.state).toBe('unknown')
     result = await call('generate_image', { task_id: result.task_id })

@@ -24,10 +24,11 @@ const input = (size = '1024x1024', aspectRatio = '1:1'): ImageCanvasRequest => (
 
 describe('image model capability contracts', () => {
   it('offers 14 references and three resolutions for gemini-nano-banana-3', () => {
-    const id = 'gemini-nano-banana-3'
-    const caps = defaultImageCapabilities({ id, name: id, protocol: 'gemini' })
-    expect(caps.maxReferences).toBe(14)
-    expect([...new Set(caps.dimensions.map((item) => item.resolution).filter(Boolean))]).toEqual(['1K', '2K', '4K'])
+    for (const id of ['gemini-nano-banana-3', 'nano-banana-3']) {
+      const caps = defaultImageCapabilities({ id, name: id, protocol: 'gemini' })
+      expect(caps.maxReferences).toBe(14)
+      expect([...new Set(caps.dimensions.map((item) => item.resolution).filter(Boolean))]).toEqual(['1K', '2K', '4K'])
+    }
   })
 
   it('offers common ratios and pixel sizes while treating them as upstream preferences', () => {

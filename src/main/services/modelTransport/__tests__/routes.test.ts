@@ -252,7 +252,7 @@ describe('centrally managed client connection routes', () => {
     expect(s.send.mock.calls[1][0]).toBe(IP + '/v1/chat/completions')
   })
 
-  it('marks a stalled download timeout as a route failure even when its reader is cancelled', async () => {
+  it('confirms a stalled download independently even when its reader is cancelled', async () => {
     const s = setup()
     const controller = new AbortController()
     s.send.mockResolvedValueOnce(new Response(new ReadableStream({})))
@@ -261,7 +261,8 @@ describe('centrally managed client connection routes', () => {
     controller.abort(new DOMException('idle-timeout', 'TimeoutError'))
     await response.body!.cancel()
     await s.router.fetch(asset, undefined, s.send)
-    expect(s.send.mock.calls[1][0]).toBe(asset)
+    expect(s.check).toHaveBeenCalledTimes(2)
+    expect(s.send.mock.calls[1][0]).toBe(IP + new URL(asset).pathname)
   })
 })
 
@@ -329,8 +330,14 @@ it.each([true, false])('ignores stale business results after a newer request (su
   s.send.mockImplementationOnce(() => delayed.promise)
   const first = s.router.fetch(url, options, s.send)
   await vi.waitFor(() => expect(s.send).toHaveBeenCalledTimes(2))
+  if (!success) s.check.mockRejectedValueOnce(new Error('confirmation failed'))
   s.send.mockImplementationOnce(async () => (success ? healthy() : new Response(null, { status: 503 })))
   await s.router.fetch(url, options, s.send)
+  if (!success) {
+    // Wait for the independent check to actually confirm the newer failure.
+    expect(s.check).toHaveBeenCalledTimes(2)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
   delayed.resolve(success ? new Response(null, { status: 503 }) : healthy())
   await first
   await s.router.fetch(url, options, s.send)
@@ -680,4 +687,115 @@ it('drops an invalid cached reserve and keeps NAS, then accepts a new reserve wi
   expect(s.nas).toHaveBeenCalledOnce()
   await s.call(options, 'cloud')
   expect(s.last()).toBe(CLOUD)
+})
+
+describe('independent business failure confirmation', () => {
+  const videos = CF + '/v1/videos'
+  it.each([true, false])('coalesces simultaneous 90s timeouts without replay (healthy=%s)', async (healthy) => {
+    const s = layers()
+    await s.call()
+    const pending = Promise.withResolvers<Response>()
+    s.nas.mockReturnValueOnce(pending.promise)
+    const controllers = Array.from({ length: 8 }, () => new AbortController())
+    s.send.mockImplementation(
+      async (_, init) =>
+        new Promise<Response>((_, reject) => {
+          init!.signal!.addEventListener('abort', () => reject(new DOMException('cancel', 'AbortError')), {
+            once: true
+          })
+        })
+    )
+    const calls = Promise.allSettled(
+      controllers.map((c) => s.router.fetch(videos, { ...options, signal: c.signal }, s.send))
+    )
+    await vi.waitFor(() => expect(s.send).toHaveBeenCalledTimes(9))
+    for (const c of controllers) c.abort(new DOMException('90s', 'TimeoutError'))
+    expect((await calls).every((r) => r.status === 'rejected')).toBe(true)
+    expect(s.nas).toHaveBeenCalledTimes(2)
+    const [target, init] = s.metadata.mock.calls.at(-1)!
+    expect(target).toBe(NAS + '/api/client/connection-health')
+    expect(init?.signal?.aborted).toBe(false)
+    expect(init?.credentials).toBe('omit')
+    expect(init?.body).toBeUndefined()
+    expect(new Headers(init?.headers).has('authorization')).toBe(false)
+    pending.resolve(healthy ? health() : new Response(null, { status: 503 }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    s.send.mockResolvedValue(new Response('ok'))
+    await s.call()
+    expect(s.send).toHaveBeenCalledTimes(10)
+    expect(s.last()).toBe(healthy ? NAS : CLOUD)
+  })
+
+  it.each([502, 503, 504])('checks a bare %i but trusts the gateway response ID', async (status) => {
+    const s = layers()
+    s.send.mockResolvedValueOnce(new Response(null, { status, headers: { 'x-oneapi-request-id': 'test' } }))
+    await s.router.fetch(videos, options, s.send)
+    await s.call()
+    expect(s.last()).toBe(NAS)
+    expect(s.nas).toHaveBeenCalledOnce()
+    s.send.mockResolvedValueOnce(new Response(null, { status }))
+    await s.router.fetch(videos, options, s.send)
+    expect(s.nas).toHaveBeenCalledTimes(2)
+    await s.call()
+    expect(s.last()).toBe(NAS)
+    expect(s.send).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not let a late failed confirmation replace newer business success', async () => {
+    const s = layers()
+    await s.call()
+    const pending = Promise.withResolvers<Response>()
+    s.nas.mockReturnValueOnce(pending.promise)
+    s.send.mockRejectedValueOnce(new DOMException('deadline', 'TimeoutError'))
+    await expect(s.call()).rejects.toMatchObject({ name: 'TimeoutError' })
+    expect(s.nas).toHaveBeenCalledTimes(2)
+    await s.call()
+    expect(s.last()).toBe(NAS)
+    pending.reject(new Error('late'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await s.call()
+    expect(s.last()).toBe(NAS)
+  })
+
+  it('ignores a late confirmation after the policy replaces the NAS slot', async () => {
+    const s = layers()
+    await s.call()
+    const late = Promise.withResolvers<Response>()
+    s.nas.mockReturnValueOnce(late.promise)
+    s.send.mockResolvedValueOnce(new Response(null, { status: 502 }))
+    await s.call()
+    expect(s.nas).toHaveBeenCalledTimes(2)
+    const replacement = 'https://another.925636.xyz'
+    s.advance(60001)
+    s.source.mockResolvedValueOnce(json({ data: { ...triple, version: 3, directOrigin: replacement } }))
+    await s.router.refresh()
+    await s.call()
+    expect(s.last()).toBe(replacement)
+    late.reject(new Error('old policy'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await s.call()
+    expect(s.last()).toBe(replacement)
+  })
+
+  it('checks L2 before cooling down and keeps a cloud owner on L3', async () => {
+    const s = layers()
+    await s.call(options, 'cloud')
+    s.cloud.mockRejectedValueOnce(new Error('offline'))
+    s.send.mockResolvedValueOnce(new Response(null, { status: 504 }))
+    await s.call(options, 'cloud')
+    expect(s.cloud).toHaveBeenCalledTimes(2)
+    await s.call(options, 'cloud')
+    expect(s.last()).toBe(CF)
+  })
+
+  it('keeps the task owner even if a permit was bound to NAS', async () => {
+    const s = layers()
+    const init = { ...options, headers: { 'X-Zen-Model-Turn': 'a'.repeat(64) } }
+    await s.call(init)
+    expect(s.last()).toBe(NAS)
+    await s.router.fetch(videos, init, s.send, undefined, { ownerNode: 'cloud' })
+    expect(s.last()).toBe(CLOUD)
+    await s.call(init)
+    expect(s.last()).toBe(NAS)
+  })
 })

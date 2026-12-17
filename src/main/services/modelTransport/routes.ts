@@ -35,6 +35,7 @@ class DirectRouteState {
   consecutiveFailures = 0
   probePending?: Promise<boolean>
   confirming = false
+  businessConfirmation = false
   recovered = false
   probeMs = 0
   constructor(
@@ -288,6 +289,7 @@ export class ClientConnectionRouter {
           const timeout = signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
           if (
             background &&
+            !state.businessConfirmation &&
             state.node === 'nas' &&
             this.healthy(state) &&
             !state.confirming &&
@@ -301,6 +303,7 @@ export class ClientConnectionRouter {
       }
     })().finally(() => {
       state.probeMs = this.now() - start
+      state.businessConfirmation = false
       state.probePending = undefined
     })
     return state.probePending
@@ -370,7 +373,7 @@ export class ClientConnectionRouter {
     const started = this.now()
     this.activeUntil = started + 120000
     const target = new URL(url)
-    const turn = turnIdentity(target, init)
+    const turn = context?.ownerNode ? undefined : turnIdentity(target, init)
     const selected = await waitForRoute(turn ? this.selectTurn(turn.key) : this.select(context?.ownerNode), signal)
     signal?.throwIfAborted()
     const owner = turn ? this.turns.get(turn.key)?.node : context?.ownerNode
@@ -406,14 +409,30 @@ export class ClientConnectionRouter {
     const failureEpoch = direct?.failureEpoch
     const successEpoch = direct?.successEpoch
     const current = () => direct && this.authorized(direct) && failureEpoch === direct.failureEpoch
-    const failed = () => {
+    // A timed-out signal can reach both the abort listener and the reader/catch.
+    let handled = false
+    const failed = (error?: unknown, ambiguous = false) => {
       if (
-        direct &&
-        current() &&
-        successEpoch === direct.successEpoch &&
-        (!signal?.aborted || signal.reason?.name === 'TimeoutError')
+        handled ||
+        !direct ||
+        !current() ||
+        successEpoch !== direct.successEpoch ||
+        (signal?.aborted && signal.reason?.name !== 'TimeoutError')
       )
+        return
+      handled = true
+      if (
+        ambiguous ||
+        signal?.reason?.name === 'TimeoutError' ||
+        (error instanceof Error && error.name === 'TimeoutError')
+      ) {
+        // Force bypasses probe throttling, but still shares probePending. The
+        // probe owns its deadline, generation checks and cooldown transition.
+        direct.businessConfirmation = true
+        void this.probe(direct, false, true)
+      } else if (!(error instanceof Error && error.name === 'AbortError')) {
         this.fail(direct)
+      }
     }
     const cleanup = () => signal?.removeEventListener('abort', aborted)
     const aborted = () => {
@@ -450,7 +469,7 @@ export class ClientConnectionRouter {
         this.succeed(direct)
         cleanup()
       } else if (direct && [502, 503, 504].includes(response.status)) {
-        failed()
+        failed(undefined, true)
       }
       if (!direct || !response.body || gatewayResponded) {
         cleanup()
@@ -467,7 +486,7 @@ export class ClientConnectionRouter {
                 controller.close()
               } else controller.enqueue(item.value)
             } catch (error) {
-              failed()
+              failed(error)
               cleanup()
               controller.error(error)
             }
@@ -483,7 +502,7 @@ export class ClientConnectionRouter {
         new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
       )
     } catch (error) {
-      if (!(error instanceof Error && error.name === 'AbortError')) failed()
+      failed(error)
       cleanup()
       throw error
     } finally {

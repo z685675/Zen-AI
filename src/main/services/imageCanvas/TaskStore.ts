@@ -545,7 +545,27 @@ export class ImageCanvasTaskStore {
           )
         : task.remote?.kind
           ? await readExternalImages(provider, task.remote, this.request, progress)
-          : await readStudioImages(provider, task.remote!, this.request, undefined, progress, studioAssets)
+          : await readStudioImages(
+              provider,
+              task.remote!,
+              this.request,
+              undefined,
+              progress,
+              studioAssets,
+              undefined,
+              undefined,
+              {
+                // recover() has checked the stored binding. Never infer an owner for
+                // records from before credential binding was introduced.
+                saveOwner:
+                  task.providerBinding && isZenManagedApiHost(provider.apiHost)
+                    ? (node) => {
+                        if (studioAssets?.forNode) studioAssets = studioAssets.forNode(node)
+                        this.persist()
+                      }
+                    : undefined
+              }
+            )
       for (const [index, bytes] of images.entries()) {
         const currentAsset = task.assets[index]
         if (currentAsset && index !== repairIndex) continue

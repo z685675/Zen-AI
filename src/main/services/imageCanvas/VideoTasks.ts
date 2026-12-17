@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 
 import { loggerService } from '@logger'
+import { isRoutableApiRequest } from '@shared/clientConnections'
 import type { ImageCanvasProvider } from '@shared/config/imageCanvas'
 import {
   type VideoDownloadProgress,
@@ -14,9 +15,11 @@ import {
   videoSizePattern,
   type VideoTask
 } from '@shared/config/videoGeneration'
+import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { splitApiKeyString } from '@shared/utils/apiKeys'
 
 import { type BusinessNode, taskFetch } from '../modelTransport/taskRoute'
+import { locateMediaTask } from './legacyTask'
 import { decodeImage, imageEndpoint, limitedBytes } from './protocol'
 
 const logger = loggerService.withContext('VideoTasks')
@@ -48,6 +51,9 @@ export function videoConnection(provider: ImageCanvasProvider): ProviderConnecti
   const binding = createHash('sha256')
     .update(JSON.stringify([base, [...headers]]))
     .digest('hex')
+  // Preserve the binding of existing records, but never send turn credentials.
+  headers.delete('X-Zen-Model-Turn')
+  headers.delete('X-Zen-Model-Turn-Mode')
   return { base, headers, binding }
 }
 
@@ -108,6 +114,16 @@ function videoRequest(input: VideoRequest): {
   }
 }
 
+function legacyFailure(task: StoredTask): boolean {
+  return (
+    task.status === 'failed' &&
+    task.error === 'video_http_400' &&
+    !task.ownerNode &&
+    !!task.remoteId &&
+    taskIdPattern.test(task.remoteId)
+  )
+}
+
 function publicTask(task: StoredTask, download?: VideoDownloadProgress): VideoTask {
   return {
     id: task.id,
@@ -119,7 +135,7 @@ function publicTask(task: StoredTask, download?: VideoDownloadProgress): VideoTa
     seconds: task.seconds,
     createdAt: task.createdAt,
     status: task.status,
-    recoverable: task.recoverable || (task.status === 'completed' && !!task.remoteId),
+    recoverable: task.recoverable || legacyFailure(task) || (task.status === 'completed' && !!task.remoteId),
     readyToDownload: task.readyToDownload,
     download: download && { ...download },
     error: task.error
@@ -213,9 +229,12 @@ export class VideoTasks {
     const task = this.task(id)
     if (this.active.has(id)) return
     const refresh = task.status === 'completed'
-    if (!task.remoteId || (!task.recoverable && !refresh) || task.status === 'failed')
+    const legacy = legacyFailure(task) && isZenManagedApiHost(provider.apiHost)
+    if (!task.remoteId || (!legacy && ((!task.recoverable && !refresh) || task.status === 'failed')))
       throw new Error('video_task_unavailable')
     const connection = videoConnection(provider)
+    if (legacy && !isRoutableApiRequest(`${connection.base}/videos/${encodeURIComponent(task.remoteId)}`))
+      throw new Error('video_task_unavailable')
     if (connection.binding !== task.binding) throw new Error('provider_configuration_changed')
     if (this.active.size >= maxActive) throw new Error('too_many_tasks')
     const readyToDownload = task.readyToDownload || refresh
@@ -254,7 +273,7 @@ export class VideoTasks {
         }
       }
     }
-    void this.run(task, { ...connection, request: taskFetch(this.request, context) }, body)
+    void this.run(task, { ...connection, request: taskFetch(this.request, context) }, body, context.selected)
       .catch((error) => {
         const code =
           error instanceof Error && /^(?:video_http_\d{3}|model_price_not_configured)$/.test(error.message)
@@ -298,7 +317,7 @@ export class VideoTasks {
           if (code === 'model_price_not_configured') throw new Error(code)
         }
       } else {
-        await response.body?.cancel()
+        if (!response.bodyUsed) await response.body?.cancel()
       }
       throw new Error(`video_http_${response.status}`)
     }
@@ -310,7 +329,12 @@ export class VideoTasks {
     }
   }
 
-  private async run(task: StoredTask, connection: TaskConnection, body?: VideoSubmission): Promise<void> {
+  private async run(
+    task: StoredTask,
+    connection: TaskConnection,
+    body: VideoSubmission | undefined,
+    bind: (node: BusinessNode) => void
+  ): Promise<void> {
     if (body) {
       const result =
         typeof body === 'string'
@@ -327,12 +351,36 @@ export class VideoTasks {
     }
     if (!task.remoteId || !taskIdPattern.test(task.remoteId)) throw new Error('invalid_video_task_id')
     const path = `/${encodeURIComponent(task.remoteId)}`
+    const url = `${connection.base}/videos${path}`
+    let located: VideoResult | undefined
+    if (!body && !task.ownerNode && isZenManagedApiHost(url) && isRoutableApiRequest(url)) {
+      // Even a repair/download needs to establish ownership via status first.
+      located = await locateMediaTask(
+        this.request,
+        url,
+        async (request) => {
+          const result = await this.query({ ...connection, request }, path)
+          if (
+            typeof result.status !== 'string' ||
+            !result.status.trim() ||
+            (result.id && result.id !== task.remoteId) ||
+            (result.task_id && result.task_id !== task.remoteId)
+          )
+            throw new Error('invalid_video_task_id')
+          return result
+        },
+        bind
+      )
+      // A stale ready flag cannot supersede the owner's current task state.
+      task.readyToDownload = false
+    }
     let failures = 0
     const deadline = Date.now() + 30 * 60_000
     while (!task.readyToDownload && Date.now() < deadline) {
       let status: VideoResult
       try {
-        status = await this.query(connection, path)
+        status = located ?? (await this.query(connection, path))
+        located = undefined
         failures = 0
       } catch (error) {
         if (++failures >= 4) throw error
