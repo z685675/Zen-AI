@@ -10,6 +10,27 @@ import { download, treeHash, unpackSkill, validatePacks } from '../skill-packs'
 it('validates the complete offline catalog', () => {
   validatePacks()
 })
+
+it('normalizes CRLF/LF text line endings without altering binary hashes', () => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'zen-skill-eol-'))
+  try {
+    const lfDir = path.join(root, 'lf')
+    const crlfDir = path.join(root, 'crlf')
+    const binA = path.join(root, 'bin-a')
+    const binB = path.join(root, 'bin-b')
+    for (const dir of [lfDir, crlfDir, binA, binB]) fs.mkdirSync(dir, { recursive: true })
+
+    fs.writeFileSync(path.join(lfDir, 'script.py'), 'line1\nline2\n', 'utf8')
+    fs.writeFileSync(path.join(crlfDir, 'script.py'), 'line1\r\nline2\r\n', 'utf8')
+    expect(treeHash(crlfDir)).toBe(treeHash(lfDir))
+
+    fs.writeFileSync(path.join(binA, 'font.bin'), Buffer.from([0x00, 0x0d, 0x0a, 0xff]))
+    fs.writeFileSync(path.join(binB, 'font.bin'), Buffer.from([0x00, 0x0a, 0xff]))
+    expect(treeHash(binA)).not.toBe(treeHash(binB))
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
 it('keeps the whole selected directory and detects collisions, drift and malformed metadata', () => {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'zen-skill-'))
   try {

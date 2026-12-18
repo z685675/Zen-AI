@@ -51,6 +51,14 @@ function safe(file: string) {
   )
     throw new Error('Unsafe pack entry ' + file)
 }
+function normalizeTextEol(raw: Buffer): Buffer {
+  if (raw.includes(0) || !raw.includes(0x0d)) return raw
+  const text = raw.toString('utf8')
+  if (!Buffer.from(text, 'utf8').equals(raw)) return raw
+  const normalized = text.replace(/\r\n/g, '\n')
+  return normalized === text ? raw : Buffer.from(normalized, 'utf8')
+}
+
 export function treeHash(root: string) {
   const hash = createHash('sha256')
   let bytes = 0,
@@ -66,7 +74,8 @@ export function treeHash(root: string) {
       }
     } else {
       if (!stat.isFile() || (bytes += stat.size) > limit) throw new Error('Invalid skill file ' + full)
-      hash.update(relative + '\0' + stat.size + '\0').update(fs.readFileSync(full))
+      const data = normalizeTextEol(fs.readFileSync(full))
+      hash.update(relative + '\0' + data.byteLength + '\0').update(data)
     }
   }
   walk('')
