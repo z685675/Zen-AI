@@ -9,53 +9,179 @@ import type { Provider } from '@renderer/types'
 import { extractPairingCode, formatPairingCode, type PairingProvider } from '@shared/providerPairing'
 import { Button, Input, Modal } from 'antd'
 import { AlertCircle, CheckCircle2, ClipboardPaste, KeyRound, Loader2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, Fragment, type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 const popup = 'ProviderPairing'
+const SEGMENT_LENGTHS = [3, 4, 4, 4] as const
+const EMPTY_SEGMENTS: [string, string, string, string] = ['', '', '', '']
+type Segments = [string, string, string, string]
 type Selected = (provider: Provider) => void
 type Stage = 'input' | 'redeeming' | 'replace' | 'conflict' | 'sync' | 'retry' | 'assistant' | 'retryAgent' | 'done'
+
+function splitPairingSegments(formatted: string): Segments {
+  const parts = formatted.split('-')
+  return [parts[0] || '', parts[1] || '', parts[2] || '', parts[3] || '']
+}
+
 export function PairingDialog({ selected, close }: { selected?: Selected; close: () => void }) {
   const { t } = useTranslation()
-  const [input, setInput] = useState('')
+  const [segments, setSegments] = useState<Segments>(EMPTY_SEGMENTS)
   const [stage, setStage] = useState<Stage>('input')
   const [error, setError] = useState('')
   const [count, setCount] = useState(0)
   const payload = useRef<PairingProvider | null>(null)
   const pending = useRef(false)
+  const inputRefs = useRef<Array<HTMLInputElement | null>>([null, null, null, null])
   const busy = ['redeeming', 'sync', 'assistant'].includes(stage)
+  const combinedInput = segments.every((part) => !part) ? '' : segments.join('-')
+
+  function focusSegment(index: number, atEnd = false) {
+    const target = inputRefs.current[index]
+    if (!target) return
+    target.focus()
+    const pos = atEnd ? target.value.length : 0
+    try {
+      target.setSelectionRange(pos, pos)
+    } catch {
+      // Ignore selection range errors on detached inputs
+    }
+  }
+
   useEffect(() => {
     void window.api.providerPairing.refresh().catch(() => {})
+    const frame = requestAnimationFrame(() => focusSegment(0, false))
+    return () => cancelAnimationFrame(frame)
   }, [])
   function dismiss() {
     if (pending.current) return
     payload.current = null
-    setInput('')
+    setSegments(EMPTY_SEGMENTS)
     close()
   }
-  function change(value: string) {
-    const extracted = extractPairingCode(value)
+  function applyText(raw: string, startIndex = 0) {
+    const extracted = extractPairingCode(raw)
     if (extracted) {
-      setInput(extracted)
-    } else {
-      const compact = value.replace(/[\s-]/g, '')
-      setInput(/^zen/i.test(compact) && compact.length < 15 ? value : formatPairingCode(value) || value)
+      setSegments(splitPairingSegments(extracted))
+      setError('')
+      requestAnimationFrame(() => focusSegment(3, true))
+      return true
     }
+    const formatted = formatPairingCode(raw)
+    if (formatted) {
+      setSegments(splitPairingSegments(formatted))
+      setError('')
+      requestAnimationFrame(() => focusSegment(3, true))
+      return true
+    }
+    const cleaned = raw.toUpperCase().replace(/[^A-Z0-9]/g, '')
+    if (!cleaned) {
+      setSegments((prev) => {
+        const next: Segments = [...prev] as Segments
+        next[startIndex] = ''
+        return next
+      })
+      setError('')
+      return false
+    }
+    // Distribute continuous characters across segments starting from startIndex
+    const next: Segments = [...segments] as Segments
+    let cursor = cleaned
+    let idx = startIndex
+    while (idx < SEGMENT_LENGTHS.length && cursor.length > 0) {
+      const cap = SEGMENT_LENGTHS[idx]
+      next[idx] = cursor.slice(0, cap)
+      cursor = cursor.slice(cap)
+      if (next[idx].length === cap && idx < SEGMENT_LENGTHS.length - 1) {
+        idx++
+      } else {
+        break
+      }
+    }
+    setSegments(next)
     setError('')
+    const focusIdx = Math.min(idx, SEGMENT_LENGTHS.length - 1)
+    requestAnimationFrame(() => focusSegment(focusIdx, true))
+    return true
+  }
+  function handleSegmentChange(index: number, value: string) {
+    const trimmed = value.trim()
+    if (trimmed.length > SEGMENT_LENGTHS[index] || /[\s-]/.test(trimmed)) {
+      applyText(value, index)
+      return
+    }
+    const clean = value
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, SEGMENT_LENGTHS[index])
+    setSegments((prev) => {
+      const next: Segments = [...prev] as Segments
+      next[index] = clean
+      return next
+    })
+    setError('')
+    if (clean.length === SEGMENT_LENGTHS[index] && index < SEGMENT_LENGTHS.length - 1) {
+      focusSegment(index + 1, false)
+    }
+  }
+  function handleSegmentPaste(index: number, event: ClipboardEvent<HTMLInputElement>) {
+    const text = event.clipboardData.getData('text')
+    if (!text) return
+    event.preventDefault()
+    applyText(text.slice(0, 512), index)
+  }
+  function handleSegmentKeyDown(index: number, event: KeyboardEvent<HTMLInputElement>) {
+    const target = event.currentTarget
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      void submit()
+      return
+    }
+    if (event.key === '-' || event.key === ' ') {
+      event.preventDefault()
+      if (index < SEGMENT_LENGTHS.length - 1 && segments[index].length > 0) {
+        focusSegment(index + 1, false)
+      }
+      return
+    }
+    if (event.key === 'Backspace' && target.selectionStart === 0 && target.selectionEnd === 0 && index > 0) {
+      event.preventDefault()
+      setSegments((prev) => {
+        const next: Segments = [...prev] as Segments
+        next[index - 1] = next[index - 1].slice(0, -1)
+        return next
+      })
+      requestAnimationFrame(() => focusSegment(index - 1, true))
+      return
+    }
+    if (event.key === 'ArrowLeft' && target.selectionStart === 0 && target.selectionEnd === 0 && index > 0) {
+      event.preventDefault()
+      focusSegment(index - 1, true)
+      return
+    }
+    if (
+      event.key === 'ArrowRight' &&
+      target.selectionStart === target.value.length &&
+      target.selectionEnd === target.value.length &&
+      index < SEGMENT_LENGTHS.length - 1
+    ) {
+      event.preventDefault()
+      focusSegment(index + 1, false)
+    }
   }
   async function submit() {
     if (pending.current) return
     pending.current = true
     try {
       if (stage === 'input') {
-        const code = extractPairingCode(input)
+        const code = extractPairingCode(combinedInput)
         if (!code) {
           setError(t('pairing.invalid'))
           return
         }
         setStage('redeeming')
         const reply = await window.api.providerPairing.redeem(code)
-        setInput('')
+        setSegments(EMPTY_SEGMENTS)
         if (!reply.ok) {
           setStage('input')
           setError(t('pairing.' + reply.error))
@@ -90,7 +216,7 @@ export function PairingDialog({ selected, close }: { selected?: Selected; close:
       }
       setStage('done')
     } catch {
-      setInput('')
+      setSegments(EMPTY_SEGMENTS)
       setError(t('pairing.uncertain'))
       setStage('input')
     } finally {
@@ -101,7 +227,7 @@ export function PairingDialog({ selected, close }: { selected?: Selected; close:
   return (
     <Modal
       open
-      width={440}
+      width={460}
       title={null}
       centered
       footer={null}
@@ -120,20 +246,46 @@ export function PairingDialog({ selected, close }: { selected?: Selected; close:
         </div>
         {(stage === 'input' || stage === 'redeeming') && (
           <div className="flex flex-col gap-2">
-            <Input
-              autoFocus
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={256}
-              disabled={busy}
-              value={input}
-              onChange={(e) => change(e.target.value)}
-              onPressEnter={() => void submit()}
-              placeholder="ZEN-____-____-____"
-              aria-label={t('pairing.import')}
-              size="large"
-              style={{ fontFamily: 'monospace', textAlign: 'center', letterSpacing: 1.2, borderRadius: 12 }}
-            />
+            <div role="group" aria-label={t('pairing.import')} className="flex items-center justify-center gap-1.5">
+              {SEGMENT_LENGTHS.map((len, index) => (
+                <Fragment key={index}>
+                  <Input
+                    ref={(instance) => {
+                      inputRefs.current[index] = instance?.input ?? null
+                    }}
+                    autoFocus={index === 0}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    value={segments[index]}
+                    placeholder={'_'.repeat(len)}
+                    onChange={(e) => handleSegmentChange(index, e.target.value)}
+                    onPaste={(e) => handleSegmentPaste(index, e)}
+                    onKeyDown={(e) => handleSegmentKeyDown(index, e)}
+                    aria-label={`${t('pairing.import')} ${index + 1}/${SEGMENT_LENGTHS.length}`}
+                    size="large"
+                    style={{
+                      width: `calc(${len}ch + ${len * 4 + 30}px)`,
+                      flexShrink: 0,
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                      fontSize: 15,
+                      textAlign: 'left',
+                      letterSpacing: 4,
+                      paddingLeft: 14,
+                      paddingRight: 10,
+                      borderRadius: 10
+                    }}
+                  />
+                  {index < SEGMENT_LENGTHS.length - 1 && (
+                    <span
+                      aria-hidden="true"
+                      className="shrink-0 select-none font-mono font-semibold text-(--color-text-secondary) text-sm">
+                      -
+                    </span>
+                  )}
+                </Fragment>
+              ))}
+            </div>
             <div className="flex justify-center">
               <Button
                 type="text"
@@ -142,7 +294,7 @@ export function PairingDialog({ selected, close }: { selected?: Selected; close:
                 disabled={busy}
                 onClick={async () => {
                   try {
-                    change((await navigator.clipboard.readText()).slice(0, 512))
+                    applyText((await navigator.clipboard.readText()).slice(0, 512), 0)
                   } catch {
                     setError(t('pairing.pasteError'))
                   }
@@ -231,7 +383,7 @@ export function PairingDialog({ selected, close }: { selected?: Selected; close:
               block
               key={stage}
               loading={busy}
-              disabled={busy || (stage === 'input' && !input.trim())}
+              disabled={busy || (stage === 'input' && !combinedInput.trim())}
               onClick={() => void submit()}>
               {stage === 'replace'
                 ? t('pairing.replace')

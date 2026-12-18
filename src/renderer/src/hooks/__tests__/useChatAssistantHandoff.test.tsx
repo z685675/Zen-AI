@@ -1,4 +1,7 @@
 import { AgentApiClient } from '@renderer/api/agent'
+import enUsLocale from '@renderer/i18n/locales/en-us.json'
+import zhCnLocale from '@renderer/i18n/locales/zh-cn.json'
+import zhTwLocale from '@renderer/i18n/locales/zh-tw.json'
 import { TopicType } from '@renderer/types'
 import { AssistantMessageStatus, type Message, UserMessageStatus } from '@renderer/types/newMessage'
 import { buildAgentSessionTopicId } from '@renderer/utils/agentSession'
@@ -366,4 +369,50 @@ it('warns about unavailable models instead of Agent not found when policy/models
   expect(mocks.toast.error).not.toHaveBeenCalled()
   expect(mocks.createSession).not.toHaveBeenCalled()
   expect(mocks.navigate).not.toHaveBeenCalled()
+})
+
+it('warns about policy not ready when managed catalog is non-empty but remote policy is still builtin', async () => {
+  mocks.getState.mockReturnValue({
+    messages: { loadingByTopic: {} },
+    llm: {
+      modelPolicy: { source: 'builtin', version: 0 },
+      providers: [
+        {
+          id: model.provider,
+          enabled: true,
+          apiHost: 'https://zenai.925636.xyz',
+          models: [model, fallback]
+        }
+      ]
+    },
+    settings: { enableDeveloperMode: false }
+  })
+  mocks.getModels.mockResolvedValue({
+    data: [
+      { id: 'provider:chat', provider: 'provider', name: 'Chat', is_official_provider: true },
+      { id: 'provider:fallback', provider: 'provider', name: 'Fallback', is_official_provider: true }
+    ]
+  })
+  mocks.getAgent.mockRejectedValue(Object.assign(new Error('Missing'), { code: 'agent_not_found' }))
+  mocks.listAgents.mockResolvedValue({ data: [] })
+  const { result } = renderHook(() => useChatAssistantHandoff(reply, topic, assistant))
+  await act(async () => {
+    await result.current.transfer('edit')
+  })
+  expect(mocks.listAgents).toHaveBeenCalledTimes(1)
+  expect(mocks.toast.warning).toHaveBeenCalledWith('assistantHandoff.policyUnavailable')
+  expect(mocks.toast.error).not.toHaveBeenCalled()
+  expect(mocks.createSession).not.toHaveBeenCalled()
+  expect(mocks.navigate).not.toHaveBeenCalled()
+})
+
+it('provides human-readable translations for both handoff warning keys across all three locales', () => {
+  for (const locale of [zhCnLocale, zhTwLocale, enUsLocale]) {
+    expect(locale.agent.modelPolicy.noFallback).toEqual(expect.any(String))
+    expect(locale.agent.modelPolicy.noFallback.trim().length).toBeGreaterThan(5)
+    expect(locale.agent.modelPolicy.noFallback).not.toBe('agent.modelPolicy.noFallback')
+    expect(locale.assistantHandoff.policyUnavailable).toEqual(expect.any(String))
+    expect(locale.assistantHandoff.policyUnavailable.trim().length).toBeGreaterThan(5)
+    expect(locale.assistantHandoff.policyUnavailable).not.toBe('assistantHandoff.policyUnavailable')
+  }
 })

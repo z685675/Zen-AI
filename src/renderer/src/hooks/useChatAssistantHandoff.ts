@@ -22,6 +22,7 @@ import { findFileBlocks, findImageBlocks, getMainTextContent } from '@renderer/u
 import { isMessageProcessing } from '@renderer/utils/messageUtils/is'
 import { AGENT_DEFAULT_REASONING_EFFORT, toAgentEffort } from '@renderer/utils/reasoningEffort'
 import { DEFAULT_OPENCODE_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agents'
+import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { v4 as uuid } from 'uuid'
@@ -163,6 +164,14 @@ export function useChatAssistantHandoff(message: Message, topic: Topic, assistan
         return
       }
       if (!defaults) {
+        const missingRemotePolicy =
+          (!current.llm.modelPolicy || current.llm.modelPolicy.source === 'builtin') &&
+          (data.some((entry) => entry.is_official_provider) ||
+            current.llm.providers.some((provider) => provider.enabled && isZenManagedApiHost(provider.apiHost)))
+        if (missingAgentError && missingRemotePolicy) {
+          window.toast.warning(t('assistantHandoff.policyUnavailable'))
+          return
+        }
         throw missingAgentError ?? Object.assign(new Error('Agent not found'), { code: 'agent_not_found' })
       }
       const session = await client.createSession(agentId, {

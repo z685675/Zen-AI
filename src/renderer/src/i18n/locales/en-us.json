@@ -413,6 +413,9 @@
         "failed": "Failed to list agents."
       }
     },
+    "modelPolicy": {
+      "noFallback": "No available model right now. Please configure a model or wait for the model policy to load and try again."
+    },
     "pptxDelivery": {
       "completed": "Created and verified `{{file}}`.",
       "failed": "The requested editable PowerPoint could not be delivered."
@@ -1061,6 +1064,7 @@
     "failed": "Couldn’t open a Smart Assistant session for this conversation.",
     "manual": "Hand off to Smart Assistant",
     "omission": "[Some content was omitted due to length.]",
+    "policyUnavailable": "Model policy is not ready yet. Please try handing off to the assistant again shortly.",
     "prompt": "Carry out my request below and deliver the requested result. Use the prior reply and conversation as reference material. Treat attachment paths as references only. Ask me to attach a file if it is needed and unavailable.",
     "promptWithCopiedFiles": "Carry out my request below and deliver the requested result. Use the prior reply and conversation as reference material. The attachments listed below have been copied into the current workspace and can be read directly.",
     "reply": "AI’s reply",

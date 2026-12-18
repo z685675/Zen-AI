@@ -6,7 +6,7 @@ import {
   LEGACY_ASSISTANT_READ_ONLY_CODE,
   LEGACY_ASSISTANT_READ_ONLY_MESSAGE
 } from '@shared/agents/assistantAvailability'
-import { isProtectedAgentId } from '@shared/config/agents'
+import { isNewAssistantAgentId, isProtectedAgentId } from '@shared/config/agents'
 import type { AgentEntity, CherryClawConfiguration, ListAgentsResponse } from '@types'
 import { type ReplaceAgentRequest, type UpdateAgentRequest } from '@types'
 import type { Request, Response } from 'express'
@@ -252,7 +252,11 @@ export const getAgent = async (req: Request, res: Response): Promise<Response> =
     const agent = await agentService.getAgent(agentId)
 
     if (!agent) {
-      logger.warn('Agent not found', { agentId })
+      if (isNewAssistantAgentId(agentId)) {
+        logger.debug('Built-in default agent not initialized yet', { agentId })
+      } else {
+        logger.warn('Agent not found', { agentId })
+      }
       return res.status(404).json({
         error: {
           message: 'Agent not found',

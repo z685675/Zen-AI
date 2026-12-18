@@ -9,6 +9,7 @@ import { useSidebarActiveModel } from '@renderer/context/SidebarSlotProvider'
 import { useActiveAgent } from '@renderer/hooks/agents/useActiveAgent'
 import { useAgentClient } from '@renderer/hooks/agents/useAgentClient'
 import { useAgents } from '@renderer/hooks/agents/useAgents'
+import { useCreateDefaultSession } from '@renderer/hooks/agents/useCreateDefaultSession'
 import { useSession } from '@renderer/hooks/agents/useSession'
 import { useUpdateSession } from '@renderer/hooks/agents/useUpdateSession'
 import { isBrowserLiveAvailable, useBrowserLive } from '@renderer/hooks/useBrowserLive'
@@ -35,7 +36,7 @@ import { isAssistantExecutionAllowed } from '@shared/agents/assistantAvailabilit
 import type { BrowserLiveFrame } from '@shared/browserLive'
 import { isNewAssistantAgentId } from '@shared/config/agents'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
-import { Alert, Spin } from 'antd'
+import { Alert, Button, Spin } from 'antd'
 import { Globe } from 'lucide-react'
 import type { CSSProperties, PropsWithChildren } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -88,6 +89,7 @@ const AgentChat = () => {
   const { isLoading: isAgentsLoading, agents } = useAgents()
   const client = useAgentClient()
   const { updateSession } = useUpdateSession(activeAgentId)
+  const { createDefaultSession, creatingSession, canCreateSession } = useCreateDefaultSession(activeAgentId)
   const { session: activeSession } = useSession(activeAgentId, activeSessionId)
   const sessionTopicId = activeSessionId ? buildAgentSessionTopicId(activeSessionId) : ''
   const messages = useTopicMessages(sessionTopicId)
@@ -127,6 +129,7 @@ const AgentChat = () => {
   const trackedSessionRef = useRef<TrackedAgentSession | undefined>(undefined)
   const sessionsBeingDiscardedRef = useRef(new Set<string>())
   const modelRepairAttemptsRef = useRef(new Set<string>())
+  const autoCreateAttemptedForAgentRef = useRef<string | null>(null)
   const floatingDockRef = useRef<HTMLDivElement>(null)
   const topBarRef = useRef<HTMLDivElement>(null)
   const [composerInset, setComposerInset] = useState(160)
@@ -473,7 +476,27 @@ const AgentChat = () => {
   const isInitializing =
     isAgentsLoading || isAgentLoading || !isSessionInitialized || !agents || (!activeAgentId && agents.length > 0)
 
-  if (isInitializing) {
+  const shouldAutoCreateFirstSession =
+    workspace !== 'legacy' &&
+    !isInitializing &&
+    Boolean(activeAgentId && activeAgent && !activeSessionId && canCreateSession)
+
+  useEffect(() => {
+    if (activeSessionId) {
+      autoCreateAttemptedForAgentRef.current = null
+      return
+    }
+    if (!shouldAutoCreateFirstSession || !activeAgentId) return
+    if (autoCreateAttemptedForAgentRef.current === activeAgentId) return
+    autoCreateAttemptedForAgentRef.current = activeAgentId
+    void createDefaultSession()
+  }, [activeAgentId, activeSessionId, createDefaultSession, shouldAutoCreateFirstSession])
+
+  if (
+    isInitializing ||
+    creatingSession ||
+    (shouldAutoCreateFirstSession && autoCreateAttemptedForAgentRef.current !== activeAgentId)
+  ) {
     return (
       <Container className="flex flex-1 flex-col items-center justify-center">
         <Spin />
@@ -494,12 +517,17 @@ const AgentChat = () => {
   if (!activeSessionId) {
     return (
       <Container className="flex flex-1 flex-col justify-between">
-        <div className="flex h-full w-full items-center justify-center">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3">
           <Alert
             type="info"
             message={t(workspace === 'legacy' ? 'assistant_transition.legacy_read_only' : 'chat.alerts.create_session')}
             style={{ margin: '5px 16px' }}
           />
+          {workspace !== 'legacy' && canCreateSession && (
+            <Button type="primary" loading={creatingSession} onClick={() => void createDefaultSession()}>
+              {t('agent.session.add.title')}
+            </Button>
+          )}
         </div>
         {workspace === 'legacy' && <LegacyAssistantInputbar />}
       </Container>
