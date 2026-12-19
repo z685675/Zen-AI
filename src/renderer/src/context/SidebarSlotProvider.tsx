@@ -27,6 +27,11 @@ export interface ActiveSidebarModel {
   provider?: string
 }
 
+export interface NonSettingsRoute {
+  pathname: string
+  search: string
+}
+
 interface SidebarContextValue {
   collapsed: boolean
   toggleSidebar: () => void
@@ -38,6 +43,8 @@ interface SidebarContextValue {
   registerCreate: (action: CreateAction) => () => void
   activeModel?: ActiveSidebarModel
   setActiveModel: (model?: ActiveSidebarModel) => void
+  lastNonSettingsRoute: NonSettingsRoute
+  exitSettings: () => void
 }
 
 const SidebarContext = createContext<SidebarContextValue | null>(null)
@@ -58,6 +65,9 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
   const preference = paintings ? uiPaintingsSidebar : uiSidebar
   const storedCollapsed = useSyncExternalStore(preference.subscribe, preference.get) === 'collapsed'
   const [settingsExpanded, setSettingsExpanded] = useState(false)
+  const [lastNonSettingsRoute, setLastNonSettingsRoute] = useState<NonSettingsRoute>(() =>
+    settings ? { pathname: '/', search: '' } : { pathname, search }
+  )
   const collapsed = settings ? !settingsExpanded : storedCollapsed
   const [bodySlot, setBodySlot] = useState<HTMLElement | null>(null)
   const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null)
@@ -76,8 +86,15 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     if (!settings) {
       setSettingsExpanded(false)
+      setLastNonSettingsRoute((prev) =>
+        prev.pathname === pathname && prev.search === search ? prev : { pathname, search }
+      )
     }
-  }, [settings])
+  }, [pathname, search, settings])
+
+  const exitSettings = useCallback(() => {
+    navigate(`${lastNonSettingsRoute.pathname}${lastNonSettingsRoute.search}`)
+  }, [lastNonSettingsRoute.pathname, lastNonSettingsRoute.search, navigate])
 
   useEffect(() => {
     void window.api.window.setMinimumSize(collapsed ? SECOND_MIN_WINDOW_WIDTH : MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
@@ -146,7 +163,9 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
         requestCreate,
         registerCreate,
         activeModel,
-        setActiveModel
+        setActiveModel,
+        lastNonSettingsRoute,
+        exitSettings
       }}>
       {children}
     </SidebarContext>

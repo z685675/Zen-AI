@@ -6520,6 +6520,13 @@
       "label": "更多設定",
       "warn": "風險警告"
     },
+    "navigation": {
+      "back": "返回",
+      "backToAssistant": "返回智能助手",
+      "backToChat": "返回對話",
+      "backToPaintings": "返回創作",
+      "close": "關閉設定"
+    },
     "no_provider_selected": "未選擇供應商",
     "notification": {
       "assistant": "助手訊息",

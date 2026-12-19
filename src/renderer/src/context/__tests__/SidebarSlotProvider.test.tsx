@@ -26,7 +26,15 @@ function Harness() {
       <button type="button" onClick={shell.requestCreate}>
         Create
       </button>
+      <button type="button" onClick={shell.exitSettings}>
+        Exit Settings
+      </button>
+      <span data-testid="return-route">
+        {shell.lastNonSettingsRoute.pathname}
+        {shell.lastNonSettingsRoute.search}
+      </span>
       <Link to="/">Chat</Link>
+      <Link to="/new-assistant?session=1">Assistant</Link>
       <Link to="/paintings">Paintings</Link>
       <Link to="/settings/provider">Settings</Link>
       <Link to="/settings/model">Settings Model</Link>
@@ -74,18 +82,24 @@ describe('SidebarSlotProvider', () => {
     expect(setMinimumSize).toHaveBeenLastCalledWith(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
 
     fireEvent.click(screen.getByRole('link', { name: 'Paintings' }))
-    expect(sidebar).toHaveAttribute('data-collapsed', 'true')
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
     expect(sidebar).not.toHaveTextContent('Conversation list')
-    expect(setMinimumSize).toHaveBeenLastCalledWith(SECOND_MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+    expect(setMinimumSize).toHaveBeenLastCalledWith(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
 
     fireEvent.click(screen.getByRole('button', { name: 'Toggle' }))
+    expect(sidebar).toHaveAttribute('data-collapsed', 'true')
+    expect(setMinimumSize).toHaveBeenLastCalledWith(SECOND_MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+
     fireEvent.click(screen.getByRole('link', { name: 'Chat' }))
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
     fireEvent.keyDown(window, { code: 'KeyB', ctrlKey: true })
     expect(sidebar).toHaveAttribute('data-collapsed', 'true')
 
     fireEvent.keyDown(window, { code: 'KeyB', ctrlKey: true, repeat: true })
     expect(sidebar).toHaveAttribute('data-collapsed', 'true')
     fireEvent.click(screen.getByRole('link', { name: 'Paintings' }))
+    expect(sidebar).toHaveAttribute('data-collapsed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }))
     expect(sidebar).toHaveAttribute('data-collapsed', 'false')
     expect(ipcOn).toHaveBeenCalledWith(IpcChannel.Windows_ToggleSidebar, expect.any(Function))
   })
@@ -120,5 +134,25 @@ describe('SidebarSlotProvider', () => {
 
     fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
     expect(sidebar).toHaveAttribute('data-collapsed', 'true')
+  })
+
+  it('remembers the last non-settings route across sub-pages and exits in one step', () => {
+    mount()
+    fireEvent.click(screen.getByRole('link', { name: 'Assistant' }))
+    expect(screen.getByTestId('return-route')).toHaveTextContent('/new-assistant?session=1')
+
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Settings Model' }))
+    expect(screen.getByTestId('return-route')).toHaveTextContent('/new-assistant?session=1')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Settings' }))
+    expect(screen.getByTestId('sidebar')).toHaveTextContent('Task list')
+  })
+
+  it('falls back to chat root when exiting settings entered directly', () => {
+    mount('/settings/provider')
+    expect(screen.getByTestId('return-route')).toHaveTextContent('/')
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Settings' }))
+    expect(screen.getByTestId('sidebar')).toHaveTextContent('Conversation list')
   })
 })

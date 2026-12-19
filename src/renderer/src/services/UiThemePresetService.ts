@@ -37,4 +37,4 @@ const sidebarStates = ['expanded', 'collapsed'] as const
 
 export const uiThemePreset = preference('theme-preset', 'codex', UI_THEME_PRESETS)
 export const uiSidebar = preference('sidebar', 'expanded', sidebarStates)
-export const uiPaintingsSidebar = preference('paintings-sidebar', 'collapsed', sidebarStates)
+export const uiPaintingsSidebar = preference('paintings-sidebar', 'expanded', sidebarStates)

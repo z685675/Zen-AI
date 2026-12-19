@@ -6520,6 +6520,13 @@
       "label": "More Settings",
       "warn": "Risk Warning"
     },
+    "navigation": {
+      "back": "Back",
+      "backToAssistant": "Back to Assistant",
+      "backToChat": "Back to Chat",
+      "backToPaintings": "Back to Studio",
+      "close": "Close Settings"
+    },
     "no_provider_selected": "Provider not selected",
     "notification": {
       "assistant": "Assistant Message",

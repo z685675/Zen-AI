@@ -1,9 +1,11 @@
 import { Navbar, NavbarCenter } from '@renderer/components/app/Navbar'
 import { McpLogo } from '@renderer/components/Icons'
 import Scrollbar from '@renderer/components/Scrollbar'
+import { useSidebarShell } from '@renderer/context/SidebarSlotProvider'
 import ModelSettings from '@renderer/pages/settings/ModelSettings/ModelSettings'
-import { Divider as AntDivider } from 'antd'
+import { Divider as AntDivider, Tooltip } from 'antd'
 import {
+  ArrowLeft,
   Brain,
   Cloud,
   Command,
@@ -19,11 +21,12 @@ import {
   ShieldCheck,
   Sparkles,
   TextCursorInput,
+  X,
   Zap
 } from 'lucide-react'
 import type { FC } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import styled from 'styled-components'
 
 import AboutSettings from './AboutSettings'
@@ -48,14 +51,52 @@ import WebSearchSettings from './WebSearchSettings'
 
 const SettingsPage: FC = () => {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
+  const shell = useSidebarShell()
   const { t } = useTranslation()
 
   const isRoute = (path: string): string => (pathname.startsWith(path) ? 'active' : '')
+  const returnPathname = shell?.lastNonSettingsRoute.pathname ?? '/'
+  const backLabel =
+    returnPathname === '/'
+      ? t('settings.navigation.backToChat')
+      : returnPathname === '/new-assistant'
+        ? t('settings.navigation.backToAssistant')
+        : returnPathname === '/paintings' || returnPathname.startsWith('/paintings/')
+          ? t('settings.navigation.backToPaintings')
+          : t('settings.navigation.back')
+
+  const handleExitSettings = () => {
+    if (shell) {
+      shell.exitSettings()
+      return
+    }
+    navigate('/')
+  }
 
   return (
     <Container>
       <Navbar>
-        <NavbarCenter style={{ borderRight: 'none' }} />
+        <NavbarCenter style={{ borderRight: 'none' }}>
+          <SettingsTopBar>
+            <SettingsTopBarLeft>
+              <BackButton type="button" onClick={handleExitSettings} aria-label={backLabel}>
+                <ArrowLeft size={14} strokeWidth={2} />
+                <span>{backLabel}</span>
+              </BackButton>
+              <TopBarDivider aria-hidden="true" />
+              <SettingsTitle>{t('settings.title')}</SettingsTitle>
+            </SettingsTopBarLeft>
+            <Tooltip title={t('settings.navigation.close')} placement="bottom">
+              <CloseSettingsButton
+                type="button"
+                onClick={handleExitSettings}
+                aria-label={t('settings.navigation.close')}>
+                <X size={15} strokeWidth={1.9} />
+              </CloseSettingsButton>
+            </Tooltip>
+          </SettingsTopBar>
+        </NavbarCenter>
       </Navbar>
       <ContentContainer id="content-container">
         <SettingMenus>
@@ -277,6 +318,102 @@ const SettingContent = styled.div`
 
 const Divider = styled(AntDivider)`
   margin: 3px 0;
+`
+
+const SettingsTopBar = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  gap: 12px;
+`
+
+const SettingsTopBarLeft = styled.div`
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+`
+
+const BackButton = styled.button`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px 0 9px;
+  border-radius: var(--zen-radius-sm);
+  border: 0.5px solid var(--zen-border);
+  background: var(--zen-glass-active);
+  box-shadow: var(--zen-shadow-active);
+  color: var(--zen-text-1);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+  transition:
+    background 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 130ms ease;
+
+  &:hover {
+    background: var(--zen-bg-hover);
+    border-color: var(--zen-border-strong);
+  }
+
+  &:active {
+    transform: scale(0.97);
+  }
+`
+
+const TopBarDivider = styled.span`
+  width: 1px;
+  height: 13px;
+  background: var(--zen-border-strong);
+  opacity: 0.65;
+  flex-shrink: 0;
+`
+
+const SettingsTitle = styled.span`
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--zen-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+`
+
+const CloseSettingsButton = styled.button`
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--zen-radius-sm);
+  background: transparent;
+  color: var(--zen-text-2);
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+  transition:
+    background 150ms ease,
+    color 150ms ease,
+    box-shadow 160ms ease,
+    transform 130ms ease;
+
+  &:hover {
+    color: var(--zen-text-1);
+    background: var(--zen-glass-active);
+    box-shadow: var(--zen-shadow-active);
+  }
+
+  &:active {
+    transform: scale(0.94);
+  }
 `
 
 export default SettingsPage

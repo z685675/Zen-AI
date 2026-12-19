@@ -129,10 +129,13 @@ describe('ThemeProvider', () => {
 
   it('remembers the sidebar state separately for the image workbench', () => {
     expect(uiSidebar.get()).toBe('expanded')
-    expect(uiPaintingsSidebar.get()).toBe('collapsed')
+    expect(uiPaintingsSidebar.get()).toBe('expanded')
     uiSidebar.set('collapsed')
-    uiPaintingsSidebar.set('expanded')
     expect(uiSidebar.get()).toBe('collapsed')
     expect(uiPaintingsSidebar.get()).toBe('expanded')
+    uiPaintingsSidebar.set('collapsed')
+    uiSidebar.set('expanded')
+    expect(uiSidebar.get()).toBe('expanded')
+    expect(uiPaintingsSidebar.get()).toBe('collapsed')
   })
 })

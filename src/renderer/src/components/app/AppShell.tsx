@@ -25,11 +25,13 @@ import UnifiedSidebar from './UnifiedSidebar'
 function TitlebarActions() {
   const { t } = useTranslation()
   const { pathname, search } = useLocation()
+  const shell = useSidebarShell()
   const { unreadCount } = useAnnouncements()
   const { preset, setPreset, settedTheme, setTheme } = useTheme()
   const searchShortcut = useShortcutDisplay('search_message')
   const [appearanceOpen, setAppearanceOpen] = useState(false)
   const isAgentRoute = pathname === '/new-assistant'
+  const isSettingsRoute = pathname === '/settings' || pathname.startsWith('/settings/')
   const searchLabel = isAgentRoute ? t('agent.session.search.placeholder') : t('chat.assistant.search.placeholder')
   const searchTooltip = searchShortcut ? `${searchLabel} (${searchShortcut})` : searchLabel
   const presetName =
@@ -150,12 +152,19 @@ function TitlebarActions() {
           </button>
         </Tooltip>
       </Popover>
-      <Tooltip title={t('settings.title')} placement="bottom">
+      <Tooltip title={isSettingsRoute ? t('settings.navigation.close') : t('settings.title')} placement="bottom">
         <NavLink
           to="/settings"
           className="zen-titlebar-icon"
-          aria-label={t('settings.title')}
-          onClick={guardNavigation}>
+          aria-label={isSettingsRoute ? t('settings.navigation.close') : t('settings.title')}
+          onClick={(event) => {
+            if (isSettingsRoute && shell) {
+              event.preventDefault()
+              shell.exitSettings()
+              return
+            }
+            guardNavigation(event)
+          }}>
           <Settings size={15} strokeWidth={1.75} />
         </NavLink>
       </Tooltip>
