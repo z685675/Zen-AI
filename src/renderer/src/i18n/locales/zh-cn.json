@@ -6521,11 +6521,22 @@
       "warn": "风险警告"
     },
     "navigation": {
+      "about": "关于",
+      "advanced": "高级设置",
+      "automation": "自动化",
       "back": "返回",
       "backToAssistant": "返回智能助手",
       "backToChat": "返回对话",
       "backToPaintings": "返回创作",
-      "close": "关闭设置"
+      "close": "关闭设置",
+      "common": "常用设置",
+      "display": "界面与外观",
+      "empty": "没有找到相关设置，试试其他关键词。",
+      "environment": "助手环境",
+      "memory": "个人记忆",
+      "search": "搜索设置...",
+      "skills": "技能管理",
+      "webSearch": "联网搜索"
     },
     "no_provider_selected": "未选择提供商",
     "notification": {

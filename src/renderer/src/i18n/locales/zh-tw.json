@@ -6521,11 +6521,22 @@
       "warn": "風險警告"
     },
     "navigation": {
+      "about": "關於",
+      "advanced": "進階設定",
+      "automation": "自動化",
       "back": "返回",
       "backToAssistant": "返回智能助手",
       "backToChat": "返回對話",
       "backToPaintings": "返回創作",
-      "close": "關閉設定"
+      "close": "關閉設定",
+      "common": "常用設定",
+      "display": "介面與外觀",
+      "empty": "找不到相關設定，試試其他關鍵字。",
+      "environment": "助手環境",
+      "memory": "個人記憶",
+      "search": "搜尋設定...",
+      "skills": "技能管理",
+      "webSearch": "聯網搜尋"
     },
     "no_provider_selected": "未選擇供應商",
     "notification": {

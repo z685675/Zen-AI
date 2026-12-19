@@ -6521,11 +6521,22 @@
       "warn": "Risk Warning"
     },
     "navigation": {
+      "about": "About",
+      "advanced": "Advanced settings",
+      "automation": "Automation",
       "back": "Back",
       "backToAssistant": "Back to Assistant",
       "backToChat": "Back to Chat",
       "backToPaintings": "Back to Studio",
-      "close": "Close Settings"
+      "close": "Close Settings",
+      "common": "Common settings",
+      "display": "Appearance",
+      "empty": "No settings found. Try a different keyword.",
+      "environment": "Assistant environment",
+      "memory": "Personal memory",
+      "search": "Search settings...",
+      "skills": "Manage skills",
+      "webSearch": "Web search"
     },
     "no_provider_selected": "Provider not selected",
     "notification": {
