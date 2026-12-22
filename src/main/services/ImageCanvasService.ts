@@ -38,7 +38,9 @@ import type { ImageFetch } from './imageCanvas/protocol'
 import { studioModels } from './imageCanvas/studio'
 import { createStudioDownloadFetch } from './imageCanvas/studioTransport'
 import { ImageCanvasTaskStore } from './imageCanvas/TaskStore'
+import { videoCatalog, videoProvider } from './imageCanvas/videoCatalog'
 import { VideoTasks } from './imageCanvas/VideoTasks'
+import { pendingAvailability } from './ModelAvailabilityService'
 import { routeManagedFetch } from './modelTransport/apiFetch'
 
 const logger = loggerService.withContext('ImageCanvas')
@@ -119,19 +121,19 @@ export class ImageCanvasService {
     })
     handle(channels.remove, (id) => this.store().remove(this.validId(id)))
     handle(channels.copyPrompt, (id) => copyPrompt(this.store().task(this.validId(id))?.prompt))
-    handle(videoChannels.catalog, () =>
-      this.providers
-        .filter((provider) => provider.videoModels?.length)
-        .map(({ id, name, videoModels }) => ({ id, name, models: videoModels }))
-    )
+    handle(videoChannels.catalog, () => videoCatalog(this.providers))
     handle(videoChannels.history, () => this.videoStore().history())
-    handle(videoChannels.submit, (input: VideoRequest) => {
+    handle(videoChannels.submit, async (input: VideoRequest) => {
       this.validId(input?.id)
-      const provider = this.providers.find(
-        (provider) =>
-          provider.id === input.providerId && provider.videoModels?.some((model) => model.id === input.modelId)
-      )
-      if (!provider) throw new Error('model_unavailable')
+      const previous = this.providers.find((item) => item.id === input.providerId)
+      if (!previous) throw new Error('model_unavailable')
+      await pendingAvailability(previous)
+      const provider = this.providers.find((item) => item.id === input.providerId)
+      if (!provider || provider.apiHost !== previous.apiHost || provider.apiKey !== previous.apiKey)
+        throw new Error('video_capability_changed')
+      const current = videoProvider(provider)
+      if (current.invalidKey) throw new Error('video_key_invalid')
+      if (!current.models.some((model) => model.id === input.modelId)) throw new Error('video_capability_changed')
       return this.videoStore().submit(provider, input)
     })
     handle(videoChannels.recover, (value) => {

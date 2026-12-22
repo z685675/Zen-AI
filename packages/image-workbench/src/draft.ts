@@ -1,5 +1,6 @@
 import type { ImageCanvasExpansion } from '@shared/config/imageCanvas'
 import type { VideoRatio } from '@shared/config/videoGeneration'
+import type { VideoMode } from '@shared/config/videoProfile'
 
 export type WorkbenchDraft = {
   providerId: string
@@ -27,6 +28,7 @@ export const emptyDraft: WorkbenchDraft = {
 }
 
 export type VideoDraft = {
+  selection?: { mode: VideoMode; resolution: string; ratio?: string; duration: number }
   modelKey: string
   prompt: string
   firstFrame: string

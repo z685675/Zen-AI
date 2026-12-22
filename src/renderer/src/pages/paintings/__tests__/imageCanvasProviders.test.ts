@@ -24,6 +24,12 @@ function provider(overrides: Partial<Provider> = {}): Provider {
   }
 }
 describe('canvas provider catalog', () => {
+  it('retains the managed provider for Key 0 aliases outside the ordinary model intersection', () => {
+    const managed = provider({ apiHost: 'https://zenai.925636.xyz/v1', models: [] })
+    expect(imageCanvasProviders([managed, provider({ models: [] })])).toMatchObject([
+      { id: managed.id, videoModels: [] }
+    ])
+  })
   it('lists declared video endpoints and arbitrary aliases without listing text models', () => {
     const config = provider({
       models: [

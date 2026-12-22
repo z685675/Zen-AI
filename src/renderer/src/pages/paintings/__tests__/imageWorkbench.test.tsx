@@ -1,15 +1,17 @@
 import '../../../../../../packages/image-workbench/src/i18n'
 
+import { videoFixture } from '@shared/__tests__/videoFixture'
 import type { ImageCanvasTask } from '@shared/config/imageCanvas'
 import { defaultImageCapabilities } from '@shared/config/imageCapabilities'
 import { commonImageSizePresets } from '@shared/config/imageSizePresets'
 import type { VideoBridge, VideoTask } from '@shared/config/videoGeneration'
+import { parseVideoProfile } from '@shared/config/videoProfile'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import i18next from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as DraftModule from '../../../../../../packages/image-workbench/src/draft'
-import { emptyDraft } from '../../../../../../packages/image-workbench/src/draft'
+import { emptyDraft, emptyVideoDraft } from '../../../../../../packages/image-workbench/src/draft'
 import { VideoWorkbench } from '../../../../../../packages/image-workbench/src/VideoWorkbench'
 import Workbench from '../../../../../../packages/image-workbench/src/Workbench'
 
@@ -85,6 +87,94 @@ afterEach(() => {
   delete window.imageCanvas
   delete window.videoWorkbench
   vi.restoreAllMocks()
+})
+
+describe('video settings from the authoritative catalog', () => {
+  const gateway = (raw: unknown) => [
+    { id: 'p', name: 'P', models: [{ id: 'm', name: 'M', video: parseVideoProfile(raw) }] }
+  ]
+  const button = (name: string) => screen.getByRole('button', { name })
+  it.each([
+    [768, '768P'],
+    [1080, '540P']
+  ] as const)('restores a %i numeric draft only by exact match', async (resolution, expected) => {
+    storedDrafts.set('video', {
+      records: [],
+      selection: {
+        value: { ...emptyVideoDraft, resolution, width: '1920', height: '1080', prompt: 'Legacy', seconds: '11' }
+      }
+    })
+    mockVideoBridge({ catalog: async () => gateway(videoFixture()) })
+    render(<VideoWorkbench active />)
+    await waitFor(() => expect(button(expected)).toHaveAttribute('aria-pressed', 'true'))
+    expect(screen.getByLabelText('Prompt')).toHaveValue('Legacy')
+    expect(screen.queryByLabelText('Width')).toBeNull()
+    expect(button(resolution === 768 ? '11 s' : '7 s')).toHaveAttribute('aria-pressed', 'true')
+  })
+  it('reloads on model switch, blocks incompatible or disabled declarations, and never drops the prompt', async () => {
+    const catalog = vi.fn(async () => [
+      {
+        id: 'p',
+        name: 'P',
+        models: [
+          { id: 'legacy', name: 'Legacy' },
+          { id: 'disabled', name: 'Disabled', video: parseVideoProfile({ ...videoFixture(), available: false }) },
+          { id: 'unknown', name: 'Unknown', video: parseVideoProfile({ ...videoFixture(), modes: { future: {} } }) },
+          { id: 'bad', name: 'Bad', blocked: 'video_key_invalid' as const }
+        ]
+      }
+    ])
+    const bridge = mockVideoBridge({ catalog })
+    render(<VideoWorkbench active />)
+    await waitFor(() => expect(screen.getByLabelText('Prompt')).toBeEnabled())
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'draft' } })
+    for (const [id, message] of [
+      ['disabled', /unavailable/],
+      ['unknown', /Update the app/],
+      ['bad', /Invalid video key/]
+    ] as const) {
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: JSON.stringify(['p', id]) } })
+      expect(await screen.findByRole('alert')).toHaveTextContent(message)
+      expect(button('Generate')).toBeDisabled()
+      expect(screen.queryByText('1080p')).toBeNull()
+      expect(screen.getByLabelText('Prompt')).toHaveValue('draft')
+    }
+    expect(catalog).toHaveBeenCalledTimes(4)
+    expect(bridge.submit).not.toHaveBeenCalled()
+  })
+  it('requires a frame for selectable image ratios, retains it locally when switching back to text', async () => {
+    const video = videoFixture()
+    const image = { ...video.modes.text_to_video, inputs: { first_frame: { required: true, ratio_mode: 'select' } } }
+    const bridge = mockVideoBridge({
+      catalog: async () => gateway({ ...video, modes: { ...video.modes, image_to_video: image } }),
+      submit: vi.fn(async () => {
+        throw new Error('invalid_request')
+      })
+    })
+    render(<VideoWorkbench active />)
+    fireEvent.click(await screen.findByText('Image to video'))
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'draft' } })
+    expect(button('Generate')).toBeDisabled()
+    fireEvent.click(button('4:5'))
+    fireEvent.click(button('9 s'))
+    fireEvent.paste(screen.getByLabelText('Prompt'), {
+      clipboardData: { files: [new File([png], 'frame.png', { type: 'image/png' })] }
+    })
+    await screen.findByAltText('First frame (required)')
+    fireEvent.click(button('Generate'))
+    await screen.findByText(/Invalid video request/)
+    expect(bridge.submit).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: 'image_to_video', ratio: '4:5', duration: 9, firstFrame: expect.any(String) })
+    )
+    fireEvent.click(button('Text to video'))
+    fireEvent.click(button('Generate'))
+    expect(bridge.submit).toHaveBeenCalledTimes(2)
+    const input = vi.mocked(bridge.submit).mock.calls[1][0]
+    expect(input).not.toHaveProperty('firstFrame')
+    expect(input).not.toHaveProperty('size')
+    fireEvent.click(button('Image to video'))
+    expect(screen.getByAltText('First frame (required)')).toBeVisible()
+  })
 })
 
 describe('image workbench workflows', () => {

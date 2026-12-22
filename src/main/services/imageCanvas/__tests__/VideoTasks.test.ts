@@ -3,11 +3,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { authoritativeVideo, videoFixture } from '@shared/__tests__/videoFixture'
 import type { ImageCanvasProvider } from '@shared/config/imageCanvas'
 import type { VideoRequest } from '@shared/config/videoGeneration'
 import sharp from 'sharp'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { getVideoAvailability, refreshModelAvailability } from '../../ModelAvailabilityService'
+import * as transport from '../../modelTransport/apiFetch'
 import { installClientConnectionRouter, routeManagedFetch } from '../../modelTransport/apiFetch'
 import { ClientConnectionRouter } from '../../modelTransport/routes'
 import { videoConnection, VideoTasks } from '../VideoTasks'
@@ -42,6 +45,132 @@ const request = (): VideoRequest => ({
   prompt: 'Pan left',
   size: '1280x720',
   seconds: 10
+})
+
+describe('v1 submission boundary', () => {
+  const firstFrame = 'data:image/png;base64,iVBORw0KGgo='
+  const setup = async (video: unknown = videoFixture()) => {
+    const p = { ...provider, id: randomUUID(), apiHost: 'https://zenai.925636.xyz/v1' }
+    const catalog = vi
+      .spyOn(transport, 'managedApiFetch')
+      .mockResolvedValueOnce(authoritativeVideo(modelId, video))
+      .mockResolvedValueOnce(authoritativeVideo(modelId, videoFixture('wrong-key')))
+    await refreshModelAvailability({ ...p, enabled: true }, true)
+    const input: VideoRequest = {
+      ...request(),
+      providerId: p.id,
+      mode: 'text_to_video',
+      spec_id: 'opaque-spec',
+      sourceId: getVideoAvailability(p)?.sourceId,
+      resolution: '540P',
+      ratio: '4:5',
+      duration: 7
+    }
+    return { p, input, catalog }
+  }
+  afterEach(() => vi.restoreAllMocks())
+  it.each(['text_to_video', 'image_to_video'] as const)('whitelists only the v1 %s fields', async (mode) => {
+    const { p, input } = await setup()
+    const send = vi.fn<typeof fetch>(async (_, init) =>
+      Response.json(init?.method === 'POST' ? { id: 'job' } : { status: 'failed' })
+    )
+    const store = new VideoTasks(directory(), send)
+    const image = mode === 'image_to_video'
+    const params = {
+      ...input,
+      mode,
+      ...(image ? { resolution: '720P', duration: 5, firstFrame } : {}),
+      unexpected: 'omit'
+    }
+    const task = store.submit(p, params)
+    expect(task.size).toBeUndefined()
+    expect(task.seconds).toBe(params.duration)
+    await vi.waitFor(() => expect(store.history()[0].status).toBe('failed'))
+    const [url, init] = send.mock.calls[0]
+    expect(url).toBe('https://zenai.925636.xyz/v1/videos')
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-key')
+    expect(new Headers(init?.headers).get('content-type')).toBe('application/json')
+    expect(JSON.parse(String(init?.body))).toEqual({
+      model: modelId,
+      submit_format: 'zen-video-v1',
+      spec_id: 'opaque-spec',
+      mode,
+      prompt: 'Pan left',
+      resolution: params.resolution,
+      duration: params.duration,
+      ...(image ? {} : { ratio: '4:5' }),
+      inputs: image ? { first_frame: firstFrame } : {}
+    })
+  })
+  it('blocks stale, unavailable, wrong key, missing or malformed frames and invalid combinations before payment', async () => {
+    const { p, input } = await setup()
+    const send = vi.fn()
+    const store = new VideoTasks(directory(), send)
+    for (const change of [
+      { spec_id: 'stale' },
+      { duration: 11 },
+      { ratio: '2:1' },
+      { sourceId: 'other' },
+      { mode: undefined }
+    ])
+      expect(() => store.submit(p, { ...input, ...change })).toThrow('video_capability_changed')
+    for (const frame of [
+      undefined,
+      'not-a-url',
+      firstFrame + '===',
+      firstFrame.replace('png', 'jpeg'),
+      'data:image/png;base64,' + 'A'.repeat(28_000_000)
+    ])
+      expect(() =>
+        store.submit(p, { ...input, mode: 'image_to_video', resolution: '720P', duration: 5, firstFrame: frame })
+      ).toThrow('invalid_image')
+    expect(() => store.submit({ ...p, apiKey: 'changed' }, input)).toThrow('video_capability_changed')
+    expect(() => store.submit({ ...p, apiHost: 'https://other.example' }, input)).toThrow('video_capability_changed')
+    const disabled = await setup({ ...videoFixture(), available: false })
+    expect(() => store.submit(disabled.p, disabled.input)).toThrow('model_unavailable')
+    const future = await setup({ ...videoFixture(), schema_version: 2 })
+    expect(() => store.submit(future.p, future.input)).toThrow('video_upgrade_required')
+    expect(send).not.toHaveBeenCalled()
+  })
+  it('keeps the old multipart protocol with an authoritative but video-less model and rejects forged declarations', async () => {
+    const { p, input } = await setup()
+    const missing = () =>
+      Response.json(
+        { success: true, object: 'list', data: [{ id: modelId }] },
+        { headers: { 'X-Zen-Models-Authoritative': '1' } }
+      )
+    vi.mocked(transport.managedApiFetch).mockImplementation(async () => missing())
+    await refreshModelAvailability({ ...p, enabled: true }, true)
+    const send = vi.fn<typeof fetch>(async () => new Response(null, { status: 400 }))
+    const store = new VideoTasks(directory(), send)
+    expect(() => store.submit(p, input)).toThrow('video_capability_changed')
+    store.submit(p, { ...request(), providerId: p.id, sourceId: input.sourceId })
+    await vi.waitFor(() => expect(store.history()[0].error).toBe('video_http_400'))
+    expect(send.mock.calls[0][1]?.body).toBeInstanceOf(FormData)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+  it('does not retry a rejected first credential with another key', async () => {
+    const { p, input } = await setup()
+    const send = vi.fn(async () => new Response(null, { status: 401 }))
+    const store = new VideoTasks(directory(), send)
+    store.submit(p, input)
+    await vi.waitFor(() => expect(store.history()[0].error).toBe('video_key_invalid'))
+    expect(() => store.submit(p, { ...input, id: randomUUID() })).toThrow('video_key_invalid')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+  it.each(['video_capability_changed', 'invalid_request'])('classifies %s without resubmitting', async (code) => {
+    const { p, input, catalog } = await setup()
+    catalog.mockClear().mockImplementation(async () => authoritativeVideo(modelId, videoFixture('updated')))
+    const send = vi.fn(async () => Response.json({ code }, { status: 400 }))
+    const store = new VideoTasks(directory(), send)
+    store.submit(p, input)
+    await vi.waitFor(() =>
+      expect(store.history()[0]).toMatchObject({ status: 'failed', error: code, recoverable: false })
+    )
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(catalog).toHaveBeenCalledTimes(code === 'invalid_request' ? 0 : 2)
+    if (code === 'video_capability_changed') expect(() => store.submit(p, input)).toThrow(code)
+  })
 })
 
 describe('video generation tasks', () => {

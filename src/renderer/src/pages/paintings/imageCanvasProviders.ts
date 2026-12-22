@@ -2,6 +2,7 @@ import { isImageGenerationEndpointModel } from '@renderer/config/models'
 import type { Provider } from '@renderer/types'
 import type { ImageCanvasProtocol, ImageCanvasProvider } from '@shared/config/imageCanvas'
 import { isVideoEndpointModel } from '@shared/config/videoGeneration'
+import { isZenManagedApiHost } from '@shared/config/zenProvider'
 
 const GEMINI_NATIVE_IMAGE_MODEL_REGEX = /(?:gemini.*image|nano[-_.]?banana)/i
 
@@ -73,6 +74,11 @@ export function imageCanvasProviders(providers: Provider[]): ImageCanvasProvider
     })
     .filter(
       (provider): provider is ImageCanvasProvider =>
-        !!provider && !!(provider.models.length || provider.videoModels?.length)
+        !!provider &&
+        !!(
+          provider.models.length ||
+          provider.videoModels?.length ||
+          (provider.videoModels && isZenManagedApiHost(provider.apiHost))
+        )
     )
 }

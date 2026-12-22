@@ -15,9 +15,11 @@ import {
   videoSizePattern,
   type VideoTask
 } from '@shared/config/videoGeneration'
+import { videoFormat, type VideoProfile } from '@shared/config/videoProfile'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { splitApiKeyString } from '@shared/utils/apiKeys'
 
+import { getVideoAvailability, refreshModelAvailability, rejectVideoKey } from '../ModelAvailabilityService'
 import { type BusinessNode, taskFetch } from '../modelTransport/taskRoute'
 import { locateMediaTask } from './legacyTask'
 import { decodeImage, imageEndpoint, limitedBytes } from './protocol'
@@ -57,7 +59,40 @@ export function videoConnection(provider: ImageCanvasProvider): ProviderConnecti
   return { base, headers, binding }
 }
 
-function videoRequest(input: VideoRequest): {
+function semanticRequest(input: VideoRequest, video: VideoProfile) {
+  const { mode, duration, ratio, resolution } = input
+  if (input.spec_id !== video.spec_id || (mode !== 'text_to_video' && mode !== 'image_to_video'))
+    throw new Error('video_capability_changed')
+  const spec = video.modes[mode]
+  const variant = spec?.variants.find((item) => item.resolution === resolution)
+  if (!spec || !variant || duration === undefined || !variant.duration.enum.includes(duration))
+    throw new Error('video_capability_changed')
+  const source = spec.inputs?.first_frame?.ratio_mode === 'source'
+  if (!source && (!ratio || !variant.ratios?.includes(ratio))) throw new Error('video_capability_changed')
+  if (mode === 'image_to_video') {
+    if (typeof input.firstFrame !== 'string') throw new Error('invalid_image')
+    const { bytes, mime } = decodeImage(input.firstFrame)
+    // Buffer.from tolerates truncated and malformed base64; the wire protocol does not.
+    if (input.firstFrame !== `data:${mime};base64,${bytes.toString('base64')}`) throw new Error('invalid_image')
+  } else if (input.firstFrame !== undefined) throw new Error('video_parameters_unsupported')
+  const body = JSON.stringify({
+    model: input.modelId,
+    submit_format: videoFormat,
+    spec_id: video.spec_id,
+    mode,
+    prompt: input.prompt.trim(),
+    resolution,
+    duration,
+    ratio: source ? undefined : ratio,
+    inputs: mode === 'image_to_video' ? { first_frame: input.firstFrame } : {}
+  })
+  return { body, fingerprint: createHash('sha256').update(body).digest('hex'), resolution, duration }
+}
+
+function videoRequest(
+  provider: ImageCanvasProvider,
+  input: VideoRequest
+): {
   body: VideoSubmission
   fingerprint: string
   resolution?: string
@@ -68,7 +103,30 @@ function videoRequest(input: VideoRequest): {
     !input.modelId.trim() ||
     typeof input.prompt !== 'string' ||
     !input.prompt.trim() ||
-    input.prompt.length > 5000 ||
+    input.prompt.length > 5000
+  )
+    throw new Error('video_parameters_unsupported')
+
+  const source = getVideoAvailability(provider)
+  if (source?.models === null) throw new Error('video_key_invalid')
+  if (input.providerId !== provider.id || input.sourceId !== source?.sourceId)
+    throw new Error('video_capability_changed')
+  const model = source?.models?.get(input.modelId)
+  if (source?.models && !model) throw new Error('model_unavailable')
+  const video = model?.model_capabilities?.video
+  if (video) {
+    if (!video.available)
+      throw new Error(video.reason === 'upgrade_required' ? 'video_upgrade_required' : 'model_unavailable')
+    return semanticRequest(input, video)
+  }
+  if (
+    input.spec_id !== undefined ||
+    input.mode !== undefined ||
+    input.duration !== undefined ||
+    input.ratio !== undefined
+  )
+    throw new Error('video_capability_changed')
+  if (
     (input.size !== undefined && (typeof input.size !== 'string' || !videoSizePattern.test(input.size))) ||
     (input.seconds !== undefined && (!Number.isSafeInteger(input.seconds) || input.seconds < 1))
   )
@@ -189,7 +247,7 @@ export class VideoTasks {
   }
 
   submit(provider: ImageCanvasProvider, input: VideoRequest): VideoTask {
-    const { body, fingerprint: requestFingerprint, resolution, duration } = videoRequest(input)
+    const { body, fingerprint: requestFingerprint, resolution, duration } = videoRequest(provider, input)
     const connection = videoConnection(provider)
     const fingerprint = createHash('sha256')
       .update(JSON.stringify([connection.binding, requestFingerprint]))
@@ -205,7 +263,7 @@ export class VideoTasks {
       providerId: input.providerId,
       modelId: input.modelId,
       prompt: input.prompt,
-      size: input.size,
+      size: input.mode ? undefined : input.size,
       seconds: duration ?? input.seconds,
       resolution,
       createdAt: new Date().toISOString(),
@@ -221,7 +279,19 @@ export class VideoTasks {
       this.entries.shift()
       throw error
     }
-    this.start(task, connection, body)
+    const { sourceId } = input
+    this.start(
+      task,
+      connection,
+      body,
+      sourceId
+        ? (code) => {
+            if (getVideoAvailability(provider)?.sourceId !== sourceId) return
+            if (code === 'video_key_invalid') rejectVideoKey(provider, sourceId)
+            if (code === 'video_capability_changed') void refreshModelAvailability({ ...provider, enabled: true }, true)
+          }
+        : undefined
+    )
     return publicTask(task)
   }
 
@@ -262,7 +332,12 @@ export class VideoTasks {
     }
   }
 
-  private start(task: StoredTask, connection: ProviderConnection, body?: VideoSubmission): void {
+  private start(
+    task: StoredTask,
+    connection: ProviderConnection,
+    body?: VideoSubmission,
+    onRejected?: (code: string) => void
+  ): void {
     this.active.add(task.id)
     const context = {
       ownerNode: task.ownerNode,
@@ -276,18 +351,25 @@ export class VideoTasks {
     void this.run(task, { ...connection, request: taskFetch(this.request, context) }, body, context.selected)
       .catch((error) => {
         const code =
-          error instanceof Error && /^(?:video_http_\d{3}|model_price_not_configured)$/.test(error.message)
+          error instanceof Error &&
+          /^(?:video_http_\d{3}|model_price_not_configured|video_capability_changed|invalid_request)$/.test(
+            error.message
+          )
             ? error.message
             : undefined
         const rejected =
           !task.remoteId &&
           (code === 'model_price_not_configured' ||
+            code === 'video_capability_changed' ||
+            code === 'invalid_request' ||
             (code?.startsWith('video_http_4') && !['video_http_408', 'video_http_429'].includes(code)))
+        const issue = onRejected && !task.remoteId && code === 'video_http_401' ? 'video_key_invalid' : code
         this.update(task, {
           status: rejected ? 'failed' : 'uncertain',
           recoverable: !!task.remoteId,
-          error: code || (task.remoteId ? 'video_result_pending' : 'submit_uncertain')
+          error: issue || (task.remoteId ? 'video_result_pending' : 'submit_uncertain')
         })
+        if (rejected && issue) onRejected?.(issue)
       })
       .catch(() => logger.error('Video task save failed', { taskId: task.id }))
       .finally(() => this.active.delete(task.id))
@@ -310,11 +392,17 @@ export class VideoTasks {
         if (bytes) {
           let code: unknown
           try {
-            code = JSON.parse(new TextDecoder().decode(bytes))?.code
+            const payload = JSON.parse(new TextDecoder().decode(bytes))
+            code = payload?.code ?? payload?.error?.code
           } catch {
             // Fall back to the HTTP status for other responses.
           }
-          if (code === 'model_price_not_configured') throw new Error(code)
+          if (
+            code === 'model_price_not_configured' ||
+            code === 'video_capability_changed' ||
+            code === 'invalid_request'
+          )
+            throw new Error(code)
         }
       } else {
         if (!response.bodyUsed) await response.body?.cancel()

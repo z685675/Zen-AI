@@ -1,3 +1,4 @@
+import { authoritativeVideo, videoFixture } from '@shared/__tests__/videoFixture'
 import { getModelCapabilities } from '@shared/modelCapabilities'
 import type { Provider } from '@types'
 import { describe, expect, it, vi } from 'vitest'
@@ -5,7 +6,8 @@ import { describe, expect, it, vi } from 'vitest'
 const { fetcher } = vi.hoisted(() => ({ fetcher: vi.fn() }))
 vi.mock('electron', () => ({ net: { fetch: fetcher } }))
 
-import { getCachedModelAvailability, refreshModelAvailability } from '../ModelAvailabilityService'
+import { videoCatalog } from '../imageCanvas/videoCatalog'
+import { getCachedModelAvailability, getVideoAvailability, refreshModelAvailability } from '../ModelAvailabilityService'
 
 const provider = (id: string, apiKey = 'fake-key'): Provider => ({
   id,
@@ -22,6 +24,48 @@ const response = (models: string[]) =>
   })
 
 describe('model availability transport (no paid requests)', () => {
+  it('keeps Key 0 even outside the intersection and reads the catalog without extra requests', async () => {
+    const p = provider('first-only', 'first,second')
+    const before = fetcher.mock.calls.length
+    fetcher
+      .mockResolvedValueOnce(authoritativeVideo('alias', videoFixture('first')))
+      .mockResolvedValueOnce(authoritativeVideo('other', videoFixture('second')))
+    const loading = refreshModelAvailability(p, true)
+    const catalog = await videoCatalog([{ ...p, models: [], videoModels: [] }])
+    expect((await loading)?.models).toEqual([])
+    expect(catalog[0].models).toEqual([{ id: 'alias', name: 'alias', video: videoFixture('first') }])
+    expect(fetcher.mock.calls.length - before).toBe(2)
+    expect(getVideoAvailability({ ...p, apiKey: 'different' })).toBeUndefined()
+    fetcher.mockResolvedValueOnce(response([]))
+    await refreshModelAvailability({ ...p, apiKey: 'different' }, true)
+    expect(getVideoAvailability(p)).toBeUndefined()
+  })
+  it('never substitutes Key 1 on 401, including when other keys fail or a previous snapshot exists', async () => {
+    const p = provider('first-denied', 'bad,valid')
+    fetcher.mockResolvedValueOnce(authoritativeVideo('alias', videoFixture())).mockResolvedValueOnce(response([]))
+    await refreshModelAvailability(p, true)
+    for (const secondary of [
+      authoritativeVideo('alias', videoFixture('second')),
+      new Response(null, { status: 503 })
+    ]) {
+      fetcher.mockResolvedValueOnce(new Response(null, { status: 401 })).mockResolvedValueOnce(secondary)
+      await refreshModelAvailability(p, true)
+      expect(getVideoAvailability(p)?.models).toBeNull()
+      const [catalog] = await videoCatalog([{ ...p, models: [], videoModels: [{ id: 'alias', name: 'Alias' }] }])
+      expect(catalog.models[0]).toEqual({ id: 'alias', name: 'Alias', blocked: 'video_key_invalid' })
+    }
+  })
+  it('never accepts an unmarked response or client-injected video profile', async () => {
+    const p = provider('missing-authority')
+    const untrusted = authoritativeVideo('alias', videoFixture())
+    untrusted.headers.delete('X-Zen-Models-Authoritative')
+    fetcher.mockResolvedValueOnce(untrusted)
+    await refreshModelAvailability(p, true)
+    const model = { id: 'alias', name: 'Alias', video: videoFixture() }
+    const [catalog] = await videoCatalog([{ ...p, models: [], videoModels: [model] }])
+    expect(catalog.models[0].video).toBeUndefined()
+    expect(getVideoAvailability(p)?.models).toBeUndefined()
+  })
   it('limits rotating-key capabilities to what every key can use', async () => {
     const p = provider('key-capabilities', 'first,second')
     for (const limit of [900_000, 64_000])

@@ -6,6 +6,12 @@ const zh = {
   legacyImage: '本地图片',
   video: {
     navigation: '图片和视频',
+    mode: '生成模式',
+    text_to_video: '文生视频',
+    image_to_video: '图生视频',
+    aspectRatio: '画面比例',
+    sourceRatio: '画面比例跟随首帧',
+    requiredFrame: '首帧图片（必填）',
     title: '视频生成',
     useAsFirstFrame: '用作视频首帧',
     history: '最近记录',
@@ -63,7 +69,11 @@ const zh = {
       uncertain: '待确认'
     },
     errors: {
-      invalid_image: '请选择 20 MB 以内的 PNG、JPEG 或 WebP 图片。',
+      invalid_image: '请选择不超过 20 MiB 的 PNG、JPEG 或 WebP 图片。',
+      invalid_request: '视频请求无效，请检查参数。首帧仅支持不超过 20 MiB 的 PNG、JPEG 或 WebP 图片。',
+      video_capability_changed: '模型参数已更新，请确认后重新生成',
+      video_upgrade_required: '当前客户端不支持此视频规格，请升级客户端。',
+      video_key_invalid: '视频密钥无效，请检查服务商的第一把密钥。',
       model_unavailable: '所选视频模型不可用，请检查服务商设置。',
       model_price_not_configured: '未配置价格',
       provider_key_missing: '请在服务商设置中添加有效密钥。',
@@ -431,6 +441,12 @@ const en = {
   legacyImage: 'Local image',
   video: {
     navigation: 'Images and videos',
+    mode: 'Generation mode',
+    text_to_video: 'Text to video',
+    image_to_video: 'Image to video',
+    aspectRatio: 'Aspect ratio',
+    sourceRatio: 'Match the first frame aspect ratio',
+    requiredFrame: 'First frame (required)',
     title: 'Video Generation',
     useAsFirstFrame: 'Use as video first frame',
     history: 'Recent videos',
@@ -488,7 +504,12 @@ const en = {
       uncertain: 'Pending confirmation'
     },
     errors: {
-      invalid_image: 'Choose a PNG, JPEG, or WebP image under 20 MB.',
+      invalid_image: 'Choose a PNG, JPEG, or WebP image up to 20 MiB.',
+      invalid_request:
+        'Invalid video request. Check your settings and use a PNG, JPEG or WebP first frame up to 20 MiB.',
+      video_capability_changed: 'Model settings changed. Review them before generating again.',
+      video_upgrade_required: 'Update the app to use this video specification.',
+      video_key_invalid: 'Invalid video key. Check the first provider key.',
       model_unavailable: 'This video model is unavailable. Check provider settings.',
       model_price_not_configured: 'Price not configured',
       provider_key_missing: 'Add a valid provider key in settings.',

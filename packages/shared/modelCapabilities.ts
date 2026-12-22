@@ -1,7 +1,9 @@
+import { parseVideoProfile, type VideoDeclaration } from './config/videoProfile'
 import { normalizeTokenLimit } from './modelCapacity'
 
 /** Absent values are unknown; false and [] are explicit declarations. */
 export type ModelCapabilities = {
+  video?: VideoDeclaration
   canonical_id?: string
   context_length?: number
   max_input_tokens?: number
@@ -22,6 +24,7 @@ export function parseModelCapabilities(value: unknown): ModelCapabilities | unde
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   const result: ModelCapabilities = {}
+  if (Object.hasOwn(raw, 'video')) result.video = parseVideoProfile(raw.video)
   for (const key of ['context_length', 'max_input_tokens', 'max_output_tokens'] as const) {
     const limit = normalizeTokenLimit(raw[key])
     if (limit) result[key] = limit
@@ -86,6 +89,8 @@ export function intersectModelCapabilities(
 ): ModelCapabilities | undefined {
   if (!values.length) return undefined
   const result = { ...values[0] }
+  // Video uses only the first credential. Never expose a rotation key's profile here.
+  delete result.video
   for (const value of values.slice(1)) {
     if (result.canonical_id !== value?.canonical_id) result.canonical_id = undefined
     for (const key of ['context_length', 'max_input_tokens', 'max_output_tokens'] as const)

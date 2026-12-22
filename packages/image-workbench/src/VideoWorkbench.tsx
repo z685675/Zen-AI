@@ -18,6 +18,7 @@ import { emptyVideoDraft, type VideoDraft } from './draft'
 import { DraftHistoryItem } from './DraftHistoryItem'
 import { PromptEditorModal } from './PromptEditorModal'
 import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
+import { resolveSelection, VideoOptions } from './VideoOptions'
 
 declare global {
   interface Window {
@@ -29,6 +30,10 @@ const activeStatuses = ['submitting', 'queued', 'running', 'downloading']
 const durationPresets = [4, 6, 8, 10, 12]
 const videoErrorCodes = [
   'invalid_image',
+  'invalid_request',
+  'video_capability_changed',
+  'video_key_invalid',
+  'video_upgrade_required',
   'model_unavailable',
   'model_price_not_configured',
   'provider_key_missing',
@@ -59,6 +64,9 @@ export function VideoWorkbench({
   const { t, i18n } = useTranslation()
   const bridge = window.videoWorkbench
   const [catalog, setCatalog] = useState<VideoCatalog>([])
+  const [revision, setRevision] = useState(0)
+  const [loadingCatalog, setLoadingCatalog] = useState(true)
+  const pendingDrafts = useRef(new Map<string, VideoDraft>())
   const [history, setHistory] = useState<VideoTask[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
   const [selected, setSelected] = useState('')
@@ -86,6 +94,12 @@ export function VideoWorkbench({
         setError(t('errors.' + localError))
         return
       }
+      if (
+        message.endsWith('video_capability_changed') ||
+        message.endsWith('video_key_invalid') ||
+        message.endsWith('model_unavailable')
+      )
+        setRevision((value) => value + 1)
       const http = message.match(/video_http_(\d{3})/)
       const code = videoErrorCodes.find((item) => message.endsWith(item))
       setError(
@@ -119,7 +133,11 @@ export function VideoWorkbench({
     if (!hydrated || !incomingFrame) return
     uploadVersion.current++
     setReading(false)
-    setDraft((current) => ({ ...current, firstFrame: incomingFrame.data }))
+    setDraft((current) => ({
+      ...current,
+      firstFrame: incomingFrame.data,
+      selection: current.selection?.mode === 'text_to_video' ? undefined : current.selection
+    }))
     onFrameReceived?.()
   }, [hydrated, incomingFrame, onFrameReceived, setDraft])
   useWorkbenchFlush(async () => {
@@ -142,6 +160,19 @@ export function VideoWorkbench({
     [catalog]
   )
   const model = modelKey ? options.find((option) => option.key === modelKey) : options[0]
+  const video = model?.model.video
+  const selection = video?.available ? resolveSelection(video, draft) : undefined
+  const blocked =
+    model?.model.blocked ??
+    (!model &&
+    catalog.some((item) => item.invalidKey && (!modelKey || modelKey.startsWith(`[${JSON.stringify(item.id)},`)))
+      ? 'video_key_invalid'
+      : video && !selection
+        ? video.reason === 'upgrade_required'
+          ? 'video_upgrade_required'
+          : 'model_unavailable'
+        : undefined)
+  const needsFrame = selection?.mode === 'image_to_video'
   const task = history.find((item) => item.id === selected)
   const taskError = task?.error
   const httpStatus = taskError?.match(/^video_http_(\d{3})$/)?.[1]
@@ -157,10 +188,14 @@ export function VideoWorkbench({
     !!task?.recoverable &&
     (task.status === 'uncertain' || (task.status === 'failed' && task.error === 'video_http_400') || previewFailed)
   const duration = seconds ? Number(seconds) : undefined
-  const size = width || height ? `${width}x${height}` : undefined
+  const size = !video && (width || height) ? `${width}x${height}` : undefined
   const validParameters =
-    (duration === undefined || (Number.isSafeInteger(duration) && duration > 0)) &&
-    (size === undefined || videoSizePattern.test(size))
+    !loadingCatalog &&
+    !blocked &&
+    (video
+      ? !!selection && (!needsFrame || !!firstFrame)
+      : (duration === undefined || (Number.isSafeInteger(duration) && duration > 0)) &&
+        (size === undefined || videoSizePattern.test(size)))
 
   const selectSize = (nextRatio: VideoRatio, shortSide?: number) => {
     let width = ''
@@ -181,14 +216,41 @@ export function VideoWorkbench({
   useEffect(() => {
     if (!bridge || !active) return
     let cancelled = false
+    setLoadingCatalog(true)
     void bridge
       .catalog()
       .then((items) => {
-        if (!cancelled) setCatalog(items)
+        if (!cancelled) {
+          setCatalog(items)
+          setLoadingCatalog(false)
+        }
       })
-      .catch((issue) => {
-        if (!cancelled) showError(issue)
+      .catch(() => {
+        if (!cancelled) {
+          setCatalog([])
+          showError('catalog_unavailable')
+        }
       })
+    return () => {
+      cancelled = true
+    }
+  }, [active, bridge, showError, modelKey, revision])
+
+  // Submission is asynchronous. Keep the IndexedDB record until a remote task exists.
+  useEffect(() => {
+    for (const [id, snapshot] of pendingDrafts.current) {
+      const result = history.find((item) => item.id === id)
+      if (!result || result.status === 'submitting') continue
+      pendingDrafts.current.delete(id)
+      if (result.error === 'video_capability_changed' || result.error === 'video_key_invalid')
+        setRevision((value) => value + 1)
+      if (result.status !== 'failed' && result.status !== 'uncertain') submitDraft(snapshot)
+    }
+  }, [history, submitDraft])
+
+  useEffect(() => {
+    if (!active || !bridge) return
+    let cancelled = false
     const readHistory = () =>
       void bridge
         .history()
@@ -305,6 +367,8 @@ export function VideoWorkbench({
                 disabled={!hydrated || !options.length}
                 onChange={(event) => {
                   const key = event.target.value
+                  setError('')
+                  setLoadingCatalog(true)
                   setDraft((current) => ({
                     ...emptyVideoDraft,
                     modelKey: key,
@@ -573,7 +637,7 @@ export function VideoWorkbench({
                 ?.getAsFile()
             if (!image) return
             event.preventDefault()
-            if (hydrated && !reading) setFrame(image)
+            if (hydrated && !reading && (!video || needsFrame)) setFrame(image)
           }}
           onSubmit={(event) => {
             event.preventDefault()
@@ -585,11 +649,14 @@ export function VideoWorkbench({
                 modelId: model.model.id,
                 providerId: model.provider.id,
                 prompt: prompt.trim(),
-                size,
-                seconds: duration,
-                ...(firstFrame ? { firstFrame } : {})
+                sourceId: model.provider.sourceId,
+                ...(selection && video?.available
+                  ? { ...selection, spec_id: video.spec_id, ...(needsFrame ? { firstFrame } : {}) }
+                  : { size, seconds: duration, ...(firstFrame ? { firstFrame } : {}) })
               })
-              if (task.status !== 'failed') submitDraft(draft)
+              if (task.status === 'submitting') pendingDrafts.current.set(task.id, draft)
+              else if (task.error === 'video_capability_changed') setRevision((value) => value + 1)
+              else if (task.status !== 'failed' && task.status !== 'uncertain') submitDraft(draft)
               setSelected(task.id)
               setConfirmDelete(false)
             }).finally(() => {
@@ -597,48 +664,69 @@ export function VideoWorkbench({
             })
           }}>
           <h2>{t('video.settings')}</h2>
-          <div className="video-heading">
-            <strong>{t('video.firstFrame')}</strong>
-            <button type="button" disabled={!hydrated} onClick={() => input.current?.click()}>
-              {t('video.upload')}
-            </button>
-          </div>
-          <input
-            ref={input}
-            type="file"
-            hidden
-            accept="image/png,image/jpeg,image/webp"
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (file) setFrame(file)
-            }}
-          />
-          <div
-            className="video-drop"
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => {
-              event.preventDefault()
-              const file = event.dataTransfer.files[0]
-              if (file) setFrame(file)
-            }}>
-            {firstFrame ? (
-              <>
-                <img src={firstFrame} alt={t('video.firstFrame')} />
-                <button
-                  type="button"
-                  onClick={() => {
-                    ++uploadVersion.current
-                    setReading(false)
-                    setFirstFrame('')
-                  }}>
-                  {t('video.clearFrame')}
+          {blocked && (
+            <p className="video-error" role="alert">
+              {t('video.errors.' + blocked)}
+            </p>
+          )}
+          {selection && video?.available && (
+            <VideoOptions
+              video={video}
+              value={selection}
+              onChange={(next) => {
+                setDraft((current) => ({
+                  ...current,
+                  selection: resolveSelection(video, { ...current, selection: next })
+                }))
+              }}
+            />
+          )}
+          {(!video || needsFrame) && !blocked && (
+            <>
+              <div className="video-heading">
+                <strong>{t(needsFrame ? 'video.requiredFrame' : 'video.firstFrame')}</strong>
+                <button type="button" disabled={!hydrated} onClick={() => input.current?.click()}>
+                  {t('video.upload')}
                 </button>
-              </>
-            ) : (
-              <span>{t(reading ? 'readingImages' : 'video.drop')}</span>
-            )}
-          </div>
+              </div>
+              <input
+                ref={input}
+                type="file"
+                hidden
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  event.target.value = ''
+                  if (file) setFrame(file)
+                }}
+              />
+              <div
+                className="video-drop"
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  const file = event.dataTransfer.files[0]
+                  if (file) setFrame(file)
+                }}>
+                {firstFrame ? (
+                  <>
+                    <img src={firstFrame} alt={t(needsFrame ? 'video.requiredFrame' : 'video.firstFrame')} />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        ++uploadVersion.current
+                        setReading(false)
+                        setFirstFrame('')
+                      }}>
+                      {t('video.clearFrame')}
+                    </button>
+                  </>
+                ) : (
+                  <span>{t(reading ? 'readingImages' : 'video.drop')}</span>
+                )}
+              </div>
+            </>
+          )}
           <div className="prompt-header">
             <label htmlFor="video-prompt">{t('prompt')}</label>
             <button
@@ -660,99 +748,103 @@ export function VideoWorkbench({
             onChange={(event) => setPrompt(event.target.value)}
             placeholder={t('video.promptPlaceholder')}
           />
-          <fieldset className="video-options">
-            <legend>{t('video.resolution')}</legend>
-            <div className="video-segments video-resolutions">
-              {videoResolutions.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  aria-pressed={item === resolution}
-                  onClick={() => selectSize(ratio === 'adaptive' ? '16:9' : ratio, item)}>
-                  {item}p
-                </button>
-              ))}
-            </div>
-          </fieldset>
-          <fieldset className="video-options">
-            <legend>{t('video.size')}</legend>
-            <div className="video-segments video-ratios">
-              {videoRatios.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  aria-pressed={item === ratio && (item !== 'adaptive' || !size)}
-                  onClick={() => selectSize(item, item === 'adaptive' ? undefined : resolution || 720)}>
-                  {item !== 'adaptive' && (
-                    <span
-                      className="video-ratio-icon"
-                      style={{
-                        aspectRatio: item.replace(':', '/'),
-                        width: item === '9:16' || item === '3:4' ? 12 : 20
+          {!video && !blocked && (
+            <>
+              <fieldset className="video-options">
+                <legend>{t('video.resolution')}</legend>
+                <div className="video-segments video-resolutions">
+                  {videoResolutions.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      aria-pressed={item === resolution}
+                      onClick={() => selectSize(ratio === 'adaptive' ? '16:9' : ratio, item)}>
+                      {item}p
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+              <fieldset className="video-options">
+                <legend>{t('video.size')}</legend>
+                <div className="video-segments video-ratios">
+                  {videoRatios.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      aria-pressed={item === ratio && (item !== 'adaptive' || !size)}
+                      onClick={() => selectSize(item, item === 'adaptive' ? undefined : resolution || 720)}>
+                      {item !== 'adaptive' && (
+                        <span
+                          className="video-ratio-icon"
+                          style={{
+                            aspectRatio: item.replace(':', '/'),
+                            width: item === '9:16' || item === '3:4' ? 12 : 20
+                          }}
+                        />
+                      )}
+                      <span>{t(['video.ratio', item.replace(':', '-')].join('.'))}</span>
+                      {item !== 'adaptive' && <small>{item}</small>}
+                    </button>
+                  ))}
+                </div>
+                <div className="video-dimensions">
+                  <input
+                    aria-label={t('video.width')}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={5}
+                    placeholder={t('video.width')}
+                    value={width}
+                    onChange={(event) => {
+                      const width = event.target.value
+                      setDraft((current) => ({ ...current, width, ratio: 'adaptive', resolution: undefined }))
+                    }}
+                  />
+                  <span aria-hidden="true">×</span>
+                  <input
+                    aria-label={t('video.height')}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={5}
+                    placeholder={t('video.height')}
+                    value={height}
+                    onChange={(event) => {
+                      const height = event.target.value
+                      setDraft((current) => ({ ...current, height, ratio: 'adaptive', resolution: undefined }))
+                    }}
+                  />
+                </div>
+              </fieldset>
+              <fieldset className="video-options">
+                <legend>{t('video.seconds')}</legend>
+                <div className="video-segments">
+                  {durationPresets.map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={value === duration}
+                      onClick={() => setDraft((current) => ({ ...current, seconds: String(value) }))}>
+                      {t('video.secondsShort', { count: value })}
+                    </button>
+                  ))}
+                  <label className="video-custom-seconds">
+                    <span className="muted">{t('video.custom')}</span>
+                    <input
+                      type="number"
+                      aria-label={t('video.customSeconds')}
+                      min={1}
+                      placeholder={t('video.defaultSeconds')}
+                      value={seconds}
+                      onChange={(event) => {
+                        const seconds = event.target.value
+                        setDraft((current) => ({ ...current, seconds }))
                       }}
                     />
-                  )}
-                  <span>{t(['video.ratio', item.replace(':', '-')].join('.'))}</span>
-                  {item !== 'adaptive' && <small>{item}</small>}
-                </button>
-              ))}
-            </div>
-            <div className="video-dimensions">
-              <input
-                aria-label={t('video.width')}
-                type="text"
-                inputMode="numeric"
-                maxLength={5}
-                placeholder={t('video.width')}
-                value={width}
-                onChange={(event) => {
-                  const width = event.target.value
-                  setDraft((current) => ({ ...current, width, ratio: 'adaptive', resolution: undefined }))
-                }}
-              />
-              <span aria-hidden="true">×</span>
-              <input
-                aria-label={t('video.height')}
-                type="text"
-                inputMode="numeric"
-                maxLength={5}
-                placeholder={t('video.height')}
-                value={height}
-                onChange={(event) => {
-                  const height = event.target.value
-                  setDraft((current) => ({ ...current, height, ratio: 'adaptive', resolution: undefined }))
-                }}
-              />
-            </div>
-          </fieldset>
-          <fieldset className="video-options">
-            <legend>{t('video.seconds')}</legend>
-            <div className="video-segments">
-              {durationPresets.map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={value === duration}
-                  onClick={() => setDraft((current) => ({ ...current, seconds: String(value) }))}>
-                  {t('video.secondsShort', { count: value })}
-                </button>
-              ))}
-              <label className="video-custom-seconds">
-                <span className="muted">{t('video.custom')}</span>
-                <input
-                  type="number"
-                  aria-label={t('video.customSeconds')}
-                  min={1}
-                  placeholder={t('video.defaultSeconds')}
-                  value={seconds}
-                  onChange={(event) => {
-                    const seconds = event.target.value
-                    setDraft((current) => ({ ...current, seconds }))
-                  }}
-                />
-              </label>
-            </div>
-          </fieldset>
+                  </label>
+                </div>
+              </fieldset>
+            </>
+          )}
           <button
             className="primary video-submit"
             type="submit"

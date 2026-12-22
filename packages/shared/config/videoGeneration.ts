@@ -1,3 +1,5 @@
+import type { VideoDeclaration, VideoMode } from './videoProfile'
+
 export const videoRatios = ['16:9', '9:16', '1:1', '21:9', '3:4', 'adaptive'] as const
 export type VideoRatio = (typeof videoRatios)[number]
 export const videoResolutions = [480, 720, 1080, 2160] as const
@@ -29,8 +31,19 @@ export function isVideoEndpointModel(model: VideoEndpointDeclaration): boolean {
   )
 }
 
-export type VideoModel = { id: string; name: string }
-export type VideoCatalog = Array<{ id: string; name: string; models: VideoModel[] }>
+export type VideoModel = {
+  id: string
+  name: string
+  video?: VideoDeclaration
+  blocked?: 'video_key_invalid' | 'model_unavailable'
+}
+export type VideoCatalog = Array<{
+  id: string
+  name: string
+  models: VideoModel[]
+  sourceId?: string
+  invalidKey?: boolean
+}>
 export type VideoRequest = {
   id: string
   providerId: string
@@ -40,9 +53,17 @@ export type VideoRequest = {
   resolution?: string
   seconds?: number
   firstFrame?: string
+  sourceId?: string
+  spec_id?: string
+  mode?: VideoMode
+  ratio?: string
+  duration?: number
 }
 export type VideoDownloadProgress = { receivedBytes: number; totalBytes?: number }
-export type VideoTask = Omit<VideoRequest, 'firstFrame'> & {
+export type VideoTask = Pick<
+  VideoRequest,
+  'id' | 'providerId' | 'modelId' | 'prompt' | 'size' | 'resolution' | 'seconds'
+> & {
   createdAt: string
   status: 'submitting' | 'queued' | 'running' | 'downloading' | 'completed' | 'failed' | 'uncertain'
   recoverable: boolean

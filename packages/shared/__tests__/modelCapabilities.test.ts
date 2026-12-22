@@ -9,6 +9,41 @@ import {
   setProviderModelCapabilities
 } from '../modelCapabilities'
 import { resolveModelTokenLimits } from '../utils/modelTokenLimits'
+import { videoFixture } from './videoFixture'
+
+describe('video capability boundary', () => {
+  it('keeps a v1 profile outside the rotating intersection', () => {
+    const video = videoFixture()
+    const caps = parseModelCapabilities({ video, tools: true })
+    expect(caps?.video).toEqual(video)
+    expect(intersectModelCapabilities([caps, caps])).toEqual({ tools: true })
+    expect(parseModelCapabilities({ tools: true })?.video).toBeUndefined()
+    expect(parseModelCapabilities({ video: { ...video, available: false, reason: 'disabled' } })?.video).toMatchObject({
+      available: false,
+      reason: 'disabled'
+    })
+  })
+  it('rejects unsupported declarations without silently downgrading and skips unknown modes', () => {
+    const video = videoFixture()
+    const text = video.modes.text_to_video
+    for (const value of [
+      null,
+      {},
+      { ...video, schema_version: 2 },
+      { ...video, submit_format: 'other' },
+      { ...video, modes: { future: text } },
+      { ...video, modes: { image_to_video: text } },
+      { ...video, modes: { text_to_video: { ...text, inputs: { sound: {} } } } },
+      { ...video, modes: { text_to_video: { ...text, default_resolution: 'missing' } } }
+    ])
+      expect(parseModelCapabilities({ video: value })?.video).toEqual({ available: false, reason: 'upgrade_required' })
+    const mixed = { ...video, default_mode: 'future', modes: { future: {}, text_to_video: text } }
+    expect(parseModelCapabilities({ video: mixed })?.video).toMatchObject({
+      default_mode: 'text_to_video',
+      available: true
+    })
+  })
+})
 
 describe('centrally supplied model capabilities', () => {
   it('accepts a future exact ID without a client release and refreshes an already-selected object', () => {
