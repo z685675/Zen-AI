@@ -14,8 +14,6 @@ import type {
   MemorySearchOptions
 } from '@types'
 import crypto from 'crypto'
-import { app } from 'electron'
-import fs from 'fs'
 import path from 'path'
 
 import { MemoryQueries } from './queries'
@@ -72,21 +70,6 @@ export class MemoryService {
     }
     MemoryService.instance = new MemoryService()
     return MemoryService.instance
-  }
-
-  /**
-   * Migrate the memory database from the old path to the new path
-   * If the old memory database exists, rename it to the new path
-   */
-  public migrateMemoryDb(): void {
-    const oldMemoryDbPath = path.join(app.getPath('userData'), 'memories.db')
-    const memoryDbPath = path.join(DATA_PATH, 'Memory', 'memories.db')
-
-    makeSureDirExists(path.dirname(memoryDbPath))
-
-    if (fs.existsSync(oldMemoryDbPath)) {
-      fs.renameSync(oldMemoryDbPath, memoryDbPath)
-    }
   }
 
   /**

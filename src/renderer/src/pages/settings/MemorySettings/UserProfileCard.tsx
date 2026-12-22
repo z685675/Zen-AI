@@ -1,11 +1,15 @@
-import { Button, Flex, Input, Popconfirm, Typography } from 'antd'
+import { selectChatProfileEnabled, setChatProfileEnabled } from '@renderer/store/memory'
+import { Button, Flex, Input, Popconfirm, Switch, Typography } from 'antd'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useDispatch, useSelector } from 'react-redux'
 
 const limit = 3072
 
 export default function UserProfileCard() {
   const { t } = useTranslation()
+  const dispatch = useDispatch()
+  const enabled = useSelector(selectChatProfileEnabled)
   const [content, setContent] = useState('')
   const [saved, setSaved] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -56,6 +60,10 @@ export default function UserProfileCard() {
         <strong>{t('memory.profile.title')}</strong>
       </label>
       <Typography.Text type="secondary">{t('memory.profile.help')}</Typography.Text>
+      <Flex align="center" justify="space-between" gap={8}>
+        <label htmlFor="use-chat-profile">{t('memory.profile.useInChat')}</label>
+        <Switch id="use-chat-profile" checked={enabled} onChange={(value) => dispatch(setChatProfileEnabled(value))} />
+      </Flex>
       <Input.TextArea
         id="user-profile"
         rows={4}

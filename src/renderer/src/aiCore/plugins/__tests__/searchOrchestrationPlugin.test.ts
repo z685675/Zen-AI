@@ -12,11 +12,12 @@ vi.mock('@renderer/utils/messageUtils/find', () => ({
   findImageBlocks: () => []
 }))
 vi.mock('@renderer/store', () => ({ default: { getState: () => ({}) } }))
-vi.mock('@renderer/store/memory', () => ({ selectGlobalMemoryEnabled: () => false }))
-vi.mock('@renderer/services/AssistantService', () => ({}))
-vi.mock('@renderer/services/MemoryProcessor', () => ({}))
-vi.mock('../../tools/MemorySearchTool', () => ({}))
-vi.mock('../../tools/KnowledgeSearchTool', () => ({}))
+const legacy = vi.hoisted(() => ({ processor: vi.fn(), tool: vi.fn(), base: vi.fn(), model: vi.fn() }))
+vi.mock('@renderer/store/memory', () => ({ selectGlobalMemoryEnabled: () => true }))
+vi.mock('@renderer/services/AssistantService', () => ({ getDefaultModel: legacy.model }))
+vi.mock('@renderer/services/MemoryProcessor', () => ({ MemoryProcessor: legacy.processor }))
+vi.mock('../../tools/MemorySearchTool', () => ({ memorySearchTool: legacy.tool }))
+vi.mock('../../tools/KnowledgeSearchTool', () => ({ knowledgeSearchTool: legacy.base }))
 
 const provider = { id: 'selected' } as Provider
 async function configure(content: unknown, enabled = true, uiMessage?: Message) {
@@ -110,4 +111,34 @@ it('keeps local dates stable within a day and updates at midnight', () => {
   expect(first).toBe('Current local date: 2026-03-07')
   expect(chatDatePrompt(new Date(2026, 2, 7, 23, 59))).toBe(first)
   expect(chatDatePrompt(new Date(2026, 2, 8))).toBe('Current local date: 2026-03-08')
+})
+
+it('blocks restored memory and knowledge flags at every hook without disabling web search', async () => {
+  const plugin = searchOrchestrationPlugin(
+    {
+      enableMemory: true,
+      knowledgeRecognition: 'on',
+      knowledge_bases: [{ id: 'old' }],
+      webSearchProviderId: 'auto-free',
+      enableWebSearch: true
+    } as Assistant,
+    'topic',
+    provider
+  )
+  const context = {
+    requestId: 'old',
+    originalParams: {
+      messages: [
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'hi' },
+        { role: 'user', content: 'latest news' }
+      ]
+    }
+  }
+  const params = { tools: { builtin_memory_search: {}, builtin_knowledge_search: {} } }
+  await plugin.onRequestStart!(context as never)
+  await plugin.transformParams!(params as never, context as never)
+  await plugin.onRequestEnd!(context as never, {} as never)
+  expect(Object.keys(params.tools)).toEqual(['builtin_web_search'])
+  for (const call of Object.values(legacy)) expect(call).not.toHaveBeenCalled()
 })

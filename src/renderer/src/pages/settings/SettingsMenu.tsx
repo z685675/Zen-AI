@@ -48,7 +48,12 @@ const common = [
     icon: MonitorCog,
     aliases: '显示 顯示 主题 主題 深色 字体 字型 display theme dark font'
   },
-  { path: 'memory', title: 'settings.navigation.memory', icon: Brain, aliases: '全局记忆 全域記憶 memories memory' },
+  {
+    path: 'memory',
+    title: 'settings.navigation.memory',
+    icon: Brain,
+    aliases: '个人记忆 個人記憶 偏好 personal memory preferences'
+  },
   {
     path: 'about',
     title: 'settings.navigation.about',

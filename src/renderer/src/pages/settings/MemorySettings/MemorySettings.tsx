@@ -14,6 +14,7 @@ import {
   setCurrentUserId,
   setGlobalMemoryEnabled
 } from '@renderer/store/memory'
+import { legacyVectorMemoryEnabled } from '@shared/config/memory'
 import type { MemoryItem } from '@types'
 import { Button, Dropdown, Empty, Flex, Form, Input, Modal, Space, Spin, Switch } from 'antd'
 import dayjs from 'dayjs'
@@ -272,6 +273,18 @@ const AddUserModal: React.FC<AddUserModalProps> = ({ visible, onCancel, onAdd, e
 }
 
 const MemorySettings = () => {
+  const { theme } = useTheme()
+  return (
+    <SettingContainer theme={theme}>
+      <SettingGroup theme={theme}>
+        <UserProfileCard />
+      </SettingGroup>
+      {legacyVectorMemoryEnabled && <LegacyMemorySettings />}
+    </SettingContainer>
+  )
+}
+
+const LegacyMemorySettings = () => {
   const { t } = useTranslation()
   const dispatch = useDispatch()
   const currentUser = useSelector(selectCurrentUserId)
@@ -589,10 +602,7 @@ const MemorySettings = () => {
   const { theme } = useTheme()
 
   return (
-    <SettingContainer theme={theme}>
-      <SettingGroup theme={theme}>
-        <UserProfileCard />
-      </SettingGroup>
+    <>
       {/* Memory Settings */}
       <SettingGroup style={{ justifyContent: 'space-between', alignItems: 'center' }} theme={theme}>
         <HStack style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -797,7 +807,7 @@ const MemorySettings = () => {
         onCancel={handleSettingsCancel}
         form={form}
       />
-    </SettingContainer>
+    </>
   )
 }
 

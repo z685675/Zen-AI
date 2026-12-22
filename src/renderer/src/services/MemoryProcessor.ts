@@ -8,6 +8,7 @@ import {
   MemoryUpdateSchema,
   updateMemorySystemPrompt
 } from '@renderer/utils/memory-prompts'
+import { legacyVectorMemoryEnabled } from '@shared/config/memory'
 import type { MemoryConfig, MemoryItem } from '@types'
 import jaison from 'jaison/lib/index.js'
 
@@ -24,10 +25,8 @@ export interface MemoryProcessorConfig {
 }
 
 export class MemoryProcessor {
-  private memoryService: MemoryService
-
-  constructor() {
-    this.memoryService = MemoryService.getInstance()
+  private get memoryService() {
+    return MemoryService.getInstance()
   }
 
   /**
@@ -37,6 +36,7 @@ export class MemoryProcessor {
    * @returns Array of extracted facts
    */
   async extractFacts(messages: AssistantMessage[], config: MemoryProcessorConfig): Promise<string[]> {
+    if (!legacyVectorMemoryEnabled) return []
     try {
       const { memoryConfig } = config
 
@@ -62,7 +62,6 @@ export class MemoryProcessor {
 
       // Parse response using Zod schema
       try {
-        logger.debug(`Response content for extraction: ${responseContent}`)
         const jsonParsed = jaison(responseContent)
         // Handle both expected format and potential variations
         let dataToValidate = jsonParsed
@@ -75,12 +74,12 @@ export class MemoryProcessor {
 
         const parsed = FactRetrievalSchema.parse(dataToValidate)
         return parsed.facts
-      } catch (error) {
-        logger.error(`Failed to parse fact extraction response: responseContent: ${responseContent}`, error as Error)
+      } catch {
+        logger.error('Failed to parse fact extraction response')
         return []
       }
-    } catch (error) {
-      logger.error('Error extracting facts:', error as Error)
+    } catch {
+      logger.error('Error extracting facts')
       return []
     }
   }
@@ -95,7 +94,7 @@ export class MemoryProcessor {
     facts: string[],
     config: MemoryProcessorConfig
   ): Promise<Array<{ action: string; [key: string]: any }>> {
-    if (facts.length === 0) {
+    if (!legacyVectorMemoryEnabled || facts.length === 0) {
       return []
     }
 
@@ -132,13 +131,12 @@ export class MemoryProcessor {
       }
 
       try {
-        logger.debug(`Response content for memory update: ${responseContent}`)
         const jsonParsed = jaison(responseContent)
         // Handle both direct array and wrapped object format
         const dataToValidate = Array.isArray(jsonParsed) ? jsonParsed : jsonParsed.memory
         parsed = MemoryUpdateSchema.parse(dataToValidate)
-      } catch (error) {
-        logger.error(`Failed to parse memory update response: responseContent: ${responseContent}`, error as Error)
+      } catch {
+        logger.error('Failed to parse memory update response')
         return []
       }
     }
@@ -152,8 +150,8 @@ export class MemoryProcessor {
               agentId: assistantId
             })
             operations.push({ action: 'ADD', memory: memoryOp.text, result })
-          } catch (error) {
-            logger.error('Failed to add memory:', error as Error)
+          } catch {
+            logger.error('Failed to add memory')
           }
           break
 
@@ -174,8 +172,8 @@ export class MemoryProcessor {
                 newMemory: memoryOp.text
               })
             }
-          } catch (error) {
-            logger.error('Failed to update memory:', error as Error)
+          } catch {
+            logger.error('Failed to update memory')
           }
           break
 
@@ -183,8 +181,8 @@ export class MemoryProcessor {
           try {
             await this.memoryService.delete(memoryOp.id)
             operations.push({ action: 'DELETE', id: memoryOp.id, memory: memoryOp.text })
-          } catch (error) {
-            logger.error('Failed to delete memory:', error as Error)
+          } catch {
+            logger.error('Failed to delete memory')
           }
           break
 
@@ -204,6 +202,7 @@ export class MemoryProcessor {
    * @returns Processing results
    */
   async processConversation(messages: AssistantMessage[], config: MemoryProcessorConfig) {
+    if (!legacyVectorMemoryEnabled) return { facts: [], operations: [] }
     try {
       // Extract facts from conversation
       const facts = await this.extractFacts(messages, config)
@@ -216,8 +215,8 @@ export class MemoryProcessor {
       const operations = await this.updateMemories(facts, config)
 
       return { facts, operations }
-    } catch (error) {
-      logger.error('Error processing conversation:', error as Error)
+    } catch {
+      logger.error('Error processing conversation')
       return { facts: [], operations: [] }
     }
   }
@@ -230,6 +229,7 @@ export class MemoryProcessor {
    * @returns Array of relevant memories
    */
   async searchRelevantMemories(query: string, config: MemoryProcessorConfig, limit: number = 5): Promise<MemoryItem[]> {
+    if (!legacyVectorMemoryEnabled) return []
     try {
       const { assistantId, userId } = config
 
@@ -239,12 +239,10 @@ export class MemoryProcessor {
         limit
       })
 
-      logger.debug(
-        `Searching memories with query: ${query} for user: ${userId} and assistant: ${assistantId} result: ${result}`
-      )
+      logger.debug('Memory search completed', { count: result.results.length })
       return result.results
-    } catch (error) {
-      logger.error('Error searching memories:', error as Error)
+    } catch {
+      logger.error('Error searching memories')
       return []
     }
   }

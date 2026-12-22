@@ -3143,7 +3143,7 @@ const migrateConfig = {
   // 1.7.7
   '189': (state: RootState) => {
     try {
-      void window.api.memory.migrateMemoryDb()
+      void window.api.memory.migrateMemoryDb().catch(() => logger.warn('Legacy memory database migration unavailable'))
       // @ts-ignore
       const memoryLlmApiClient = state?.memory?.memoryConfig?.llmApiClient
       // @ts-ignore

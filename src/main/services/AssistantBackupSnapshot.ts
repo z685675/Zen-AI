@@ -11,6 +11,9 @@ export function includeAssistantBackupPath(relative: string, slim: boolean): boo
   if (!parts.length) return true
   if (parts.length === 1 && agentDatabase.test(parts[0])) return false // SQLite snapshot below, never hot-copy WAL.
   if (!slim) return true
+  // Include only the profile. Slim restore overlays it when present and
+  // preserves local preferences when an older/empty backup omits the file.
+  if (parts[0] === 'Memory') return parts.length === 1 || (parts.length === 2 && parts[1] === 'USER_PROFILE.md')
   if (parts[0] === 'Skills') return true
   if (parts[0] !== 'OpenCode') return false
   if (parts.length === 1) return true

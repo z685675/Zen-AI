@@ -14,6 +14,7 @@ import type { CacheExtensionAttempt } from '../promptCache'
  * 由 AiProvider 内部注入到 buildPlugins，避免调用方遗漏。
  */
 export interface AiSdkMiddlewareConfig {
+  hasChatProfile?: boolean
   streamOutput: boolean
   onChunk?: (chunk: Chunk) => void | Promise<void>
   assistant?: Assistant

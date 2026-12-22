@@ -1,4 +1,5 @@
 import { loggerService } from '@logger'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import db from '@renderer/databases'
 import { getStoreSetting } from '@renderer/hooks/useSettings'
 import { getKnowledgeBaseParams } from '@renderer/services/KnowledgeService'
@@ -22,6 +23,7 @@ class KnowledgeQueue {
   private readonly MAX_RETRIES = 1
 
   public async checkAllBases(): Promise<void> {
+    if (!legacyToolsEnabled) return
     const state = store.getState()
     const bases = state.knowledge.bases
 
@@ -44,6 +46,7 @@ class KnowledgeQueue {
   }
 
   async processQueue(baseId: string): Promise<void> {
+    if (!legacyToolsEnabled) return
     if (this.processing.get(baseId)) {
       logger.info(`Queue for base ${baseId} is already being processed`)
       return

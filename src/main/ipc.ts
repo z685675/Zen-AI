@@ -85,7 +85,7 @@ import { lanTransferClientService } from './services/lanTransfer'
 import { localTransferService } from './services/LocalTransferService'
 import { transcribeManagedAudio } from './services/managedAudioTranscription'
 import mcpService from './services/MCPService'
-import MemoryService from './services/memory/MemoryService'
+import { registerLegacyMemoryIpc } from './services/memory/legacyMemoryIpc'
 import { refreshModelAvailability } from './services/ModelAvailabilityService'
 import { modelCapacityService } from './services/ModelCapacityService'
 import { registerModelTransportIpc } from './services/modelTransport/ipc'
@@ -148,7 +148,6 @@ const backupManager = new BackupManager()
 const exportService = new ExportService()
 const obsidianVaultService = new ObsidianVaultService()
 const vertexAIService = VertexAIService.getInstance()
-const memoryService = MemoryService.getInstance()
 const dxtService = new DxtService()
 
 function getHardwareArch() {
@@ -963,19 +962,7 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   ipcMain.handle(IpcChannel.Memory_ClearUserProfile, async (event, expected?: string) =>
     (await userProfile(event)).clearProfile(expected)
   )
-  ipcMain.handle(IpcChannel.Memory_Add, (_, messages, config) => memoryService.add(messages, config))
-  ipcMain.handle(IpcChannel.Memory_Search, (_, query, config) => memoryService.search(query, config))
-  ipcMain.handle(IpcChannel.Memory_List, (_, config) => memoryService.list(config))
-  ipcMain.handle(IpcChannel.Memory_Delete, (_, id) => memoryService.delete(id))
-  ipcMain.handle(IpcChannel.Memory_Update, (_, id, memory, metadata) => memoryService.update(id, memory, metadata))
-  ipcMain.handle(IpcChannel.Memory_Get, (_, memoryId) => memoryService.get(memoryId))
-  ipcMain.handle(IpcChannel.Memory_SetConfig, (_, config) => memoryService.setConfig(config))
-  ipcMain.handle(IpcChannel.Memory_DeleteUser, (_, userId) => memoryService.deleteUser(userId))
-  ipcMain.handle(IpcChannel.Memory_DeleteAllMemoriesForUser, (_, userId) =>
-    memoryService.deleteAllMemoriesForUser(userId)
-  )
-  ipcMain.handle(IpcChannel.Memory_GetUsersList, () => memoryService.getUsersList())
-  ipcMain.handle(IpcChannel.Memory_MigrateMemoryDb, () => memoryService.migrateMemoryDb())
+  await registerLegacyMemoryIpc(ipcMain, app.getPath('userData'))
 
   // window
   ipcMain.handle(IpcChannel.Windows_SetMinimumSize, (_, width: number, height: number) => {

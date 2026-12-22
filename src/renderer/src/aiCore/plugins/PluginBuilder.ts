@@ -60,6 +60,7 @@ export function buildPlugins({
     plugins.push(
       createTelemetryPlugin({
         enabled: true,
+        recordInputs: !config.hasChatProfile,
         topicId: config.topicId,
         assistant: config.assistant
       })

@@ -14,6 +14,7 @@ import {
   type StreamTextResult
 } from '@cherrystudio/ai-core'
 import { loggerService } from '@logger'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 // import { generateObject } from '@cherrystudio/ai-core'
 import { SEARCH_SUMMARY_PROMPT_KNOWLEDGE_ONLY } from '@renderer/config/prompts'
 import { getDefaultModel, getProviderByModel } from '@renderer/services/AssistantService'
@@ -23,6 +24,7 @@ import type { Assistant, Message, Provider } from '@renderer/types'
 import type { ExtractResults } from '@renderer/utils/extract'
 import { extractInfoFromXML } from '@renderer/utils/extract'
 import { findFileBlocks, findImageBlocks, getMainTextContent } from '@renderer/utils/messageUtils/find'
+import { legacyVectorMemoryEnabled } from '@shared/config/memory'
 import { shouldSuppressAutoWebSearch } from '@shared/searchIntent'
 import type { LanguageModel, ModelMessage } from 'ai'
 import { generateText } from 'ai'
@@ -171,9 +173,7 @@ async function storeConversationMemory(
   assistant: Assistant,
   context: AiRequestContext
 ): Promise<void> {
-  const globalMemoryEnabled = selectGlobalMemoryEnabled(store.getState())
-
-  if (!globalMemoryEnabled || !assistant.enableMemory) {
+  if (!legacyVectorMemoryEnabled || !assistant.enableMemory || !selectGlobalMemoryEnabled(store.getState())) {
     return
   }
 
@@ -188,7 +188,6 @@ async function storeConversationMemory(
         content: getMessageContent(msg) || ''
       }))
       .filter((msg) => msg.content.trim().length > 0)
-    logger.debug('conversationMessages', conversationMessages)
     if (conversationMessages.length < 2) {
       logger.info('Need at least a user message and assistant response for memory processing')
       return
@@ -211,13 +210,7 @@ async function storeConversationMemory(
     memoryProcessor
       .processConversation(conversationMessages, processorConfig)
       .then((result) => {
-        logger.info('Memory processing completed:', result)
-        if (result.facts?.length > 0) {
-          logger.info('Extracted facts from conversation:', result.facts)
-          logger.info('Memory operations performed:', result.operations)
-        } else {
-          logger.info('No facts extracted from conversation')
-        }
+        logger.info('Memory processing completed', { facts: result.facts.length, operations: result.operations.length })
       })
       .catch((error) => {
         logger.error('Background memory processing failed:', error as Error)
@@ -249,7 +242,7 @@ export const searchOrchestrationPlugin = (
      */
     onRequestStart: async (context) => {
       // 没开启任何搜索则不进行意图分析
-      if (!(assistant.webSearchProviderId || assistant.knowledge_bases?.length || assistant.enableMemory)) return
+      if (!(assistant.webSearchProviderId || (legacyToolsEnabled && assistant.knowledge_bases?.length))) return
 
       try {
         const messages = context.originalParams.messages
@@ -269,7 +262,7 @@ export const searchOrchestrationPlugin = (
         const knowledgeBaseIds = assistant.knowledge_bases?.map((base) => base.id)
         const hasKnowledgeBase = !isEmpty(knowledgeBaseIds)
         const knowledgeRecognition = assistant.knowledgeRecognition || 'off'
-        const shouldKnowledgeSearch = hasKnowledgeBase && knowledgeRecognition === 'on'
+        const shouldKnowledgeSearch = legacyToolsEnabled && hasKnowledgeBase && knowledgeRecognition === 'on'
         if (shouldKnowledgeSearch) {
           const analysis = await analyzeSearchIntent(lastUserMessage, assistant, {
             lastAnswer: lastAssistantMessage,
@@ -304,6 +297,8 @@ export const searchOrchestrationPlugin = (
 
         // 🌐 网络搜索工具配置
         delete params.tools.builtin_web_search
+        delete params.tools.builtin_memory_search
+        delete params.tools.builtin_knowledge_search
         const { query, hasAttachment } = chatSearchInput(userMessages[context.requestId], uiMessage)
         if (assistant.webSearchProviderId && assistant.enableWebSearch !== false) {
           const blocked = shouldSuppressAutoWebSearch(query, hasAttachment)
@@ -328,7 +323,7 @@ export const searchOrchestrationPlugin = (
         const knowledgeBaseIds = assistant.knowledge_bases?.map((base) => base.id)
         const hasKnowledgeBase = !isEmpty(knowledgeBaseIds)
         const knowledgeRecognition = assistant.knowledgeRecognition || 'off'
-        const shouldKnowledgeSearch = hasKnowledgeBase && knowledgeRecognition === 'on'
+        const shouldKnowledgeSearch = legacyToolsEnabled && hasKnowledgeBase && knowledgeRecognition === 'on'
 
         if (shouldKnowledgeSearch) {
           // on 模式：根据意图识别结果决定是否添加工具
@@ -350,8 +345,7 @@ export const searchOrchestrationPlugin = (
         }
 
         // 🧠 记忆搜索工具配置
-        const globalMemoryEnabled = selectGlobalMemoryEnabled(store.getState())
-        if (globalMemoryEnabled && assistant.enableMemory) {
+        if (legacyVectorMemoryEnabled && assistant.enableMemory && selectGlobalMemoryEnabled(store.getState())) {
           // logger.info('🧠 Adding memory search tool')
           params.tools['builtin_memory_search'] = memorySearchTool(assistant.id)
         }
@@ -376,7 +370,7 @@ export const searchOrchestrationPlugin = (
         // ✅ 类型安全访问：context.originalParams 已通过泛型正确类型化
         const messages = context.originalParams.messages
 
-        if (messages && assistant) {
+        if (legacyVectorMemoryEnabled && messages && assistant) {
           await storeConversationMemory(messages, assistant, context)
         }
 

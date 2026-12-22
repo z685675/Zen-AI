@@ -64,6 +64,10 @@ describe('slim assistant data snapshots', () => {
       await fs.outputJson(path.join(source, 'OpenCode', key, 'binding.json'), { sessionId: 'kept-native' })
       await fs.outputFile(path.join(source, 'OpenCode', key, 'data', 'history.json'), 'native conversation')
       await fs.outputFile(path.join(source, 'Files', 'attachment.bin'), 'not included in slim')
+      await fs.outputFile(path.join(source, 'Memory', 'USER_PROFILE.md'), 'profile')
+      await fs.outputFile(path.join(source, 'Memory', 'memories.db'), 'old database')
+      await fs.outputFile(path.join(source, 'Memory', 'USER_PROFILE.md.tmp'), 'incomplete')
+
       // Isolate native SQLite handles: some Windows libsql builds retain prepared
       // statement handles until GC even after close(). Child exit guarantees release.
       const helper = pathToFileURL(path.resolve('src/main/services/AssistantBackupSnapshot.ts')).href
@@ -90,9 +94,26 @@ describe('slim assistant data snapshots', () => {
         sessionId: 'kept-native'
       })
       expect(await fs.pathExists(path.join(target, 'Files', 'attachment.bin'))).toBe(!slim)
+      expect(await fs.readFile(path.join(target, 'Memory', 'USER_PROFILE.md'), 'utf8')).toBe('profile')
+      expect(await fs.pathExists(path.join(target, 'Memory', 'memories.db'))).toBe(!slim)
+      expect(await fs.pathExists(path.join(target, 'Memory', 'USER_PROFILE.md.tmp'))).toBe(!slim)
     },
     15_000
   )
+  it.each([true, false])('overlays the profile only if present in slim backup (%s)', async (included) => {
+    const current = path.join(root, 'current')
+    const source = path.join(root, 'backup')
+    const staged = path.join(root, 'stage')
+    await fs.ensureDir(source)
+    await fs.outputFile(path.join(current, 'Memory', 'USER_PROFILE.md'), 'local')
+    await fs.outputFile(path.join(current, 'Memory', 'memories.db'), 'keep')
+    if (included) await fs.outputFile(path.join(source, 'Memory', 'USER_PROFILE.md'), 'backup')
+    await stageAssistantBackupData(source, current, staged, true)
+    expect(await fs.readFile(path.join(staged, 'Memory', 'USER_PROFILE.md'), 'utf8')).toBe(
+      included ? 'backup' : 'local'
+    )
+    expect(await fs.readFile(path.join(staged, 'Memory', 'memories.db'), 'utf8')).toBe('keep')
+  })
   it('slim restore preserves omitted local files but replaces selected history and stale WAL', async () => {
     const source = path.join(root, 'slim')
     const current = path.join(root, 'current')

@@ -4,6 +4,7 @@ import { useAssistant } from '@renderer/hooks/useAssistant'
 import { useAssistantPreset } from '@renderer/hooks/useAssistantPresets'
 import { useSidebarIconShow } from '@renderer/hooks/useSidebarIcon'
 import type { Assistant } from '@renderer/types'
+import { legacyVectorMemoryEnabled } from '@shared/config/memory'
 import { Menu, Modal } from 'antd'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -37,7 +38,9 @@ interface Props extends AssistantSettingPopupShowParams {
 const AssistantSettingPopupContainer: React.FC<Props> = ({ resolve, tab, ...props }) => {
   const [open, setOpen] = useState(true)
   const { t } = useTranslation()
-  const [menu, setMenu] = useState<AssistantSettingPopupTab>(tab || 'model')
+  const [menu, setMenu] = useState<AssistantSettingPopupTab>(
+    tab === 'memory' && !legacyVectorMemoryEnabled ? 'model' : tab || 'model'
+  )
 
   const _useAssistant = useAssistant(props.assistant.id)
   const _useAgent = useAssistantPreset(props.assistant.id)
@@ -84,7 +87,7 @@ const AssistantSettingPopupContainer: React.FC<Props> = ({ resolve, tab, ...prop
       key: 'regular_phrases',
       label: t('assistants.settings.regular_phrases.title', 'Regular Prompts')
     },
-    {
+    legacyVectorMemoryEnabled && {
       key: 'memory',
       label: t('memory.title', 'Memories')
     }
@@ -154,7 +157,7 @@ const AssistantSettingPopupContainer: React.FC<Props> = ({ resolve, tab, ...prop
           {menu === 'regular_phrases' && (
             <AssistantRegularPromptsSettings assistant={assistant} updateAssistant={updateAssistant} />
           )}
-          {menu === 'memory' && (
+          {legacyVectorMemoryEnabled && menu === 'memory' && (
             <AssistantMemorySettings
               assistant={assistant}
               updateAssistant={updateAssistant}

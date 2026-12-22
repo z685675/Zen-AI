@@ -1,6 +1,7 @@
 import { loggerService } from '@logger'
 import { isMac } from '@renderer/config/constant'
 import { isLocalAi } from '@renderer/config/env'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { useTheme } from '@renderer/context/ThemeProvider'
 import db from '@renderer/databases'
 import i18n, { setDayjsLocale } from '@renderer/i18n'
@@ -19,6 +20,7 @@ import { checkDataLimit } from '@renderer/utils'
 import { sendToolApprovalNotification } from '@renderer/utils/userConfirmation'
 import { cacheZenClientInfo } from '@renderer/utils/zenClientHeaders'
 import { defaultLanguage } from '@shared/config/constant'
+import { legacyVectorMemoryEnabled } from '@shared/config/memory'
 import { IpcChannel } from '@shared/IpcChannel'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect, useRef } from 'react'
@@ -43,7 +45,7 @@ export function useAppInit() {
   const { setDefaultModel, setQuickModel, setTranslateModel } = useDefaultModel()
   const avatar = useLiveQuery(() => db.settings.get('image://avatar'))
   const { theme } = useTheme()
-  const memoryConfig = useAppSelector(selectMemoryConfig)
+  const memoryConfig = useAppSelector((state) => (legacyVectorMemoryEnabled ? selectMemoryConfig(state) : undefined))
   const shownDownloadedVersions = useRef(new Set<string>())
   const { updateState } = useAppUpdateState()
 
@@ -53,7 +55,7 @@ export function useAppInit() {
     console.timeEnd('init')
 
     // Initialize MemoryService after app is ready
-    MemoryService.getInstance()
+    if (legacyVectorMemoryEnabled) MemoryService.getInstance()
   }, [])
 
   useEffect(() => {
@@ -124,7 +126,7 @@ export function useAppInit() {
   }, [dispatch])
 
   useEffect(() => {
-    void KnowledgeQueue.checkAllBases()
+    if (legacyToolsEnabled) void KnowledgeQueue.checkAllBases()
   }, [])
 
   useEffect(() => {
@@ -268,6 +270,7 @@ export function useAppInit() {
 
   // Update memory service configuration when it changes
   useEffect(() => {
+    if (!legacyVectorMemoryEnabled) return
     const memoryService = MemoryService.getInstance()
     memoryService.updateConfig().catch((error) => logger.error('Failed to update memory config:', error))
   }, [memoryConfig])

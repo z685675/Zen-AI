@@ -1,5 +1,6 @@
 import { loggerService } from '@logger'
 import { DEFAULT_WEBSEARCH_RAG_DOCUMENT_COUNT } from '@renderer/config/constant'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import i18n from '@renderer/i18n'
 import WebSearchEngineProvider from '@renderer/providers/WebSearchProvider'
 import { addSpan, endSpan } from '@renderer/services/SpanManagerService'
@@ -530,7 +531,7 @@ class WebSearchService {
     const compressionConfig = getEffectiveWebSearchCompression(this.getWebSearchState().compressionConfig)
 
     // RAG压缩处理
-    if (compressionConfig?.method === 'rag' && requestId && compressionConfig.embeddingModel) {
+    if (legacyToolsEnabled && compressionConfig?.method === 'rag' && requestId && compressionConfig.embeddingModel) {
       await this.setWebSearchStatus(requestId, { phase: 'rag' }, 500)
 
       const originalCount = finalResults.length

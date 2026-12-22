@@ -16,6 +16,7 @@ import {
 import { managedModelFetch } from '@renderer/aiCore/provider/modelTransport'
 import type { AiSdkMiddlewareConfig } from '@renderer/aiCore/types/middlewareConfig'
 import { buildProviderOptions } from '@renderer/aiCore/utils/options'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import {
   isDedicatedImageGenerationModel,
   isEmbeddingModel,
@@ -33,6 +34,7 @@ import { getStoreSetting } from '@renderer/hooks/useSettings'
 import i18n from '@renderer/i18n'
 import { getDiagnosticEvidence, recordDiagnostic } from '@renderer/services/DiagnosticEvidenceService'
 import store from '@renderer/store'
+import { selectChatProfileEnabled } from '@renderer/store/memory'
 import type { Assistant, MCPServer, MCPTool, Model, Provider } from '@renderer/types'
 import { type FetchChatCompletionParams, isSupportedOcrFile, isSystemProvider } from '@renderer/types'
 import type { StreamTextParams } from '@renderer/types/aiCoreTypes'
@@ -75,6 +77,7 @@ import {
   getQuickModel
 } from './AssistantService'
 import { getErrorStatusCode, getProviderApiKeys, orderChatApiKeys, shouldRotateChatApiKey } from './chatKeyFailover'
+import { readChatProfileReference, withChatProfile } from './ChatUserProfile'
 import { escapeContextAttribute } from './context/ContextAttachmentExcerptService'
 import { createAttachmentReference, getCompletedAssistantResponseSourceIds } from './context/ContextAttachmentPolicy'
 import { createContextCompactionKeyFailover as createKeyFailover } from './context/ContextCompactionKeyFailover'
@@ -907,16 +910,24 @@ export async function transformMessagesAndFetch(
     }
 
     // inject knowledge search prompt into model messages
-    await injectUserMessageWithKnowledgeSearchPrompt({
-      modelMessages,
-      assistant,
-      assistantMsgId: request.assistantMsgId,
-      topicId: request.topicId,
-      blockManager: request.blockManager,
-      setCitationBlockId: request.callbacks.setCitationBlockId!
-    })
+    if (legacyToolsEnabled) {
+      await injectUserMessageWithKnowledgeSearchPrompt({
+        modelMessages,
+        assistant,
+        assistantMsgId: request.assistantMsgId,
+        topicId: request.topicId,
+        blockManager: request.blockManager,
+        setCitationBlockId: request.callbacks.setCitationBlockId!
+      })
+    }
 
+    // Only the primary chat flow opts in. One snapshot per send, shared by every retry.
+    const chatProfile =
+      !assistant.targetLanguage && !assistant.enableGenerateImage && selectChatProfileEnabled(store.getState())
+        ? await readChatProfileReference()
+        : ''
     await fetchChatCompletion({
+      chatProfile,
       messages: modelMessages,
       assistant: assistant,
       topicId: request.topicId,
@@ -945,8 +956,9 @@ export async function fetchChatCompletion({
   onChunkReceived,
   topicId,
   uiMessages,
-  allowedTools
-}: FetchChatCompletionParams) {
+  allowedTools,
+  chatProfile = ''
+}: FetchChatCompletionParams & { chatProfile?: string }) {
   const diagnosticId = requestOptions?.headers?.[DIAGNOSTIC_OPERATION_HEADER]
   await ensureModelCapacityCatalog()
   logger.info('fetchChatCompletion called with detailed context', {
@@ -1032,6 +1044,7 @@ export async function fetchChatCompletion({
     setContextProcessingStatus(topicId, 'analyzing', '正在检查上下文容量')
     const fixedInputTokens =
       estimateTextTokens(assistant.prompt || '') +
+      (chatProfile ? estimateTextTokens(chatProfile) : 0) +
       estimateTextTokens(JSON.stringify(mcpTools)) +
       estimateTextTokens(JSON.stringify(allowedTools || [])) +
       2_000
@@ -1478,7 +1491,11 @@ export async function fetchChatCompletion({
     }
 
     try {
-      await activeAI.completions(modelId, aiSdkParams, {
+      // Append after variable expansion. The profile must remain literal data.
+      const includeProfile = Boolean(chatProfile) && !capabilities.enableGenerateImage
+      const params = includeProfile ? withChatProfile(aiSdkParams, chatProfile) : aiSdkParams
+      await activeAI.completions(modelId, params, {
+        hasChatProfile: includeProfile,
         ...middlewareConfig,
         assistant,
         topicId,

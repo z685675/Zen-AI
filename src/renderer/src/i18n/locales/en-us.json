@@ -3098,12 +3098,13 @@
       "clear": "Clear",
       "confirm": "Clear all saved personal preferences?",
       "failed": "Check for sensitive data or changes from another session. Reloading discards unsaved edits.",
-      "help": "Stored locally and sent to the selected model in new assistant sessions. Independent of vector memory, with no extra model calls or embedding fees. Do not enter secrets or private information.",
+      "help": "Preferences are stored locally and sent to the selected model as guidance for the assistant and regular chats. They are excluded from translation, text selection actions and image generation. Changes apply to your next chat message and to new assistant sessions. This switch affects regular chats only. Keep secrets and private data out of your profile.",
       "placeholder": "For example, use concise headings and show amounts in USD.",
       "reload": "Reload",
       "save": "Save",
-      "saved": "Preferences updated. Changes apply to new sessions.",
-      "title": "Personal preferences shared by assistants"
+      "saved": "Personal preferences updated.",
+      "title": "Personal preferences",
+      "useInChat": "Use personal preferences in regular chats"
     },
     "reset_filters": "Reset Filters",
     "reset_memories": "Reset Memories",

@@ -16,6 +16,7 @@
  */
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit'
 import { factExtractionPrompt, updateMemorySystemPrompt } from '@renderer/utils/memory-prompts'
+import { legacyVectorMemoryEnabled } from '@shared/config/memory'
 import type { MemoryConfig } from '@types'
 
 /**
@@ -29,6 +30,7 @@ export interface MemoryState {
   currentUserId: string
   /** Global memory enabled state - when false, memory is disabled for all assistants */
   globalMemoryEnabled: boolean
+  chatProfileEnabled?: boolean
 }
 
 // Default memory configuration to avoid undefined errors
@@ -45,7 +47,8 @@ const defaultMemoryConfig: MemoryConfig = {
 export const initialState: MemoryState = {
   memoryConfig: defaultMemoryConfig,
   currentUserId: localStorage.getItem('memory_currentUserId') || 'default-user',
-  globalMemoryEnabled: false // Default to false
+  globalMemoryEnabled: false,
+  chatProfileEnabled: true
 }
 
 /**
@@ -81,6 +84,9 @@ const memorySlice = createSlice({
       state.currentUserId = action.payload
       localStorage.setItem('memory_currentUserId', action.payload)
     },
+    setChatProfileEnabled: (state, action: PayloadAction<boolean>) => {
+      state.chatProfileEnabled = action.payload
+    },
     /**
      * Sets the global memory enabled state and persists it to localStorage
      * @param state - Current memory state
@@ -108,12 +114,13 @@ const memorySlice = createSlice({
      * @param state - Memory state
      * @returns The global memory enabled state
      */
-    getGlobalMemoryEnabled: (state) => state.globalMemoryEnabled
+    getGlobalMemoryEnabled: (state) => legacyVectorMemoryEnabled && state.globalMemoryEnabled
   }
 })
 
 // Export action creators
-export const { updateMemoryConfig, setCurrentUserId, setGlobalMemoryEnabled } = memorySlice.actions
+export const { updateMemoryConfig, setCurrentUserId, setGlobalMemoryEnabled, setChatProfileEnabled } =
+  memorySlice.actions
 
 // Export selectors
 export const { getMemoryConfig, getCurrentUserId, getGlobalMemoryEnabled } = memorySlice.selectors
@@ -128,7 +135,11 @@ export const selectMemoryConfig = (state: { memory?: MemoryState }) => state.mem
 export const selectCurrentUserId = (state: { memory?: MemoryState }) => state.memory?.currentUserId || 'default-user'
 
 // Root state selector for global memory enabled with safety check
-export const selectGlobalMemoryEnabled = (state: { memory?: MemoryState }) => state.memory?.globalMemoryEnabled ?? false
+export const selectGlobalMemoryEnabled = (state: { memory?: MemoryState }) =>
+  legacyVectorMemoryEnabled && Boolean(state.memory?.globalMemoryEnabled)
+
+// Older snapshots predate the independent chat preference.
+export const selectChatProfileEnabled = (state: { memory?: MemoryState }) => state.memory?.chatProfileEnabled ?? true
 
 export { memorySlice }
 // Export the reducer as default export

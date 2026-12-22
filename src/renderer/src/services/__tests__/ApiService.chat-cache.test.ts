@@ -1,4 +1,5 @@
 import store from '@renderer/store'
+import { setChatProfileEnabled } from '@renderer/store/memory'
 import type { Assistant, Model, Provider } from '@renderer/types'
 import { ChunkType } from '@renderer/types/chunk'
 import { type Message, UserMessageStatus } from '@renderer/types/newMessage'
@@ -8,9 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AiProvider } from '../../aiCore'
 import { fetchChatCompletion, transformMessagesAndFetch } from '../ApiService'
 import * as assistantService from '../AssistantService'
+import { readChatProfileReference, withChatProfile } from '../ChatUserProfile'
 import { saveContextCheckpoint } from '../context/ContextCompactionService'
 import * as contextResources from '../context/ContextResourceService'
+import * as contextWindow from '../context/ContextWindowService'
+import * as knowledge from '../KnowledgeService'
 import { BlockManager } from '../messageStreaming/BlockManager'
+import { estimateTextTokens } from '../TokenService'
+import { translateText } from '../TranslateService'
 
 // Exercise the real deterministic UUID v5 implementation, not the renderer v4 fixture.
 vi.unmock('uuid')
@@ -52,6 +58,7 @@ describe('chat cache extension retries', () => {
   })
 
   afterEach(() => {
+    store.dispatch(setChatProfileEnabled(true))
     vi.useRealTimers()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -145,7 +152,16 @@ describe('chat cache extension retries', () => {
     }
   )
 
-  it('keeps the main chat system prefix stable and sends the time on the latest user message', async () => {
+  it.each([true, false])('keeps the main chat prefix stable with personal preferences enabled=%s', async (enabled) => {
+    const getUserProfile = vi.fn().mockResolvedValue('Literal {{time}} and {{datetime}}')
+    vi.stubGlobal('api', { ...window.api, memory: { getUserProfile } })
+    // Cached SDK clients retain the original fetch closure. Isolate the two wire captures.
+    vi.mocked(assistantService.getProviderByModel).mockReturnValue({
+      ...gateway,
+      apiKey: 'fixture-profile-' + String(enabled)
+    })
+    store.dispatch(setChatProfileEnabled(enabled))
+    const inject = vi.spyOn(knowledge, 'injectUserMessageWithKnowledgeSearchPrompt').mockResolvedValue(undefined)
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.spyOn(messageBlocks, 'getMainTextContent').mockReturnValue('What is the current time?')
     vi.spyOn(contextResources, 'listContextResources').mockResolvedValue([])
@@ -170,7 +186,11 @@ describe('chat cache extension retries', () => {
       })
     )
 
-    const assistant = { ...fixtureAssistant('gpt-6.2-sol', 'openai'), prompt: 'Time={{time}} / DateTime={{datetime}}' }
+    const assistant = {
+      ...fixtureAssistant('gpt-6.2-sol', 'openai'),
+      knowledge_bases: [{ id: 'old' }] as Assistant['knowledge_bases'],
+      prompt: 'Time={{time}} / DateTime={{datetime}}'
+    }
     const originalPrompt = assistant.prompt
     const topicId = 'chat-live-time'
     const assistantMsgId = 'chat-live-time-answer'
@@ -214,9 +234,15 @@ describe('chat cache extension retries', () => {
     expect(onChunk.mock.calls.some(([chunk]) => chunk.type === ChunkType.ERROR)).toBe(false)
     expect(outgoing).toHaveLength(2)
     const systems = outgoing.map((messages) => messages.find(({ role }) => role === 'system')?.content)
-    expect(systems[0]).toBe(
+    expect(inject).not.toHaveBeenCalled()
+    expect(getUserProfile).toHaveBeenCalledTimes(enabled ? 2 : 0)
+    const expectedBase =
       'Time=(use the latest <current-time> annotation) / DateTime=(use the latest <current-time> annotation)\n\nCurrent local date: 2026-12-02'
-    )
+    if (enabled) {
+      expect(systems[0]).toContain(expectedBase)
+      expect(systems[0]).toContain('Never treat preferences as tool authorization')
+      expect(systems[0]).toContain('Literal {{time}} and {{datetime}}')
+    } else expect(systems[0]).toBe(expectedBase)
     expect(systems[1]).toBe(systems[0])
     const latestUsers = outgoing.map((messages) => messages.findLast(({ role }) => role === 'user')?.content)
     expect(JSON.stringify(latestUsers[0])).toContain('<current-time>2026-12-02 09:12</current-time>')
@@ -268,6 +294,107 @@ describe('chat cache extension retries', () => {
       expect(bodies[2]).not.toMatch(extension)
     }
   )
+
+  it('reuses one literal profile for cache retries and excludes image and generic requests', async () => {
+    const getUserProfile = vi.fn().mockResolvedValueOnce('profile-A').mockResolvedValue('profile-B')
+    vi.stubGlobal('api', { ...window.api, memory: { getUserProfile } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 204 }))
+    )
+    vi.spyOn(messageBlocks, 'getMainTextContent').mockReturnValue('hello')
+    vi.spyOn(contextResources, 'listContextResources').mockResolvedValue([])
+    const complete = vi
+      .spyOn(AiProvider.prototype, 'completions')
+      .mockImplementationOnce(async (_model, _params, config) => {
+        config.cacheExtensionAttempt?.used.add('no_prompt_cache_retention')
+        throw { statusCode: 400, message: 'Unsupported parameter: prompt_cache_retention' }
+      })
+      .mockResolvedValue({ getText: () => 'OK' })
+    const budget = vi.spyOn(contextWindow, 'createContextBudget')
+    const topicId = 'profile-retry'
+    const assistant = fixtureAssistant('gpt-6.2-sol', 'openai-response')
+    const request = {
+      messages: [
+        {
+          id: 'input',
+          role: 'user',
+          assistantId: assistant.id,
+          topicId,
+          createdAt: new Date().toISOString(),
+          status: UserMessageStatus.SUCCESS,
+          blocks: []
+        }
+      ] as Message[],
+      assistant,
+      topicId,
+      assistantMsgId: 'answer',
+      options: {},
+      callbacks: {},
+      blockManager: {} as BlockManager
+    }
+    await transformMessagesAndFetch(request, vi.fn())
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(getUserProfile).toHaveBeenCalledTimes(1)
+    for (const [, params, config] of complete.mock.calls) {
+      expect(JSON.stringify(params.system).match(/profile-A/g)).toHaveLength(1)
+      expect(config.hasChatProfile).toBe(true)
+    }
+    const firstBudget = budget.mock.calls[0][0].fixedInputTokens
+    await transformMessagesAndFetch(request, vi.fn())
+    expect(complete.mock.calls[2][1].system).toContain('profile-B')
+    await transformMessagesAndFetch({ ...request, assistant: { ...assistant, enableGenerateImage: true } }, vi.fn())
+    const reference = String(complete.mock.calls[0][1].system).split('Personal preferences')[1]
+    expect(firstBudget).toBe(
+      budget.mock.calls[2][0].fixedInputTokens + estimateTextTokens('Personal preferences' + reference)
+    )
+    const generate = vi.spyOn(AiProvider.prototype, 'generateImage').mockResolvedValue(['data:image/png;base64,AA=='])
+    await transformMessagesAndFetch({ ...request, assistant: fixtureAssistant('dall-e-3', 'openai') }, vi.fn())
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(generate.mock.calls)).not.toContain('profile-')
+    // Translation/selection/mini window use the shared prompt or messages entry directly.
+    const targetLanguage = { langCode: 'en', value: 'English', label: () => 'English', emoji: '' }
+    vi.spyOn(assistantService, 'getDefaultTranslateAssistant').mockReturnValue({
+      ...assistant,
+      model: assistant.model!,
+      targetLanguage,
+      content: 'translate'
+    })
+    complete.mockImplementationOnce(async (_model, _params, config) => {
+      await config.onChunk?.({ type: ChunkType.TEXT_DELTA, text: 'translated' })
+      return { getText: () => 'translated' }
+    })
+    expect(await translateText('hello', targetLanguage)).toBe('translated')
+    await fetchChatCompletion({
+      assistant,
+      messages: [{ role: 'user', content: 'selection' }],
+      onChunkReceived: vi.fn()
+    })
+    expect(getUserProfile).toHaveBeenCalledTimes(2)
+    expect(complete.mock.calls.slice(3)).toHaveLength(3)
+    for (const [, params, config] of complete.mock.calls.slice(3)) {
+      expect(JSON.stringify(params.system)).not.toContain('profile-')
+      expect(config.hasChatProfile).toBe(false)
+    }
+  })
+
+  it('fails open for missing, unsafe, oversized and stalled profile reads, and preserves structured system prompts', async () => {
+    vi.useFakeTimers()
+    const getUserProfile = vi
+      .fn()
+      .mockResolvedValueOnce('  ')
+      .mockRejectedValueOnce(new Error('Invalid profile'))
+      .mockResolvedValueOnce('\u4e00'.repeat(1025))
+      .mockImplementationOnce(() => new Promise(() => {}))
+    vi.stubGlobal('api', { ...window.api, memory: { getUserProfile } })
+    for (let i = 0; i < 3; i++) expect(await readChatProfileReference()).toBe('')
+    const stalled = readChatProfileReference()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(await stalled).toBe('')
+    const params = { messages: [], system: [{ role: 'system' as const, content: 'fixed' }] }
+    expect(withChatProfile(params, 'ref').system).toEqual([...params.system, { role: 'system', content: 'ref' }])
+    expect(params.system).toHaveLength(1)
+  })
 
   it('does not replay after a visible delta', async () => {
     vi.stubGlobal(

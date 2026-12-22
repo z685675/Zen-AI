@@ -1,5 +1,6 @@
 import store from '@renderer/store'
 import { selectCurrentUserId, selectGlobalMemoryEnabled, selectMemoryConfig } from '@renderer/store/memory'
+import { legacyVectorMemoryEnabled } from '@shared/config/memory'
 import { type InferToolInput, type InferToolOutput, tool } from 'ai'
 import * as z from 'zod'
 
@@ -17,6 +18,7 @@ export const memorySearchTool = (assistantId: string) => {
       limit: z.number().min(1).max(20).default(5).describe('Maximum number of memories to return')
     }),
     execute: async ({ query, limit = 5 }) => {
+      if (!legacyVectorMemoryEnabled) return []
       const globalMemoryEnabled = selectGlobalMemoryEnabled(store.getState())
       if (!globalMemoryEnabled) {
         return []

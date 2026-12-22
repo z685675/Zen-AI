@@ -290,7 +290,7 @@ export default class AiProvider {
       tag: 'LLM',
       topicId: middlewareConfig.topicId,
       modelName: middlewareConfig.assistant.model?.name, // 使用modelId而不是provider名称
-      inputs: params
+      inputs: middlewareConfig.hasChatProfile ? { hasChatProfile: true } : params
     }
 
     logger.info('Starting AI SDK trace span', {

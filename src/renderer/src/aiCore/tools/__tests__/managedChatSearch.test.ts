@@ -18,10 +18,11 @@ it('keeps independent active model credentials through the service/factory and o
     maxResults: 12,
     excludeDomains: [],
     subscribeSources: [],
-    compressionConfig: { method: 'none' }
+    compressionConfig: { method: 'rag', embeddingModel: { id: 'old-embedding' } }
   }
   vi.spyOn(service as any, 'getWebSearchState').mockReturnValue(state)
   vi.spyOn(service as any, 'setWebSearchStatus').mockResolvedValue(undefined)
+  const rag = vi.spyOn(service as any, 'compressWithSearchBase')
   const exa = vi.spyOn(ExaMcpProvider.prototype, 'search').mockRejectedValue(new Error('unexpected public request'))
   const ipc = vi.fn().mockResolvedValue({
     status: 'ok',
@@ -57,6 +58,7 @@ it('keeps independent active model credentials through the service/factory and o
       })
     }
     expect(ipc).toHaveBeenCalledTimes(2)
+    expect(rag).not.toHaveBeenCalled()
     expect(exa).not.toHaveBeenCalled()
     expect(JSON.stringify(trace.mock.calls)).not.toMatch(/third-party-test|test-key|private message/)
   } finally {
