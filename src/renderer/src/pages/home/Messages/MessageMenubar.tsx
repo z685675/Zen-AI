@@ -5,6 +5,7 @@ import InspectMessagePopup from '@renderer/components/Popups/InspectMessagePopup
 import ObsidianExportPopup from '@renderer/components/Popups/ObsidianExportPopup'
 import SaveToKnowledgePopup from '@renderer/components/Popups/SaveToKnowledgePopup'
 import { SelectChatModelPopup } from '@renderer/components/Popups/SelectModelPopup'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { chatModelFilter, isVisionModel } from '@renderer/config/models'
 import type { MessageMenubarButtonId, MessageMenubarScope } from '@renderer/config/registry/messageMenubar'
 import { DEFAULT_MESSAGE_MENUBAR_SCOPE, getMessageMenubarConfig } from '@renderer/config/registry/messageMenubar'
@@ -389,13 +390,17 @@ const MessageMenubar: FC<Props> = (props) => {
               void window.api.file.save(fileName, mainTextContent)
             }
           },
-          {
-            label: t('chat.save.knowledge.title'),
-            key: 'knowledge',
-            onClick: () => {
-              void SaveToKnowledgePopup.showForMessage(message)
-            }
-          }
+          ...(legacyToolsEnabled
+            ? [
+                {
+                  label: t('chat.save.knowledge.title'),
+                  key: 'knowledge',
+                  onClick: () => {
+                    void SaveToKnowledgePopup.showForMessage(message)
+                  }
+                }
+              ]
+            : [])
         ]
       },
       {

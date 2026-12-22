@@ -1,6 +1,7 @@
 import EmojiAvatar from '@renderer/components/Avatar/EmojiAvatar'
 import { isMac } from '@renderer/config/constant'
 import { UserAvatar } from '@renderer/config/env'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import {
   DEFAULT_DISABLED_SIDEBAR_ICONS,
   DEFAULT_SIDEBAR_ICONS,
@@ -93,7 +94,7 @@ const Sidebar: FC = () => {
 
   const backgroundColor = useNavBackgroundColor()
 
-  const showPinnedApps = pinned.length > 0 && sidebarIcons.visible.includes('minapp')
+  const showPinnedApps = pinned.length > 0 && legacyToolsEnabled && sidebarIcons.visible.includes('minapp')
 
   useEffect(() => {
     const sidebarLayoutVersionKey = 'sidebar.layout.hide-knowledge.v1'
@@ -140,7 +141,7 @@ const Sidebar: FC = () => {
         <Menus onClick={hideMinappPopup}>
           <MainMenus />
         </Menus>
-        <SidebarOpenedMinappTabs />
+        {legacyToolsEnabled && <SidebarOpenedMinappTabs />}
         {showPinnedApps && (
           <AppsContainer>
             <Divider />

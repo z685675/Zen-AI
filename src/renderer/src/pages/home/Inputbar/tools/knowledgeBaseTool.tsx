@@ -1,3 +1,4 @@
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { useAssistant } from '@renderer/hooks/useAssistant'
 import { defineTool, registerTool, TopicType } from '@renderer/pages/home/Inputbar/types'
 import type { KnowledgeBase } from '@renderer/types'
@@ -5,8 +6,6 @@ import { isPromptToolUse, isSupportedToolUse } from '@renderer/utils/assistant'
 import { useCallback } from 'react'
 
 import KnowledgeBaseButton from './components/KnowledgeBaseButton'
-
-const KNOWLEDGE_BASE_TOOL_VISIBLE = false
 
 /**
  * Knowledge Base Tool
@@ -22,8 +21,7 @@ const knowledgeBaseTool = defineTool({
 
   visibleInScopes: [TopicType.Chat],
   // Keep the implementation available while the unfinished user-facing workflow is hidden.
-  condition: ({ assistant }) =>
-    KNOWLEDGE_BASE_TOOL_VISIBLE && (isSupportedToolUse(assistant) || isPromptToolUse(assistant)),
+  condition: ({ assistant }) => legacyToolsEnabled && (isSupportedToolUse(assistant) || isPromptToolUse(assistant)),
 
   dependencies: {
     state: ['selectedKnowledgeBases', 'files'] as const,
@@ -54,6 +52,6 @@ const knowledgeBaseTool = defineTool({
   }
 })
 
-registerTool(knowledgeBaseTool)
+if (legacyToolsEnabled) registerTool(knowledgeBaseTool)
 
 export default knowledgeBaseTool

@@ -1074,7 +1074,6 @@
   },
   "assistantMcpIntegrations": {
     "connected": "Connected",
-    "curated": "Configure the built-in Dify knowledge base in MCP server settings.",
     "description": "Choose the services available to this conversation. Your selection applies on the next turn. Calls require confirmation.",
     "disabled": "Service disabled",
     "empty": "Add and trust a service in MCP server settings to use it here.",
@@ -6081,19 +6080,11 @@
       "baseUrlTooltip": "Remote server base URL",
       "builtinServers": "Builtin Servers",
       "builtinServersDescriptions": {
-        "brave_search": "An MCP server implementation integrating the Brave Search API, providing both web and local search functionalities. Requires configuring the BRAVE_API_KEY environment variable",
         "browser": "Control a headless Electron window via Chrome DevTools Protocol. Tools: open URL, execute single-line JS, reset session.",
-        "didi_mcp": "DiDi MCP server providing ride-hailing services including map search, price estimation, order management, and driver tracking. Only available in Mainland China. Requires configuring the DIDI_API_KEY environment variable",
-        "dify_knowledge": "Dify's MCP server implementation provides a simple API to interact with Dify. Requires configuring the Dify Key",
         "fetch": "MCP server for retrieving URL web content",
         "filesystem": "A Node.js server implementing the Model Context Protocol (MCP) for file system operations. Requires configuration of directories allowed for access.",
-        "flomo": "Connect to flomo to quickly capture notes and ideas via AI. Requires flomo account authorization.",
-        "mcp_auto_install": "Automatically install MCP service (beta)",
-        "memory": "Persistent memory implementation based on a local knowledge graph. This enables the model to remember user-related information across different conversations. Requires configuring the MEMORY_FILE_PATH environment variable.",
-        "no": "No description",
-        "nowledge_mem": "Requires Nowledge Mem app running locally. Keeps AI chats, tools, notes, agents, and files in private memory on your computer. Download from https://mem.nowledge.co/",
-        "python": "Execute Python code in a secure sandbox environment. Run Python with Pyodide, supporting most standard libraries and scientific computing packages",
-        "sequentialthinking": "A MCP server implementation that provides tools for dynamic and reflective problem solving through structured thinking processes"
+        "hub": "Aggregates active MCP tools in Auto mode.",
+        "no": "No description"
       },
       "command": "Command",
       "config_description": "Configure Model Context Protocol servers",
@@ -6130,7 +6121,6 @@
       "inMemory": "Memory",
       "install": "Install",
       "installError": "Failed to install dependencies",
-      "installHelp": "Get Installation Help",
       "installSuccess": "Dependencies installed successfully",
       "jsonFormatError": "JSON formatting error",
       "jsonModeHint": "Edit the JSON representation of the MCP server configuration. Please ensure the format is correct before saving.",
@@ -6180,7 +6170,7 @@
       },
       "oauth": {
         "callback": {
-          "message": "You can close this page and return to Cherry Studio",
+          "message": "You can close this page and return to Zen-AI",
           "title": "Authentication Successful"
         }
       },

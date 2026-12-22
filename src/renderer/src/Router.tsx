@@ -1,5 +1,6 @@
 import '@renderer/databases'
 
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import type { FC } from 'react'
 import { useMemo } from 'react'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
@@ -55,10 +56,10 @@ const Router: FC = () => {
           <Route path="/translate" element={<TranslatePage />} />
           <Route path="/files" element={<FilesPage />} />
           <Route path="/notes" element={<NotesPage />} />
-          <Route path="/knowledge" element={<KnowledgePage />} />
-          <Route path="/apps/:appId" element={<MinAppPage />} />
-          <Route path="/apps" element={<MinAppsPage />} />
-          <Route path="/code" element={<CodeToolsPage />} />
+          <Route path="/knowledge" element={legacyToolsEnabled ? <KnowledgePage /> : <Navigate to="/" replace />} />
+          <Route path="/apps/:appId" element={legacyToolsEnabled ? <MinAppPage /> : <Navigate to="/" replace />} />
+          <Route path="/apps" element={legacyToolsEnabled ? <MinAppsPage /> : <Navigate to="/" replace />} />
+          <Route path="/code" element={legacyToolsEnabled ? <CodeToolsPage /> : <Navigate to="/" replace />} />
           <Route path="/openclaw" element={<OpenClawPage />} />
           <Route path="/settings/*" element={<SettingsPage />} />
           <Route path="/launchpad" element={<LaunchpadPage />} />

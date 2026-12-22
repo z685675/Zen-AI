@@ -19,6 +19,8 @@ describe('toolname', () => {
   describe('buildHubJsToolName', () => {
     it('combines server and tool names in camelCase', () => {
       expect(buildHubJsToolName('GitHub', 'search_repos')).toBe('githubSearchRepos')
+      expect(buildHubJsToolName('@zen/browser', 'execute')).toBe('zenBrowserExecute')
+      expect(buildHubJsToolName('@other/server', 'execute')).toBe('OtherServerExecute')
     })
 
     it('handles empty server name', () => {

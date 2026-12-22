@@ -3,6 +3,7 @@ import { HStack } from '@renderer/components/Layout'
 import Selector from '@renderer/components/Selector'
 import { InfoTooltip } from '@renderer/components/TooltipIcons'
 import { isMac } from '@renderer/config/constant'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { useTheme } from '@renderer/context/ThemeProvider'
 import { useEnableDeveloperMode, useSettings } from '@renderer/hooks/useSettings'
 import { useTimer } from '@renderer/hooks/useTimer'
@@ -326,11 +327,18 @@ const GeneralSettings: FC = () => {
           <SettingRowTitle>{t('settings.notification.backup')}</SettingRowTitle>
           <Switch checked={notificationSettings.backup} onChange={(v) => handleNotificationChange('backup', v)} />
         </SettingRow>
-        <SettingDivider />
-        <SettingRow>
-          <SettingRowTitle>{t('settings.notification.knowledge_embed')}</SettingRowTitle>
-          <Switch checked={notificationSettings.knowledge} onChange={(v) => handleNotificationChange('knowledge', v)} />
-        </SettingRow>
+        {legacyToolsEnabled && (
+          <>
+            <SettingDivider />
+            <SettingRow>
+              <SettingRowTitle>{t('settings.notification.knowledge_embed')}</SettingRowTitle>
+              <Switch
+                checked={notificationSettings.knowledge}
+                onChange={(v) => handleNotificationChange('knowledge', v)}
+              />
+            </SettingRow>
+          </>
+        )}
       </SettingGroup>
       <SettingGroup theme={theme}>
         <SettingTitle>{t('settings.launch.title')}</SettingTitle>

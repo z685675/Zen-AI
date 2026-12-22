@@ -1,4 +1,4 @@
-/** Tools disabled for ALL agents — replaced by @cherry/browser MCP */
+/** Tools disabled for ALL agents — replaced by @zen/browser MCP */
 export const GLOBALLY_DISALLOWED_TOOLS = ['WebSearch', 'WebFetch'] as const
 
 /**

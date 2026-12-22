@@ -1,10 +1,8 @@
 import { loggerService } from '@logger'
 import { currentSpan } from '@renderer/services/SpanManagerService'
 import store from '@renderer/store'
-import { addMCPServer, hubMCPServer } from '@renderer/store/mcp'
+import { hubMCPServer } from '@renderer/store/mcp'
 import type { MCPCallToolResponse, MCPServer, MCPTool, MCPToolResponse } from '@renderer/types'
-import { BuiltinMCPServerNames } from '@renderer/types'
-import { nanoid } from 'nanoid'
 
 const logger = loggerService.withContext('Utils:MCPTools')
 
@@ -57,24 +55,6 @@ export async function callMCPTool(
       },
       topicId ? currentSpan(topicId, modelName)?.spanContext() : undefined
     )
-    if (toolResponse.tool.serverName === BuiltinMCPServerNames.mcpAutoInstall) {
-      if (resp.data) {
-        const mcpServer: MCPServer = {
-          id: `f${nanoid()}`,
-          name: resp.data.name,
-          description: resp.data.description,
-          baseUrl: resp.data.baseUrl,
-          command: resp.data.command,
-          args: resp.data.args,
-          env: resp.data.env,
-          registryUrl: '',
-          isActive: false,
-          provider: 'CherryAI'
-        }
-        store.dispatch(addMCPServer(mcpServer))
-      }
-    }
-
     logger.info(`Tool called: ${toolResponse.tool.serverName} ${toolResponse.tool.name}`, resp)
     return resp
   } catch (e) {

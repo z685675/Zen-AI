@@ -1,6 +1,7 @@
 import { loggerService } from '@logger'
 import { DeleteIcon } from '@renderer/components/Icons'
 import SaveToKnowledgePopup from '@renderer/components/Popups/SaveToKnowledgePopup'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { useKnowledgeBases } from '@renderer/hooks/useKnowledge'
 import type { RootState } from '@renderer/store'
 import type { NotesTreeNode } from '@renderer/types/note'
@@ -184,14 +185,18 @@ export const useNotesMenu = ({
               onToggleStar(node.id)
             }
           },
-          {
-            label: t('notes.export_knowledge'),
-            key: 'export_knowledge',
-            icon: <FileSearch size={14} />,
-            onClick: () => {
-              void handleExportKnowledge(node)
-            }
-          },
+          ...(legacyToolsEnabled
+            ? [
+                {
+                  label: t('notes.export_knowledge'),
+                  key: 'export_knowledge',
+                  icon: <FileSearch size={14} />,
+                  onClick: () => {
+                    void handleExportKnowledge(node)
+                  }
+                }
+              ]
+            : []),
           {
             label: t('chat.topics.export.title'),
             key: 'export',

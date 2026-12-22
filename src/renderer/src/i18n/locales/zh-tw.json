@@ -1074,7 +1074,6 @@
   },
   "assistantMcpIntegrations": {
     "connected": "連線正常",
-    "curated": "可在 MCP 伺服器設定中設定內建的 Dify 知識庫。",
     "description": "選擇本對話可使用的服務。選擇從下一輪工作起生效，實際呼叫前會要求確認。",
     "disabled": "服務未啟用",
     "empty": "暫無可選服務。請先在 MCP 伺服器設定中新增並信任服務。",
@@ -6081,19 +6080,11 @@
       "baseUrlTooltip": "遠端 URL 位址",
       "builtinServers": "內建伺服器",
       "builtinServersDescriptions": {
-        "brave_search": "一個整合了 Brave 搜尋 API 的 MCP 伺服器實做，提供網頁與本機搜尋雙重功能。需要設定 BRAVE_API_KEY 環境變數",
         "browser": "透過 Chrome DevTools Protocol 控制 headless Electron 視窗。工具：開啟 URL、執行單行 JS、重設工作階段。",
-        "didi_mcp": "一個整合了滴滴 MCP 伺服器實做，提供網約車服務包括地圖搜尋、價格預估、訂單管理和司機追蹤。僅支援中國大陸地區。需要設定 DIDI_API_KEY 環境變數",
-        "dify_knowledge": "Dify 的 MCP 伺服器實做，提供了一個簡單的 API 來與 Dify 進行互動。需要設定 Dify Key",
         "fetch": "用於取得 URL 網頁內容的 MCP 伺服器",
         "filesystem": "實做文件系統操作的模型上下文協議（MCP）的 Node.js 伺服器。需要設定允許存取的目錄",
-        "flomo": "連接 flomo 透過 AI 快速記錄筆記和想法。需要 flomo 帳號授權。",
-        "mcp_auto_install": "自動安裝 MCP 服務（測試版）",
-        "memory": "基於本機知識圖譜的持久性記憶基礎實做。這使得模型能夠在不同對話間記住使用者的相關資訊。需要設定 MEMORY_FILE_PATH 環境變數。",
-        "no": "無描述",
-        "nowledge_mem": "需要本機執行 Nowledge Mem 應用程式。將 AI 對話、工具、筆記、代理和檔案保存在電腦上的私人記憶體中。請從 https://mem.nowledge.co/ 下載",
-        "python": "在安全的沙盒環境中執行 Python 程式碼。使用 Pyodide 執行 Python，支援大多數標準函式庫和科學計算套件",
-        "sequentialthinking": "一個 MCP 伺服器實做，提供了透過結構化思維過程進行動態和反思性問題解決的工具"
+        "hub": "自動模式下整合已啟用的 MCP 工具。",
+        "no": "無描述"
       },
       "command": "指令",
       "config_description": "設定模型上下文協議伺服器",
@@ -6130,7 +6121,6 @@
       "inMemory": "記憶體",
       "install": "安裝",
       "installError": "安裝相依套件失敗",
-      "installHelp": "取得安裝幫助",
       "installSuccess": "相依套件安裝成功",
       "jsonFormatError": "JSON 格式錯誤",
       "jsonModeHint": "編輯 MCP 伺服器設定的 JSON 表示。儲存前請確認格式正確",
@@ -6180,7 +6170,7 @@
       },
       "oauth": {
         "callback": {
-          "message": "關閉此頁面後即可回到 Cherry Studio",
+          "message": "關閉此頁面後即可回到 Zen-AI",
           "title": "認證成功"
         }
       },

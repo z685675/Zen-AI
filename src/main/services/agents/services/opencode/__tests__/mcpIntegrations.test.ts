@@ -10,27 +10,28 @@ vi.mock('@main/services/MCPService', () => ({ default: { initClient: mocks.initC
 import { createAssistantIntegration, probeAssistantMcp, resolveAssistantMcpIds } from '../mcpIntegrations'
 
 describe('selected assistant MCP service', () => {
-  it('connects only trusted, active external servers plus the curated knowledge integration', async () => {
+  it('connects only trusted, active external servers', async () => {
     mocks.select.mockResolvedValue([
       { id: 'trusted', type: 'streamableHttp', baseUrl: 'https://example.test/mcp', isTrusted: true, isActive: true },
       { id: 'untrusted', type: 'stdio', command: 'untested', isActive: true },
       { id: 'inactive', type: 'stdio', command: 'untested', isTrusted: true, isActive: false },
       { id: 'knowledge', name: '@cherry/dify-knowledge', type: 'inMemory', isActive: true },
-      { id: 'filesystem', name: '@cherry/filesystem', type: 'inMemory', isActive: true }
+      { id: 'filesystem', name: '@zen/filesystem', type: 'inMemory', isActive: true }
     ])
     expect(await resolveAssistantMcpIds(['trusted', 'untrusted', 'inactive', 'knowledge', 'filesystem'])).toEqual([
-      'trusted',
-      'knowledge'
+      'trusted'
     ])
   })
 
   it('filters discovery and rejects a direct call when a tool or server was disabled after discovery', async () => {
     const config: MCPServer = {
       id: 'knowledge',
-      name: '@cherry/dify-knowledge',
-      type: 'inMemory',
+      name: 'external',
+      type: 'stdio',
+      command: 'fixture',
+      isTrusted: true,
       isActive: true,
-      disabledTools: ['list_knowledges']
+      disabledTools: ['list_knowledges', 'write_knowledge']
     }
     mocks.select.mockImplementation(async () => [config])
     const remote = {

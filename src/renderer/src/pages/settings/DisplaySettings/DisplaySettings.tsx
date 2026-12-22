@@ -2,9 +2,9 @@ import { ResetIcon } from '@renderer/components/Icons'
 import TextBadge from '@renderer/components/TextBadge'
 import { isLinux, isMac } from '@renderer/config/constant'
 import {
+  availableSidebarEntries,
   type SidebarEntryPlacement,
-  uiSidebarPlacements,
-  UNIFIED_SIDEBAR_ENTRIES
+  uiSidebarPlacements
 } from '@renderer/config/unifiedSidebar'
 import { THEME_PRESET_ANTD_TOKENS } from '@renderer/context/AntdProvider'
 import { useTheme } from '@renderer/context/ThemeProvider'
@@ -30,10 +30,7 @@ const DisplaySettings: FC = () => {
   const { theme, settedTheme, setTheme, preset, setPreset } = useTheme()
   const { enableDeveloperMode } = useEnableDeveloperMode()
   const sidebarPlacements = useSyncExternalStore(uiSidebarPlacements.subscribe, uiSidebarPlacements.get)
-  const sidebarEntries = useMemo(
-    () => UNIFIED_SIDEBAR_ENTRIES.filter((entry) => !entry.developerOnly || enableDeveloperMode),
-    [enableDeveloperMode]
-  )
+  const sidebarEntries = useMemo(() => availableSidebarEntries(enableDeveloperMode), [enableDeveloperMode])
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
   const { setTimeoutTimer } = useTimer()

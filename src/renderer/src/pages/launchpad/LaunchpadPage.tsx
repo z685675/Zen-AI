@@ -1,5 +1,6 @@
 import { OpenClawIcon } from '@renderer/components/Icons/SVGIcon'
 import App from '@renderer/components/MinApp/MinApp'
+import { isToolEntryVisible, legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { useMinapps } from '@renderer/hooks/useMinapps'
 import { useRuntime } from '@renderer/hooks/useRuntime'
 import {
@@ -116,18 +117,20 @@ const LaunchpadPage: FC = () => {
         <Section>
           <SectionTitle>{t('launchpad.apps')}</SectionTitle>
           <Grid>
-            {appMenuItems.map((item) => (
-              <AppIcon key={item.path} onClick={() => navigate(item.path)}>
-                <IconContainer>
-                  <IconWrapper bgColor={item.bgColor}>{item.icon}</IconWrapper>
-                </IconContainer>
-                <AppName>{item.text}</AppName>
-              </AppIcon>
-            ))}
+            {appMenuItems
+              .filter((item) => isToolEntryVisible(item.path.slice(1)))
+              .map((item) => (
+                <AppIcon key={item.path} onClick={() => navigate(item.path)}>
+                  <IconContainer>
+                    <IconWrapper bgColor={item.bgColor}>{item.icon}</IconWrapper>
+                  </IconContainer>
+                  <AppName>{item.text}</AppName>
+                </AppIcon>
+              ))}
           </Grid>
         </Section>
 
-        {sortedMinapps.length > 0 && (
+        {legacyToolsEnabled && sortedMinapps.length > 0 && (
           <Section>
             <SectionTitle>{t('launchpad.minapps')}</SectionTitle>
             <Grid>

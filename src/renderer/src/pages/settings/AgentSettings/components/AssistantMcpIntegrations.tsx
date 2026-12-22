@@ -1,7 +1,7 @@
 import { useMCPServers } from '@renderer/hooks/useMCPServers'
 import type { GetAgentSessionResponse, MCPServer } from '@renderer/types'
 import type { UpdateAgentSessionFunction } from '@renderer/types/agent'
-import { DIFY_KNOWLEDGE_MCP, isAssistantMcpServer, OPENCODE_MCP_LIMIT } from '@shared/agents/opencodeMcp'
+import { isAssistantMcpServer, OPENCODE_MCP_LIMIT } from '@shared/agents/opencodeMcp'
 import { getOpenCodeAgentMode } from '@shared/agents/opencodeMode'
 import { Alert, Button, List, Switch, Tag } from 'antd'
 import { useState } from 'react'
@@ -63,9 +63,6 @@ export default function AssistantMcpIntegrations({
       <Button className="self-start" onClick={onManage}>
         {t('assistantMcpIntegrations.manage')}
       </Button>
-      {!servers.some((server) => server.type === 'inMemory' && server.name === DIFY_KNOWLEDGE_MCP) && (
-        <p className="text-(--color-text-2) text-xs">{t('assistantMcpIntegrations.curated')}</p>
-      )}
       <List<MCPServer>
         dataSource={servers}
         rowKey="id"

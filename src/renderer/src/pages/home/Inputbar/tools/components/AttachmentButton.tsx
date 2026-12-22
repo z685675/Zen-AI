@@ -1,5 +1,6 @@
 import { ActionIconButton } from '@renderer/components/Buttons'
 import { QuickPanelReservedSymbol, useQuickPanel } from '@renderer/components/QuickPanel'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { useKnowledgeBases } from '@renderer/hooks/useKnowledge'
 import type { ToolQuickPanelApi } from '@renderer/pages/home/Inputbar/types'
 import type { FileMetadata, KnowledgeBase, KnowledgeItem } from '@renderer/types'
@@ -109,7 +110,7 @@ const AttachmentButton: FC<Props> = ({ quickPanel, couldAddImageFile, extensions
         icon: <Upload />,
         action: () => openFileSelectDialog()
       },
-      ...knowledgeBases.map((base) => {
+      ...(legacyToolsEnabled ? knowledgeBases : []).map((base) => {
         const length = base.items?.filter(
           (item): item is KnowledgeItem => ['file', 'note'].includes(item.type) && typeof item.content !== 'string'
         ).length

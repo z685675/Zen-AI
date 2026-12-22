@@ -37,7 +37,7 @@ export class BrowserServer {
     this.controller = new CdpBrowserController()
     this.mcpServer = new McpServer(
       {
-        name: '@cherry/browser',
+        name: '@zen/browser',
         version: '0.1.0'
       },
       {

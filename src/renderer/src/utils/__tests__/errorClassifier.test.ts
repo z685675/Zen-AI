@@ -148,7 +148,7 @@ describe('classifyError', () => {
   it('classifies embedding error as knowledge', () => {
     const result = classifyError(makeError({ message: 'embedding model failed' }))
     expect(result.category).toBe('knowledge')
-    expect(result.navTarget).toBe('/knowledge')
+    expect(result.navTarget).toBeNull()
   })
 
   it('classifies knowledge base error as knowledge', () => {

@@ -30,10 +30,11 @@ function capitalizeFirstLetter(str: string): string {
  *
  * Examples:
  * - serverName: "GitHub", toolName: "search_repos" -> "githubSearchRepos"
- * - serverName: "@cherry/browser", toolName: "execute" -> "cherryBrowserExecute"
+ * - serverName: "@zen/browser", toolName: "execute" -> "zenBrowserExecute"
  */
 export function buildHubJsToolName(serverName: string | undefined, toolName: string): string {
-  const serverPart = serverName ? toCamelCase(serverName) : ''
+  // A leading @ capitalizes the first token. Preserve existing third-party aliases.
+  const serverPart = serverName ? toCamelCase(serverName.startsWith('@zen/') ? serverName.slice(1) : serverName) : ''
   const toolPart = toCamelCase(toolName)
 
   if (!serverPart) {

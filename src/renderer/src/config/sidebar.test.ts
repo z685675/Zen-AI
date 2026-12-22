@@ -65,3 +65,12 @@ describe('assistant sidebar placement', () => {
     ])
   })
 })
+
+it('does not restore retired tools in a legacy developer layout', () => {
+  expect(getAvailableSidebarIcons(['assistants', 'knowledge', 'minapp', 'code_tools'], [], true)).toEqual([
+    'assistants',
+    'new_assistant',
+    'usage',
+    'model_status'
+  ])
+})

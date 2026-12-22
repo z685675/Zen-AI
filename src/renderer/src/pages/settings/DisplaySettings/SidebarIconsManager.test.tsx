@@ -33,14 +33,15 @@ describe('sidebar settings use the displayed layout for drag operations', () => 
   it('does not create a ghost new assistant in the hidden column', () => {
     render(
       <SidebarIconsManager
-        visibleIcons={['assistants', 'agents']}
-        disabledIcons={['notes']}
+        visibleIcons={['assistants', 'agents', 'minapp', 'code_tools']}
+        disabledIcons={['notes', 'knowledge']}
         setVisibleIcons={vi.fn()}
         setDisabledIcons={vi.fn()}
       />
     )
     expect(within(screen.getByTestId('visible')).getByText('new_assistant')).toBeInTheDocument()
     expect(within(screen.getByTestId('disabled')).queryByText('new_assistant')).not.toBeInTheDocument()
+    for (const id of ['minapp', 'code_tools', 'knowledge']) expect(screen.queryByText(id)).not.toBeInTheDocument()
     expect(screen.getAllByText('new_assistant')).toHaveLength(1)
     expect(within(screen.getByTestId('visible')).getByText('❤️')).toBeInTheDocument()
   })

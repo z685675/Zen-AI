@@ -1,6 +1,7 @@
 import { loggerService } from '@logger'
 import { TopicModelRecoveryNotice } from '@renderer/components/ModelRecoveryNotice'
 import { isAssistantModelIdentifierBlocked } from '@renderer/config/agentModelPolicy'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { chatModelFilter, isVisionModel, isVisionModels } from '@renderer/config/models'
 import { useAssistant, useDefaultModel } from '@renderer/hooks/useAssistant'
 import { useInputText } from '@renderer/hooks/useInputText'
@@ -584,7 +585,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
   // topContent: 所有顶部预览内容
   const topContent = isHero ? null : (
     <>
-      {selectedKnowledgeBases.length > 0 && (
+      {legacyToolsEnabled && selectedKnowledgeBases.length > 0 && (
         <KnowledgeBaseInput
           selectedKnowledgeBases={selectedKnowledgeBases}
           onRemoveKnowledgeBase={handleRemoveKnowledgeBase}
@@ -614,7 +615,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
                   'quick_phrases',
                   'thinking',
                   'web_search',
-                  'knowledge_base',
+                  ...(legacyToolsEnabled ? ['knowledge_base' as const] : []),
                   'mcp_tools',
                   'generate_image'
                 ],

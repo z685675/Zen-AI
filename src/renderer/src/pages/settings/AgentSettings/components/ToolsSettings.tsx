@@ -83,7 +83,11 @@ export const ToolsSettings: FC<AgentOrSessionSettingsProps> = ({ agentBase, upda
   const selectedMcpIds = useMemo(() => agentBase?.mcps ?? [], [agentBase?.mcps])
   const isSoulEnabled = isSoulModeEnabled(agentBase?.configuration)
 
-  const availableServers = useMemo(() => (allServers ?? []).filter((s) => s.name !== '@cherry/browser'), [allServers])
+  const availableServers = useMemo(
+    () =>
+      (allServers ?? []).filter((s) => s.type !== 'inMemory' || (s.name !== '@zen/browser' && s.name !== '@zen/hub')),
+    [allServers]
+  )
 
   const filteredTools = useMemo(() => {
     const hiddenTools = [

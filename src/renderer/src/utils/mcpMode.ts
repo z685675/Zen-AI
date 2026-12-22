@@ -6,7 +6,12 @@ export function selectAssistantMcpServers(assistant: Assistant, servers: MCPServ
   const mode = getEffectiveMcpMode(assistant)
   if (mode === 'disabled') return []
 
-  const activeServers = servers.filter((server) => server.isActive && server.id !== hubMCPServer.id)
+  const activeServers = servers.filter(
+    (server) =>
+      server.isActive &&
+      server.id !== hubMCPServer.id &&
+      !(server.type === 'inMemory' && server.name === hubMCPServer.name)
+  )
   if (mode === 'auto') return activeServers.length > 0 ? [hubMCPServer] : []
   if (mode !== 'manual') return []
 

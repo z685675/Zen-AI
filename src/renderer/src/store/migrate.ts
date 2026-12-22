@@ -66,7 +66,7 @@ import { createMigrate } from 'redux-persist'
 import type { RootState } from '.'
 import { DEFAULT_TOOL_ORDER, DEFAULT_TOOL_ORDER_BY_SCOPE } from './inputTools'
 import { initialState as llmInitialState, moveProvider } from './llm'
-import { mcpSlice } from './mcp'
+import { isLegacyBuiltin, migrateBuiltinMcp } from './migrateBuiltinMcp'
 import { resetDefaultAssistantRequestOverrides } from './migrations/defaultAssistantRequestOverrides'
 import { enableDefaultChatSearch } from './migrations/defaultChatSearch'
 import { addDefaultChatWorkspaceGuidance } from './migrations/defaultChatWorkspaceGuidance'
@@ -1383,20 +1383,7 @@ const migrateConfig = {
       return state
     }
   },
-  '88': (state: RootState) => {
-    try {
-      if (state?.mcp?.servers) {
-        const hasAutoInstall = state.mcp.servers.some((server) => server.name === '@cherry/mcp-auto-install')
-        if (!hasAutoInstall) {
-          const defaultServer = mcpSlice.getInitialState().servers[0]
-          state.mcp.servers = [{ ...defaultServer, id: nanoid() }, ...state.mcp.servers]
-        }
-      }
-      return state
-    } catch (error) {
-      return state
-    }
-  },
+  '88': (state: RootState) => state, // The retired auto-installer must not be seeded on upgrade.
   '89': (state: RootState) => {
     try {
       removeMiniAppFromState(state, 'aistudio')
@@ -2747,10 +2734,10 @@ const migrateConfig = {
     try {
       if (state?.mcp?.servers) {
         state.mcp.servers = state.mcp.servers.map((server) => {
-          const inferredSource = isBuiltinMCPServer(server) ? 'builtin' : 'unknown'
+          const inferredSource = isBuiltinMCPServer(server) || isLegacyBuiltin(server) ? 'builtin' : 'unknown'
           return {
             ...server,
-            installSource: inferredSource
+            installSource: server.installSource ?? inferredSource
           }
         })
       }
@@ -3378,7 +3365,9 @@ const migrateConfig = {
   },
   '202': (state: RootState) => {
     try {
-      const filesystemServer = state.mcp?.servers?.find((s: any) => s.name === '@cherry/filesystem')
+      const filesystemServer = state.mcp?.servers?.find(
+        (s: any) => s.name === '@cherry/filesystem' && isLegacyBuiltin(s)
+      )
       if (filesystemServer && filesystemServer.disabledAutoApproveTools === undefined) {
         filesystemServer.disabledAutoApproveTools = ['write', 'edit', 'delete']
       }
@@ -3842,7 +3831,8 @@ const migrateConfig = {
     }
   },
   '229': (state: RootState) => enableDefaultChatSearch(state),
-  '230': (state: RootState) => addDefaultChatWorkspaceGuidance(state)
+  '230': (state: RootState) => addDefaultChatWorkspaceGuidance(state),
+  '231': migrateBuiltinMcp
 }
 
 // 注意：添加新迁移时，记得同时更新 persistReducer

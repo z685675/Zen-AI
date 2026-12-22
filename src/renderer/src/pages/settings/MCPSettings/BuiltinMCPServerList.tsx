@@ -18,7 +18,9 @@ const BuiltinMCPServerList: FC = () => {
       <SettingTitle style={{ gap: 3, marginBottom: 10 }}>{t('settings.mcp.builtinServers')}</SettingTitle>
       <ServersGrid>
         {builtinMCPServers.map((server) => {
-          const isInstalled = mcpServers.some((existingServer) => existingServer.name === server.name)
+          const isInstalled = mcpServers.some(
+            (existingServer) => existingServer.type === 'inMemory' && existingServer.name === server.name
+          )
 
           return (
             <ServerCard key={server.id}>

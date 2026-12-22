@@ -1,6 +1,7 @@
+import { isToolEntryVisible } from '@renderer/config/legacyTools'
 import type { SidebarIcon } from '@renderer/types'
 
-export const ALL_SIDEBAR_ICONS: SidebarIcon[] = [
+const sidebarIcons: SidebarIcon[] = [
   'assistants',
   'new_assistant',
   'translate',
@@ -15,6 +16,8 @@ export const ALL_SIDEBAR_ICONS: SidebarIcon[] = [
   'usage',
   'model_status'
 ]
+
+export const ALL_SIDEBAR_ICONS = sidebarIcons.filter(isToolEntryVisible)
 
 export const DEFAULT_DISABLED_SIDEBAR_ICONS: SidebarIcon[] = ['knowledge', 'openclaw', 'store', 'minapp', 'code_tools']
 

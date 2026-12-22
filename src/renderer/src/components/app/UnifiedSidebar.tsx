@@ -1,4 +1,4 @@
-import { uiSidebarPlacements, UNIFIED_SIDEBAR_ENTRIES, type UnifiedSidebarEntry } from '@renderer/config/unifiedSidebar'
+import { availableSidebarEntries, uiSidebarPlacements, type UnifiedSidebarEntry } from '@renderer/config/unifiedSidebar'
 import { AgentWorkspaceContext } from '@renderer/context/AgentWorkspaceProvider'
 import { useSidebarShell } from '@renderer/context/SidebarSlotProvider'
 import { useAllSessions } from '@renderer/hooks/agents/useAllSessions'
@@ -82,10 +82,7 @@ export default function UnifiedSidebar() {
   const { enableDeveloperMode } = useEnableDeveloperMode()
   const [toolsExpanded, setToolsExpanded] = useState(false)
   const placements = useSyncExternalStore(uiSidebarPlacements.subscribe, uiSidebarPlacements.get)
-  const availableEntries = useMemo(
-    () => UNIFIED_SIDEBAR_ENTRIES.filter((entry) => !entry.developerOnly || enableDeveloperMode),
-    [enableDeveloperMode]
-  )
+  const availableEntries = useMemo(() => availableSidebarEntries(enableDeveloperMode), [enableDeveloperMode])
   const primaryEntries = useMemo(
     () => availableEntries.filter((entry) => placements[entry.id] === 'primary'),
     [availableEntries, placements]

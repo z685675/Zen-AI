@@ -177,7 +177,9 @@ class McpService {
    */
   public async listAllActiveServerTools(): Promise<MCPTool[]> {
     const servers = await getMCPServersFromRedux()
-    const activeServers = servers.filter((server) => server.isActive)
+    const activeServers = servers.filter(
+      (server) => server.isActive && !(isBuiltinMCPServer(server) && server.name === BuiltinMCPServerNames.hub)
+    )
 
     const results = await Promise.allSettled(
       activeServers.map(async (server) => {
@@ -317,33 +319,7 @@ class McpService {
         > => {
           // Create appropriate transport based on configuration
 
-          // Special case for nowledgeMem and flomo - uses HTTP transport instead of in-memory
-          if (
-            isBuiltinMCPServer(server) &&
-            (server.name === BuiltinMCPServerNames.nowledgeMem || server.name === BuiltinMCPServerNames.flomo)
-          ) {
-            const httpUrlMap: Record<string, string> = {
-              [BuiltinMCPServerNames.nowledgeMem]: 'http://127.0.0.1:14242/mcp',
-              [BuiltinMCPServerNames.flomo]: 'https://flomoapp.com/mcp'
-            }
-            const httpUrl = httpUrlMap[server.name]
-            const options: StreamableHTTPClientTransportOptions = {
-              fetch: async (url, init) => {
-                return net.fetch(typeof url === 'string' ? url : url.toString(), init)
-              },
-              requestInit: {
-                headers: {
-                  ...defaultAppHeaders(),
-                  APP: APP_NAME
-                }
-              },
-              authProvider
-            }
-            getServerLogger(server).debug(`Using StreamableHTTPClientTransport for ${server.name}`)
-            return new StreamableHTTPClientTransport(new URL(httpUrl), options)
-          }
-
-          if (isBuiltinMCPServer(server) && server.name !== BuiltinMCPServerNames.mcpAutoInstall) {
+          if (isBuiltinMCPServer(server)) {
             getServerLogger(server).debug(`Using in-memory transport`)
             const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
             // start the in-memory server with the given name and environment variables

@@ -11,7 +11,7 @@ import AssistantMcpIntegrations from '../AssistantMcpIntegrations'
 describe('assistant MCP setup', () => {
   it('keeps services opt-in, probes explicitly and saves only the selected connection', async () => {
     mocks.mcpServers = [
-      { id: 'curated', name: '@cherry/dify-knowledge', type: 'inMemory', isActive: true },
+      { id: 'curated', name: 'external', type: 'stdio', command: 'fixture', isTrusted: true, isActive: true },
       { id: 'other', name: 'Untrusted server', type: 'stdio', command: 'fixture', isActive: true }
     ]
     Object.defineProperty(window, 'matchMedia', {
@@ -25,7 +25,7 @@ describe('assistant MCP setup', () => {
     const session = { id: 'session', configuration: { permission_mode: 'acceptEdits' } } as GetAgentSessionResponse
     render(<AssistantMcpIntegrations session={session} update={update} onManage={onManage} />)
     expect(screen.queryByText('Untrusted server')).not.toBeInTheDocument()
-    const toggle = screen.getByRole('switch', { name: '@cherry/dify-knowledge' })
+    const toggle = screen.getByRole('switch', { name: 'external' })
     expect(toggle).not.toBeChecked()
     expect(probeMcp).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'assistantMcpIntegrations.test' }))

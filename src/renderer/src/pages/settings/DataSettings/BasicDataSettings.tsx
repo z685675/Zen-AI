@@ -3,6 +3,7 @@ import { HStack } from '@renderer/components/Layout'
 import BackupPopup from '@renderer/components/Popups/BackupPopup'
 import LanTransferPopup from '@renderer/components/Popups/LanTransferPopup'
 import RestorePopup from '@renderer/components/Popups/RestorePopup'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { useTheme } from '@renderer/context/ThemeProvider'
 import { useKnowledgeFiles } from '@renderer/hooks/useKnowledgeFiles'
 import { useTimer } from '@renderer/hooks/useTimer'
@@ -528,13 +529,17 @@ const BasicDataSettings: React.FC = () => {
             </HStack>
           </PathRow>
         </SettingRow>
-        <SettingDivider />
-        <SettingRow>
-          <SettingRowTitle>{t('settings.data.app_knowledge.label')}</SettingRowTitle>
-          <HStack alignItems="center" gap="5px">
-            <Button onClick={handleRemoveAllFiles}>{t('settings.data.app_knowledge.button.delete')}</Button>
-          </HStack>
-        </SettingRow>
+        {legacyToolsEnabled && (
+          <>
+            <SettingDivider />
+            <SettingRow>
+              <SettingRowTitle>{t('settings.data.app_knowledge.label')}</SettingRowTitle>
+              <HStack alignItems="center" gap="5px">
+                <Button onClick={handleRemoveAllFiles}>{t('settings.data.app_knowledge.button.delete')}</Button>
+              </HStack>
+            </SettingRow>
+          </>
+        )}
         <SettingDivider />
         <SettingRow>
           <SettingRowTitle>

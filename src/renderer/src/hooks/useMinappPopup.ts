@@ -1,3 +1,4 @@
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { allMinApps } from '@renderer/config/minapps'
 import { useRuntime } from '@renderer/hooks/useRuntime'
 import { useSettings } from '@renderer/hooks/useSettings' // 使用设置中的值
@@ -172,7 +173,7 @@ export const useMinappPopup = () => {
   /** Smart open minapp that adapts to navbar position */
   const openSmartMinapp = useCallback(
     (config: MinAppType, keepAlive: boolean = false) => {
-      if (isTopNavbar) {
+      if (legacyToolsEnabled && isTopNavbar) {
         // For top navbar mode, need to add to cache first for temporary apps
         const cacheApp = minAppsCache.get(config.id)
         if (!cacheApp) {

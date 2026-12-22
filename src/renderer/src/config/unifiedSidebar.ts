@@ -1,3 +1,4 @@
+import { isToolEntryVisible } from '@renderer/config/legacyTools'
 import type { LucideIcon } from 'lucide-react'
 import {
   Code,
@@ -114,6 +115,12 @@ export const UNIFIED_SIDEBAR_ENTRIES: readonly UnifiedSidebarEntry[] = [
     developerOnly: true
   }
 ] as const
+
+export function availableSidebarEntries(enableDeveloperMode: boolean) {
+  return UNIFIED_SIDEBAR_ENTRIES.filter(
+    (entry) => isToolEntryVisible(entry.id) && (!entry.developerOnly || enableDeveloperMode)
+  )
+}
 
 export type SidebarPlacementMap = Record<SidebarEntryId, SidebarEntryPlacement>
 

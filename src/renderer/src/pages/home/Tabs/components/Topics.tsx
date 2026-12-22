@@ -6,6 +6,7 @@ import ObsidianExportPopup from '@renderer/components/Popups/ObsidianExportPopup
 import PromptPopup from '@renderer/components/Popups/PromptPopup'
 import SaveToKnowledgePopup from '@renderer/components/Popups/SaveToKnowledgePopup'
 import { isMac } from '@renderer/config/constant'
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import { db } from '@renderer/databases'
 import { useAssistant, useDefaultModel } from '@renderer/hooks/useAssistant'
 import { useInPlaceEdit } from '@renderer/hooks/useInPlaceEdit'
@@ -388,27 +389,31 @@ export const Topics: React.FC<Props> = ({ assistant: _assistant, activeTopic, se
           }
         ]
       },
-      {
-        label: t('chat.save.label'),
-        key: 'save',
-        icon: <Save size={14} />,
-        children: [
-          {
-            label: t('chat.save.topic.knowledge.title'),
-            key: 'knowledge',
-            onClick: async () => {
-              try {
-                const result = await SaveToKnowledgePopup.showForTopic(topic)
-                if (result?.success) {
-                  window.toast.success(t('chat.save.topic.knowledge.success', { count: result.savedCount }))
+      ...(legacyToolsEnabled
+        ? [
+            {
+              label: t('chat.save.label'),
+              key: 'save',
+              icon: <Save size={14} />,
+              children: [
+                {
+                  label: t('chat.save.topic.knowledge.title'),
+                  key: 'knowledge',
+                  onClick: async () => {
+                    try {
+                      const result = await SaveToKnowledgePopup.showForTopic(topic)
+                      if (result?.success) {
+                        window.toast.success(t('chat.save.topic.knowledge.success', { count: result.savedCount }))
+                      }
+                    } catch {
+                      window.toast.error(t('chat.save.topic.knowledge.error.save_failed'))
+                    }
+                  }
                 }
-              } catch {
-                window.toast.error(t('chat.save.topic.knowledge.error.save_failed'))
-              }
+              ]
             }
-          }
-        ]
-      },
+          ]
+        : []),
       {
         label: t('chat.topics.export.title'),
         key: 'export',

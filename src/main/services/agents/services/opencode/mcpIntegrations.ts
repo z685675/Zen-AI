@@ -2,12 +2,7 @@ import mcpService from '@main/services/MCPService'
 import { reduxService } from '@main/services/ReduxService'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import {
-  DIFY_KNOWLEDGE_MCP,
-  DIFY_KNOWLEDGE_TOOLS,
-  isAssistantMcpServer,
-  OPENCODE_MCP_LIMIT
-} from '@shared/agents/opencodeMcp'
+import { isAssistantMcpServer, OPENCODE_MCP_LIMIT } from '@shared/agents/opencodeMcp'
 import type { MCPServer } from '@types'
 
 import { assistantMcpAlias } from './config'
@@ -25,10 +20,7 @@ export async function resolveAssistantMcpIds(ids: string[] | undefined) {
 }
 
 export function assistantMcpToolAllowed(server: MCPServer, name: string) {
-  return (
-    !server.disabledTools?.includes(name) &&
-    (server.type !== 'inMemory' || (server.name === DIFY_KNOWLEDGE_MCP && DIFY_KNOWLEDGE_TOOLS.includes(name)))
-  )
+  return isAssistantMcpServer(server) && !server.disabledTools?.includes(name)
 }
 
 async function getAllowedServer(id: string) {

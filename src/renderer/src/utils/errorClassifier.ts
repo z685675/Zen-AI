@@ -1,3 +1,4 @@
+import { legacyToolsEnabled } from '@renderer/config/legacyTools'
 import type { SerializedError } from '@renderer/types/error'
 import { isAgentPermissionRejection } from '@shared/agents/permissionRejection'
 import { getModelDailyQuotaErrorKind } from '@shared/utils/modelDailyQuota'
@@ -182,7 +183,11 @@ export function classifyError(error?: SerializedError, providerId?: string): Err
 
   // Knowledge base / embedding
   if (msg.includes('embedding') || msg.includes('vectorize') || msg.includes('knowledge base')) {
-    return { category: 'knowledge', i18nKey: 'error.diagnosis.knowledge', navTarget: '/knowledge' }
+    return {
+      category: 'knowledge',
+      i18nKey: 'error.diagnosis.knowledge',
+      navTarget: legacyToolsEnabled ? '/knowledge' : null
+    }
   }
 
   // OCR errors

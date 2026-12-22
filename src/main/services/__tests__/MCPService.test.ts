@@ -42,6 +42,7 @@ describe('MCPService.listAllActiveServerTools', () => {
 
   it('filters disabled tools per server', async () => {
     const servers: MCPServer[] = [
+      { id: 'persisted-hub', type: 'inMemory', name: '@zen/hub', isActive: true },
       {
         id: 'alpha',
         name: 'Alpha',

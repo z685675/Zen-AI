@@ -11,7 +11,7 @@ vi.mock(import('react-i18next'), async (importOriginal) => ({
 vi.mock('@renderer/context/SidebarSlotProvider', () => ({ useSidebarShell: () => ({ setBodySlot: () => {} }) }))
 vi.mock('@renderer/hooks/agents/useAllSessions', () => ({ useAllSessions: () => ({ sessions: [] }) }))
 vi.mock('@renderer/hooks/useRuntime', () => ({ modelGenerating: vi.fn() }))
-vi.mock('@renderer/hooks/useSettings', () => ({ useEnableDeveloperMode: () => ({ enableDeveloperMode: false }) }))
+vi.mock('@renderer/hooks/useSettings', () => ({ useEnableDeveloperMode: () => ({ enableDeveloperMode: true }) }))
 vi.mock('@renderer/store', () => ({
   default: { getState: () => ({ runtime: { generating: false } }) },
   useAppDispatch: () => vi.fn(),
@@ -22,6 +22,7 @@ vi.mock('@renderer/store/runtime', () => ({ setActiveAgentId: vi.fn(), setActive
 
 afterEach(() => {
   localStorage.removeItem('zen-ui:toolbox')
+  localStorage.removeItem('zen-ui:sidebar-placements')
 })
 
 it.each(['/', '/translate'])('starts with More tools collapsed at %s and toggles when clicked', (path) => {
@@ -44,4 +45,20 @@ it.each(['/', '/translate'])('starts with More tools collapsed at %s and toggles
   fireEvent.click(toggle)
   expect(toggle).toHaveAttribute('aria-expanded', 'false')
   expect(getTranslateLink()).not.toBeInTheDocument()
+})
+
+it.each(['primary', 'more'])('hides retired tools even with developer mode and old %s placements', (placement) => {
+  localStorage.setItem(
+    'zen-ui:sidebar-placements',
+    JSON.stringify({ apps: placement, code: placement, knowledge: placement })
+  )
+  render(
+    <MemoryRouter>
+      <UnifiedSidebar />
+    </MemoryRouter>
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'app_shell.more_tools' }))
+  for (const name of ['minapp.title', 'knowledge.title', 'code.title'])
+    expect(screen.queryByText(name)).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'translate.title' })).toBeVisible()
 })
