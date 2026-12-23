@@ -1,17 +1,23 @@
 import { loggerService } from '@logger'
 import { isLinux } from '@main/constant'
-import type { OcrHandler, OcrProvider, OcrResult, SupportedOcrFile } from '@types'
+import type { OcrHandler, OcrProvider, OcrResult, OcrTask, SupportedOcrFile } from '@types'
 import { BuiltinOcrProviderIds } from '@types'
 
 import { ovOcrService } from './builtin/OvOcrService'
 import { ppocrService } from './builtin/PpocrService'
 import { systemOcrService } from './builtin/SystemOcrService'
 import { tesseractService } from './builtin/TesseractService'
+import { OcrTaskManager } from './OcrTaskManager'
 
 const logger = loggerService.withContext('OcrService')
 
 export class OcrService {
+  readonly tasks = new OcrTaskManager()
   private registry: Map<string, OcrHandler> = new Map()
+
+  capabilities(langs?: string[]) {
+    return { providers: this.listProviderIds(), languages: systemOcrService.languages(langs) }
+  }
 
   register(providerId: string, handler: OcrHandler): void {
     if (this.registry.has(providerId)) {
@@ -28,12 +34,18 @@ export class OcrService {
     return Array.from(this.registry.keys())
   }
 
-  public async ocr(file: SupportedOcrFile, provider: OcrProvider): Promise<OcrResult> {
+  public async ocr(
+    file: SupportedOcrFile,
+    provider: OcrProvider,
+    task: OcrTask = { operationId: crypto.randomUUID(), taskId: crypto.randomUUID(), deadline: Date.now() + 120_000 }
+  ): Promise<OcrResult> {
     const handler = this.registry.get(provider.id)
     if (!handler) {
       throw new Error(`Provider ${provider.id} is not registered`)
     }
-    return handler(file, provider.config)
+    return this.tasks.submit(provider.id, task, (signal) =>
+      handler(file, { ...provider.config, preprocessingProfile: task.preprocessingProfile, signal })
+    )
   }
 }
 

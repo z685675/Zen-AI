@@ -1,9 +1,10 @@
 import * as fs from 'node:fs'
 
 import { shell } from 'electron'
+import sharp from 'sharp'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { fileStorage } from '../FileStorage'
+import { createChatThumbnail, fileStorage } from '../FileStorage'
 
 const event = {} as Electron.IpcMainInvokeEvent
 const file = '/output/report.pdf'
@@ -67,6 +68,18 @@ describe('deliverable path checks and guarded opening', () => {
     vi.mocked(shell.openPath).mockResolvedValueOnce('No associated application')
     await expect(fileStorage.openPath(event, file)).rejects.toThrow('No associated application')
   })
+})
+
+it('sends bounded WebP rather than original bytes for chat analysis', async () => {
+  const input = await sharp({ create: { width: 4000, height: 3000, channels: 3, background: '#fff' } })
+    .jpeg()
+    .withMetadata({ orientation: 6 })
+    .toBuffer()
+  const output = Buffer.from(await createChatThumbnail(input), 'base64')
+  const inline = await fileStorage.chatThumbnail(event, 'data:image/jpeg;base64,' + input.toString('base64'))
+  expect(inline).toBe(output.toString('base64'))
+  expect(await sharp(output).metadata()).toMatchObject({ format: 'webp', width: 1200, height: 1600 })
+  expect(output.length).toBeLessThanOrEqual(2 * 1024 * 1024)
 })
 
 it('rejects empty images before lookup of any duplicate', async () => {

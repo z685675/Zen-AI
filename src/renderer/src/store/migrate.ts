@@ -67,6 +67,7 @@ import type { RootState } from '.'
 import { DEFAULT_TOOL_ORDER, DEFAULT_TOOL_ORDER_BY_SCOPE } from './inputTools'
 import { initialState as llmInitialState, moveProvider } from './llm'
 import { isLegacyBuiltin, migrateBuiltinMcp } from './migrateBuiltinMcp'
+import { migrateOcr232 } from './migrateOcr'
 import { resetDefaultAssistantRequestOverrides } from './migrations/defaultAssistantRequestOverrides'
 import { enableDefaultChatSearch } from './migrations/defaultChatSearch'
 import { addDefaultChatWorkspaceGuidance } from './migrations/defaultChatWorkspaceGuidance'
@@ -3832,7 +3833,8 @@ const migrateConfig = {
   },
   '229': (state: RootState) => enableDefaultChatSearch(state),
   '230': (state: RootState) => addDefaultChatWorkspaceGuidance(state),
-  '231': migrateBuiltinMcp
+  '231': migrateBuiltinMcp,
+  '232': migrateOcr232
 }
 
 // 注意：添加新迁移时，记得同时更新 persistReducer

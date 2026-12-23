@@ -42,6 +42,27 @@ describe('OCR image preprocessing', () => {
     expect(stats.channels.every((channel) => channel.min === 0 && channel.max === 255)).toBe(true)
   })
 
+  it.each([
+    [4000, 3000],
+    [3840, 2160],
+    [1080, 15000]
+  ])(
+    'protects chat resolution for %i x %i',
+    async (width, height) => {
+      const source = await sharp({ create: { width, height, channels: 3, background: '#fff' } })
+        .png()
+        .toBuffer()
+      const output = await sharp(await preprocessOcrImage(source, 'none', 'chat-batch')).metadata()
+      if (height === 15000) expect(output.width).toBeGreaterThanOrEqual(900)
+      else {
+        expect(Math.max(output.width, output.height)).toBeLessThanOrEqual(2400)
+        expect(output.width * output.height).toBeLessThanOrEqual(4_000_000)
+      }
+      if (width === 4000) expect((await sharp(await preprocessOcrImage(source, 'none')).metadata()).width).toBe(4000)
+    },
+    15000
+  )
+
   it('rejects images above the decoded pixel safety limit', async () => {
     const oversizedSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="6000"></svg>')
 

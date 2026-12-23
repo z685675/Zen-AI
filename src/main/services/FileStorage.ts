@@ -1299,6 +1299,16 @@ class FileStorage {
     }
   }
 
+  public chatThumbnail = async (_: Electron.IpcMainInvokeEvent, id: string): Promise<string> => {
+    if (/^data:/i.test(id)) {
+      const parsed = parseDataUrl(id)
+      if (!parsed?.isBase64 || !parsed.mediaType?.startsWith('image/') || !parsed.data)
+        throw new Error('Invalid inline image')
+      return createChatThumbnail(Buffer.from(parsed.data, 'base64'))
+    }
+    return createChatThumbnail(this.getStoredFilePath(id))
+  }
+
   public base64Image = async (
     _: Electron.IpcMainInvokeEvent,
     id: string
@@ -2784,3 +2794,15 @@ class FileStorage {
 }
 
 export const fileStorage = new FileStorage()
+
+export async function createChatThumbnail(source: string | Buffer): Promise<string> {
+  const { default: sharp } = await import('sharp')
+  const image = sharp(source, { limitInputPixels: 50_000_000 }).autoOrient()
+  const bytes = await image
+    .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#fff' })
+    .webp({ quality: 82 })
+    .toBuffer()
+  if (bytes.length > 2 * MB) throw new Error('Visual thumbnail exceeds size budget')
+  return bytes.toString('base64')
+}

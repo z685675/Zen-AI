@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -51,6 +53,114 @@ describe('TesseractService worker reuse', () => {
     expect(mocks.terminate).not.toHaveBeenCalled()
   })
 
+  it('initializes once and serializes parameters and recognition under load', async () => {
+    const service = new TesseractService()
+    const file = { type: 'image', path: 'package.json' } as Parameters<TesseractService['ocr']>[0]
+    let active = 0
+    mocks.recognize.mockImplementation(async () => {
+      expect(++active).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      active--
+      return { data: { text: 'ok' } }
+    })
+    await Promise.all([service.getWorker(), service.getWorker(), ...Array.from({ length: 4 }, () => service.ocr(file))])
+    expect(mocks.createWorker).toHaveBeenCalledTimes(1)
+    expect(mocks.recognize).toHaveBeenCalledTimes(4)
+    expect(mocks.setParameters).toHaveBeenCalledTimes(4)
+  })
+  it('holds the exclusive worker until the native thread acknowledges termination', async () => {
+    const service = new TesseractService()
+    const controller = new AbortController()
+    let exit!: (code: number) => void
+    const terminate = vi.fn(
+      () =>
+        new Promise<number>((resolve) => {
+          exit = resolve
+        })
+    )
+    mocks.createWorker.mockResolvedValueOnce({
+      worker: { terminate },
+      recognize: mocks.recognize,
+      setParameters: mocks.setParameters
+    })
+    mocks.recognize.mockImplementationOnce(() => new Promise(() => {}))
+    const call = service.ocr({ type: 'image', path: 'package.json' } as Parameters<TesseractService['ocr']>[0], {
+      signal: controller.signal
+    })
+    await vi.waitFor(() => expect(mocks.recognize).toHaveBeenCalledTimes(1))
+    controller.abort()
+    const next = service.getWorker()
+    expect(terminate).toHaveBeenCalledTimes(1)
+    expect(mocks.createWorker).toHaveBeenCalledTimes(1)
+    exit(1)
+    await expect(call).rejects.toMatchObject({ name: 'AbortError' })
+    await next
+    expect(mocks.createWorker).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts a stalled language download before spawning a worker and permits the next job', async () => {
+    const service = new TesseractService()
+    const controller = new AbortController()
+    const fetchLanguage = vi.fn(
+      (_url: string, { signal }: { signal: AbortSignal }) =>
+        new Promise<Response>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+    )
+    vi.stubGlobal('fetch', fetchLanguage)
+    const stat = vi
+      .spyOn(fs.promises, 'stat')
+      .mockResolvedValueOnce({ size: 1 } as fs.Stats)
+      .mockRejectedValueOnce(new Error('no cache'))
+    try {
+      const call = service.ocr({ type: 'image', path: 'package.json' } as Parameters<TesseractService['ocr']>[0], {
+        langs: { eng: true },
+        preprocessingProfile: 'chat-batch',
+        signal: controller.signal
+      })
+      await vi.waitFor(() => expect(fetchLanguage).toHaveBeenCalledTimes(1))
+      controller.abort()
+      await expect(call).rejects.toMatchObject({ name: 'AbortError' })
+      expect(mocks.createWorker).not.toHaveBeenCalled()
+      await service.getWorker()
+      expect(mocks.createWorker).toHaveBeenCalledTimes(1)
+    } finally {
+      stat.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+  it('uses cached languages without geo lookup or download', async () => {
+    const service = new TesseractService()
+    const stat = vi.spyOn(fs.promises, 'stat').mockResolvedValue({ size: 1000 } as fs.Stats)
+    const fetchLanguage = vi.fn()
+    vi.stubGlobal('fetch', fetchLanguage)
+    try {
+      await service.getWorker({
+        langs: { eng: true },
+        preprocessingProfile: 'chat-batch',
+        signal: new AbortController().signal
+      })
+      expect(fetchLanguage).not.toHaveBeenCalled()
+      const options = mocks.createWorker.mock.calls[0][2]
+      expect(options.langPath).toBe(options.cachePath)
+    } finally {
+      stat.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+  it('rejects over 50 MB before initialization', async () => {
+    const service = new TesseractService()
+    const stat = vi.spyOn(fs.promises, 'stat').mockResolvedValueOnce({ size: 51 * 1024 * 1024 } as fs.Stats)
+    try {
+      await expect(
+        service.ocr({ type: 'image', path: 'oversized.png' } as Parameters<TesseractService['ocr']>[0])
+      ).rejects.toThrow('50MB')
+      expect(mocks.createWorker).not.toHaveBeenCalled()
+    } finally {
+      stat.mockRestore()
+    }
+  })
+
   it('recreates the worker when languages change', async () => {
     const service = new TesseractService()
 
@@ -100,7 +210,7 @@ describe('TesseractService worker reuse', () => {
       { langs: { chi_sim: true, eng: true }, preprocess: 'high-contrast' }
     )
 
-    expect(mocks.loadOcrImage).toHaveBeenCalledWith(expect.any(Object), 'high-contrast')
+    expect(mocks.loadOcrImage).toHaveBeenCalledWith(expect.any(Object), 'high-contrast', undefined)
     expect(mocks.setParameters).toHaveBeenCalledWith({
       tessedit_pageseg_mode: '3',
       preserve_interword_spaces: '1',

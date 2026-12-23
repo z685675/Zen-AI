@@ -250,6 +250,7 @@ export enum IpcChannel {
   File_Write = 'file:write',
   File_WriteWithId = 'file:writeWithId',
   File_SaveImage = 'file:saveImage',
+  File_ChatThumbnail = 'file:chat-thumbnail',
   File_Base64Image = 'file:base64Image',
   File_SaveBase64Image = 'file:saveBase64Image',
   File_SavePastedImage = 'file:savePastedImage',
@@ -448,6 +449,8 @@ export enum IpcChannel {
   CodeTools_RemoveCustomTerminalPath = 'code-tools:remove-custom-terminal-path',
 
   // OCR
+  OCR_Cancel = 'ocr:cancel',
+  OCR_Capabilities = 'ocr:capabilities',
   OCR_ocr = 'ocr:ocr',
   OCR_ListProviders = 'ocr:list-providers',
 

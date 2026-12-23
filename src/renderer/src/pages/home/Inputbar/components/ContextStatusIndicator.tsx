@@ -18,7 +18,7 @@ interface Props {
   conversationId: string
 }
 
-const ACTIVE_STATUSES = new Set(['analyzing', 'extracting', 'compacting', 'retrieving', 'retrying'])
+const ACTIVE_STATUSES = new Set(['analyzing', 'extracting', 'compacting', 'retrieving', 'retrying', 'waiting'])
 
 const ContextStatusIndicator: FC<Props> = ({ conversationId }) => {
   const { t } = useTranslation()
@@ -89,7 +89,7 @@ const ContextStatusIndicator: FC<Props> = ({ conversationId }) => {
   const visible = isActive || isError || showRecentCompletion || hasManagedData
 
   const progressText = useMemo(() => {
-    if (!telemetry?.totalItems) return ''
+    if (telemetry?.status !== 'extracting' || !telemetry.totalItems) return ''
     return `${Math.min(telemetry.processedItems, telemetry.totalItems)}/${telemetry.totalItems}`
   }, [telemetry])
 
@@ -101,9 +101,11 @@ const ContextStatusIndicator: FC<Props> = ({ conversationId }) => {
       : isError
         ? t('chat.input.context_manager.error')
         : showRecentCompletion
-          ? telemetry.localCheckpointUsed
-            ? `${localCheckpointNotice}，回答已完成`
-            : t('chat.input.context_manager.ready')
+          ? telemetry.detail === '任务已停止'
+            ? telemetry.detail
+            : telemetry.localCheckpointUsed
+              ? `${localCheckpointNotice}，回答已完成`
+              : t('chat.input.context_manager.ready')
           : telemetry.resourceCount > 0
             ? t('chat.input.context_manager.managed_resources', { count: telemetry.resourceCount })
             : t('chat.input.context_manager.managed')

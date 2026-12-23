@@ -77,13 +77,13 @@ export class OvOcrService extends OcrBaseService {
         timeout: 60000 // 60 second timeout
       })
     } catch (error) {
-      logger.error(`Error running ovocr batch: ${error}`)
+      logger.error('OV OCR batch failed')
       throw new Error(`Failed to run OCR batch: ${error}`)
     }
   }
 
   private async ocrImage(filePath: string, options?: OcrOvConfig): Promise<OcrResult> {
-    logger.info(`OV OCR called on ${filePath} with options ${JSON.stringify(options)}`)
+    options?.signal?.throwIfAborted()
 
     try {
       // 1. Clear img directory and output directory
@@ -93,7 +93,7 @@ export class OvOcrService extends OcrBaseService {
       // 2. Copy file to img directory
       const fileName = path.basename(filePath)
       await this.copyFileToImgDir(filePath, fileName)
-      logger.info(`File copied to img directory: ${fileName}`)
+      options?.signal?.throwIfAborted()
 
       // 3. Run run.bat
       logger.info('Running OV OCR batch process...')
@@ -108,12 +108,12 @@ export class OvOcrService extends OcrBaseService {
 
       // 5. Read output/[basename].txt file content
       const ocrText = await fs.promises.readFile(outputFilePath, 'utf-8')
-      logger.info(`OV OCR text extracted: ${ocrText.substring(0, 100)}...`)
+      options?.signal?.throwIfAborted()
 
       // 6. Return result
       return { text: ocrText }
     } catch (error) {
-      logger.error(`Error during OV OCR process: ${error}`)
+      logger.error('OV OCR failed')
       throw error
     }
   }

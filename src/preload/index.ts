@@ -83,6 +83,7 @@ import type {
   Model,
   OcrProvider,
   OcrResult,
+  OcrTask,
   Provider,
   RestartApiServerStatusResult,
   S3Config,
@@ -382,6 +383,7 @@ const api = {
     saveImage: (name: string, data: string): Promise<boolean> =>
       ipcRenderer.invoke(IpcChannel.File_SaveImage, name, data),
     binaryImage: (fileId: string) => ipcRenderer.invoke(IpcChannel.File_BinaryImage, fileId),
+    chatThumbnail: (id: string): Promise<string> => ipcRenderer.invoke(IpcChannel.File_ChatThumbnail, id),
     base64Image: (fileId: string): Promise<{ mime: string; base64: string; data: string }> =>
       ipcRenderer.invoke(IpcChannel.File_Base64Image, fileId),
     saveBase64Image: (data: string) => ipcRenderer.invoke(IpcChannel.File_SaveBase64Image, data),
@@ -973,8 +975,12 @@ const api = {
       ipcRenderer.invoke(IpcChannel.CodeTools_RemoveCustomTerminalPath, terminalId)
   },
   ocr: {
-    ocr: (file: SupportedOcrFile, provider: OcrProvider): Promise<OcrResult> =>
-      ipcRenderer.invoke(IpcChannel.OCR_ocr, file, provider),
+    cancel: (operationId: string, taskId?: string): Promise<void> =>
+      ipcRenderer.invoke(IpcChannel.OCR_Cancel, operationId, taskId),
+    capabilities: (langs?: string[]): Promise<{ providers: string[]; languages: string[] }> =>
+      ipcRenderer.invoke(IpcChannel.OCR_Capabilities, langs),
+    ocr: (file: SupportedOcrFile, provider: OcrProvider, task?: OcrTask): Promise<OcrResult> =>
+      ipcRenderer.invoke(IpcChannel.OCR_ocr, file, provider, task),
     listProviders: (): Promise<string[]> => ipcRenderer.invoke(IpcChannel.OCR_ListProviders)
   },
   cherryai: {

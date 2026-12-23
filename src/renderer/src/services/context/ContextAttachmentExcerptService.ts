@@ -1,5 +1,38 @@
 import { approximateTokenSize } from 'tokenx'
 
+export type ImageCoverage = {
+  index: number
+  blockId: string
+  attachmentId: string
+  sourceName: string
+  status:
+    | 'ocr-success'
+    | 'visual-success'
+    | 'both-success'
+    | 'no-text'
+    | 'timeout'
+    | 'failed'
+    | 'skipped'
+    | 'unavailable'
+}
+export class ImageCoverageError extends Error {}
+export function verifyImageCoverage(images: ImageCoverage[], summary?: string) {
+  const retained =
+    summary === undefined ? undefined : new Map(readCheckpointAttachments(summary).map((item) => [item.name, item]))
+  const missing = images.filter((image) => {
+    if (!image.status.endsWith('-success')) return true
+    if (!retained) return false
+    const item = retained.get(image.sourceName)
+    return (
+      !item || item.unavailable || !item.body.trim() || item.raw.split('\n')[0].includes('selection="metadata-only"')
+    )
+  })
+  if (missing.length)
+    throw new ImageCoverageError(
+      '图片分析未完成，缺少第 ' + missing.map((image) => image.index).join('、') + ' 张的有效内容。请重试或分批发送。'
+    )
+}
+
 export type AttachmentCoverage = {
   sourceName: string
   mode: 'full' | 'excerpt' | 'metadata-only' | 'summary' | 'missing' | 'unavailable'

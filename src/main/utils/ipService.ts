@@ -7,22 +7,19 @@ const logger = loggerService.withContext('IpService')
  * 获取用户的IP地址所在国家
  * @returns 返回国家代码，默认为'CN'
  */
-export async function getIpCountry(): Promise<string> {
+export async function getIpCountry(signal?: AbortSignal): Promise<string> {
   try {
-    // 添加超时控制
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 5000)
-
+    const timeout = AbortSignal.timeout(5000)
     const ipinfo = await net.fetch(`https://api.ipinfo.io/lite/me?token=5aa4105b40adbc`, {
-      signal: controller.signal
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout
     })
 
-    clearTimeout(timeoutId)
     const data = await ipinfo.json()
     const country = data.country_code || 'CN'
     logger.info(`Detected user IP address country: ${country}`)
     return country
   } catch (error) {
+    signal?.throwIfAborted()
     logger.error('Failed to get IP address information:', error as Error)
     return 'CN'
   }

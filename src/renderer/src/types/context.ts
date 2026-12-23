@@ -77,6 +77,7 @@ export type ContextProcessingStatus =
   | 'analyzing'
   | 'extracting'
   | 'compacting'
+  | 'waiting'
   | 'retrieving'
   | 'retrying'
   | 'complete'

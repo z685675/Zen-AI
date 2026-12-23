@@ -69,6 +69,9 @@ export const isOcrProviderApiConfig = (config: unknown): config is OcrProviderAp
  * Extend this type to define provider-specific config types.
  */
 export type OcrProviderBaseConfig = {
+  preprocessingProfile?: 'chat-batch'
+  /** Main process only, never sent across IPC. */
+  signal?: AbortSignal
   /** Not used for now. Could safely remove. */
   api?: OcrProviderApiConfig
   /** Not used for now. Could safely remove. */
@@ -135,7 +138,16 @@ export const isSupportedOcrFile = (file: FileMetadata): file is SupportedOcrFile
   return isImageFileMetadata(file)
 }
 
+export type OcrTask = {
+  operationId: string
+  taskId: string
+  deadline: number
+  preprocessingProfile?: 'chat-batch'
+}
+
 export type OcrResult = {
+  effectiveLanguage?: string
+  timing?: { queueMs: number; preprocessMs: number; recognitionMs: number }
   text: string
   /** Normalized recognition confidence from 0 to 100 when the engine provides a meaningful value. */
   confidence?: number

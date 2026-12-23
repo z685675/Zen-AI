@@ -1,7 +1,9 @@
 import store from '@renderer/store'
 import { setChatProfileEnabled } from '@renderer/store/memory'
+import { setImageOcrProviderId } from '@renderer/store/ocr'
 import type { Assistant, Model, Provider } from '@renderer/types'
 import { ChunkType } from '@renderer/types/chunk'
+import type { ImageMessageBlock } from '@renderer/types/newMessage'
 import { type Message, UserMessageStatus } from '@renderer/types/newMessage'
 import * as messageBlocks from '@renderer/utils/messageUtils/find'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -421,6 +423,92 @@ describe('chat cache extension retries', () => {
     expect(complete).toHaveBeenCalledTimes(1)
     expect(onChunkReceived).toHaveBeenCalledWith({ type: ChunkType.TEXT_DELTA, text: 'already visible' })
   })
+
+  it.each([true, false])(
+    'routes one 24-image request through four compressed batches, complete=%s',
+    async (success) => {
+      const oldProvider = store.getState().ocr.imageProviderId
+      const assistant = fixtureAssistant('gpt-6.2-sol', 'openai-response')
+      assistant.model!.capabilities = [{ type: 'vision', isUserSelected: true }]
+      vi.stubGlobal(
+        'fetch',
+        vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }))
+      )
+      const files = Array.from(
+        { length: 24 },
+        (_, i) =>
+          ({
+            id: 'img' + i,
+            type: 'image',
+            file: { type: 'image', id: 'f' + i, size: 101, ext: '.png', origin_name: 'p' + i + '.png' }
+          }) as ImageMessageBlock
+      )
+      const ocr = vi.fn(async () => ({ text: '' }))
+      const thumbnail = vi.fn(async () => 'small-webp')
+      vi.stubGlobal('api', {
+        file: { chatThumbnail: thumbnail },
+        ocr: { ocr, capabilities: async () => ({ providers: ['tesseract'], languages: [] }) }
+      })
+      vi.spyOn(messageBlocks, 'findImageBlocks').mockReturnValue(files)
+      vi.spyOn(messageBlocks, 'findFileBlocks').mockReturnValue([])
+      vi.spyOn(messageBlocks, 'getContentWithTools').mockReturnValue('compare all')
+      vi.spyOn(messageBlocks, 'getMainTextContent').mockReturnValue('compare all')
+      vi.spyOn(contextResources, 'listContextResources').mockResolvedValue([])
+      vi.spyOn(contextResources, 'searchContextResources').mockResolvedValue([])
+      vi.spyOn(contextResources, 'findAnyCachedContextResource').mockResolvedValue(undefined)
+      vi.spyOn(contextResources, 'saveCachedTextContextResource').mockResolvedValue({
+        cacheHit: false,
+        resource: {} as never
+      })
+      vi.spyOn(contextResources, 'saveTextContextResource').mockResolvedValue({} as never)
+      const packets: string[] = []
+      const batches: string[] = []
+      vi.spyOn(AiProvider.prototype, 'completions').mockImplementation(async (_model, params, config) => {
+        const body = JSON.stringify(params.messages)
+        if (config.callType === 'generate') {
+          batches.push(body)
+          const indexes = Array.from(body.matchAll(/Image (\d+):/g), (m) => Number(m[1]))
+          if (!success && indexes.includes(7)) throw new Error('image route refused')
+          return { getText: () => indexes.map((i) => '<<<IMAGE:' + i + '>>>sample-' + i + '!').join('\n') }
+        }
+        packets.push(body)
+        return { getText: () => 'ok' }
+      })
+      try {
+        store.dispatch(setImageOcrProviderId('tesseract'))
+        const request = fetchChatCompletion({
+          assistant,
+          topicId: 'batch-' + success,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: 'compare all' },
+                ...files.map((f) => ({ type: 'image' as const, image: 'ORIGINAL-' + f.id }))
+              ]
+            }
+          ],
+          uiMessages: [{ id: 'ask', role: 'user', blocks: files.map((f) => f.id) } as Message],
+          onChunkReceived: vi.fn()
+        })
+        if (success) {
+          await request
+          expect(packets).toHaveLength(1)
+          expect(packets[0].match(/sample-\d+!/g)).toEqual(files.map((_, i) => 'sample-' + (i + 1) + '!'))
+          expect(ocr).not.toHaveBeenCalled()
+        } else {
+          await expect(request).rejects.toThrow('7、8、9、10、11、12')
+          expect(packets).toHaveLength(0)
+          expect(ocr).toHaveBeenCalledTimes(6)
+        }
+        expect(thumbnail).toHaveBeenCalledTimes(24)
+        expect(batches).toHaveLength(4)
+        expect([...packets, ...batches].join('')).not.toContain('ORIGINAL-')
+      } finally {
+        store.dispatch(setImageOcrProviderId(oldProvider))
+      }
+    }
+  )
 
   it('skips local recall before compaction and excludes current source messages afterwards', async () => {
     vi.stubGlobal(

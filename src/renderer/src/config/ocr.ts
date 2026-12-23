@@ -30,7 +30,7 @@ const systemOcr: OcrSystemProvider = {
   id: 'system',
   name: 'System',
   config: {
-    langs: isWin ? ['en-us'] : undefined
+    langs: isWin ? [] : undefined
   },
   capabilities: {
     image: true

@@ -57,7 +57,7 @@ export class PpocrService extends OcrBaseService {
     }
     const apiUrl = options.apiUrl
 
-    const buffer = await loadOcrImage(file)
+    const buffer = await loadOcrImage(file, undefined, options.preprocessingProfile)
     const base64 = buffer.toString('base64')
     const payload = {
       file: base64,
@@ -79,6 +79,7 @@ export class PpocrService extends OcrBaseService {
     try {
       const response = await net.fetch(apiUrl, {
         method: 'POST',
+        signal: options.signal,
         headers,
         body: JSON.stringify(payload)
       })

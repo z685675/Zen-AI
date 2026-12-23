@@ -10,10 +10,13 @@ import {
   checkpointAttachmentCoverage,
   escapeContextAttribute,
   fitCheckpointAttachments,
+  type ImageCoverage,
+  ImageCoverageError,
   missingCheckpointAttachmentNames,
   missingCheckpointAttachments,
   readCheckpointAttachments,
-  splitAttachmentCheckpointChunks
+  splitAttachmentCheckpointChunks,
+  verifyImageCoverage
 } from './ContextAttachmentExcerptService'
 import type { ContextCompactionGenerator } from './ContextCompactionModelService'
 import {
@@ -76,6 +79,8 @@ export type ContextCheckpoint = {
   createdAt: string
   updatedAt: string
   attachmentCoverage?: AttachmentCoverage[]
+  imageCoverage?: ImageCoverage[]
+  imagePolicy?: string
 }
 
 export type ContextUserMemory = {
@@ -299,6 +304,20 @@ export function loadContextCheckpoint(topicId?: string): ContextCheckpoint | und
   }
 
   const checkpoint = value as ContextCheckpoint
+  let hasVerifiedImages = false
+  if (
+    Array.isArray(checkpoint.imageCoverage) &&
+    checkpoint.imageCoverage.length &&
+    typeof checkpoint.summary === 'string'
+  ) {
+    try {
+      verifyImageCoverage(checkpoint.imageCoverage, checkpoint.summary)
+      hasVerifiedImages = true
+    } catch {
+      clearContextCheckpoint(topicId)
+      return undefined
+    }
+  }
   const valid =
     checkpoint.version === CHECKPOINT_VERSION &&
     checkpoint.topicId === topicId &&
@@ -312,7 +331,7 @@ export function loadContextCheckpoint(topicId?: string): ContextCheckpoint | und
     checkpoint.sourceTokens >= 0 &&
     typeof checkpoint.createdAt === 'string' &&
     typeof checkpoint.updatedAt === 'string' &&
-    isPersistableCheckpointSummary(checkpoint.summary)
+    (hasVerifiedImages || isPersistableCheckpointSummary(checkpoint.summary))
   if (!valid) {
     clearContextCheckpoint(topicId)
     return undefined
@@ -850,6 +869,9 @@ type ManageConversationContextOptions = {
     messages: Message[],
     options?: { rereadAnsweredAttachments: boolean }
   ) => Promise<ModelMessage[]>
+  imagePolicy?: string
+  imageCoverage?: (source: Message[]) => ImageCoverage[]
+  pendingImageIds?: (source: Message[]) => string[]
   attachmentNamesByMessage?: ReadonlyMap<string, string[]>
   generate: GenerateCheckpoint
   signal?: AbortSignal
@@ -944,6 +966,9 @@ async function manageConversationContextUnlocked({
   convert,
   convertForCheckpoint,
   attachmentNamesByMessage,
+  imageCoverage,
+  imagePolicy,
+  pendingImageIds,
   generate,
   signal,
   additionalContextMessages = []
@@ -973,7 +998,12 @@ async function manageConversationContextUnlocked({
         ...(memoryMessage ? [memoryMessage] : []),
         compactedInputRequest(modelMessages, budget)
       ]).totalTokens > budget.safeInputTokens
-    if (boundaryStillMatches && missingFiles.length === 0 && !checkpointTooLarge) {
+    const expectedImages = pendingImageIds?.(uiMessages.slice(0, boundaryIndex + 1)) ?? []
+    const storedImages = storedCheckpoint.imageCoverage ?? []
+    const missingImages =
+      (expectedImages.length > 0 && storedCheckpoint.imagePolicy !== imagePolicy) ||
+      expectedImages.some((id) => !storedImages.some((item) => item.blockId === id))
+    if (boundaryStillMatches && !missingImages && missingFiles.length === 0 && !checkpointTooLarge) {
       previousCheckpoint = storedCheckpoint
       recentUiMessages = uiMessages.slice(boundaryIndex + 1)
     } else {
@@ -1053,7 +1083,17 @@ async function manageConversationContextUnlocked({
     }
   }
 
-  const groups = await buildGroups(recentUiMessages, convert, signal)
+  // The only group is already available. Re-converting it would load every
+  // original image a second time just to count the parts.
+  const reuseSingleGroup =
+    recentUiMessages.length === 1 &&
+    recentModelMessages.length === 1 &&
+    countModelMessageImages(recentModelMessages) > MAX_DIRECT_IMAGE_COUNT
+  const groups = await buildGroups(
+    recentUiMessages,
+    reuseSingleGroup ? async () => recentModelMessages : convert,
+    signal
+  )
   const checkpointTokens = estimateModelMessagesTokens([
     ...(previousCheckpoint ? [checkpointMessage(previousCheckpoint)] : []),
     ...(memoryMessage ? [memoryMessage] : [])
@@ -1080,6 +1120,7 @@ async function manageConversationContextUnlocked({
       throwIfAborted(signal)
       throw error
     }
+    if (pendingImageIds?.(sourceUiMessages).length) throw error
     // File/OCR/visual extraction is an enhancement to the checkpoint. The
     // already-converted message groups are still enough to preserve a safe,
     // deterministic checkpoint and must not block the user's answer.
@@ -1094,10 +1135,16 @@ async function manageConversationContextUnlocked({
   const finalRecentMessages = replacesCurrentInput
     ? [compactedInputRequest(modelMessages, budget)]
     : attachCurrentContext(await convert(recentUiMessages.slice(splitIndex)))
+  const images = imageCoverage?.(sourceUiMessages) ?? []
+  const expected = pendingImageIds?.(sourceUiMessages) ?? []
+  if (expected.some((id) => !images.some((item) => item.blockId === id)))
+    throw new ImageCoverageError('缺少图片分析结果，请重新发送。')
+  verifyImageCoverage(images)
   const sourceMessages = [...convertedSourceMessages, ...additionalContextMessages]
-  const prunedSourceMessages = overCompactionTrigger
-    ? pruneStaleContextContent([...sourceMessages, ...finalRecentMessages]).slice(0, sourceMessages.length)
-    : sourceMessages
+  const prunedSourceMessages =
+    overCompactionTrigger && !images.length
+      ? pruneStaleContextContent([...sourceMessages, ...finalRecentMessages]).slice(0, sourceMessages.length)
+      : sourceMessages
   const latestUser = [...modelMessages].reverse().find((message) => message.role === 'user')
   const query = (
     typeof latestUser?.content === 'string'
@@ -1118,19 +1165,26 @@ async function manageConversationContextUnlocked({
     oversizedCurrentInput
   })
 
+  // A single oversized image turn already contains per-image visual summaries.
+  // A second generative pass could omit images and consume the remaining deadline.
+  const directEvidence =
+    images.length > 0 && !previousCheckpoint && sourceMessages.length === 1 && sourceMessages[0].role === 'user'
+  const evidence = directEvidence ? serializeModelMessages(sourceMessages) : ''
   const {
     summary: generatedSummary,
     serialized: generatedSource,
     usedLocalCheckpoint: generatedLocalCheckpoint
-  } = await generateCheckpointSummary({
-    messages: prunedSourceMessages,
-    previousCheckpoint,
-    budget,
-    generate,
-    signal,
-    query,
-    userMemory: storedUserMemory
-  })
+  } = directEvidence
+    ? { summary: evidence, serialized: evidence, usedLocalCheckpoint: false }
+    : await generateCheckpointSummary({
+        messages: prunedSourceMessages,
+        previousCheckpoint,
+        budget,
+        generate,
+        signal,
+        query,
+        userMemory: storedUserMemory
+      })
   const requiredFileNames = [
     ...new Set(
       uiMessages.slice(0, boundaryIndex + 1).flatMap((message) => attachmentNamesByMessage?.get(message.id) ?? [])
@@ -1172,10 +1226,10 @@ async function manageConversationContextUnlocked({
   )
   const integrity = validateCheckpointSummary(generatedSummary, serialized)
   let summary = fitTextToTokenBudget(generatedSummary, summaryBudget, query)
-  if (integrity.valid && !usedLocalCheckpoint) {
+  if (!directEvidence && integrity.valid && !usedLocalCheckpoint) {
     summary = fitCheckpointWithReferences(generatedSummary, serialized, summaryBudget, query)
   }
-  if (!integrity.valid && !usedLocalCheckpoint) {
+  if (!directEvidence && !integrity.valid && !usedLocalCheckpoint) {
     logger.warn('Checkpoint integrity validation failed; using a deterministic local checkpoint', {
       topicId,
       missingSections: integrity.missingSections,
@@ -1188,6 +1242,7 @@ async function manageConversationContextUnlocked({
     )
     summary = fitTextToTokenBudget(createLocalCheckpointSummary(serialized, summaryBudget, query), summaryBudget, query)
   } else if (
+    !directEvidence &&
     !usedLocalCheckpoint &&
     (!isPersistableCheckpointSummary(summary) ||
       approximateTokenSize(summary) > summaryBudget ||
@@ -1195,6 +1250,19 @@ async function manageConversationContextUnlocked({
   ) {
     usedLocalCheckpoint = true
     summary = fitTextToTokenBudget(createLocalCheckpointSummary(serialized, summaryBudget, query), summaryBudget, query)
+  }
+  // Remote summaries can mention filenames without retaining any image evidence.
+  // For images keep deterministic per-attachment excerpts within the same budget.
+  if (images.length) {
+    if (!directEvidence) {
+      const imageNames = new Set(images.map((item) => item.sourceName))
+      const originals = readCheckpointAttachments(serialized).filter((item) => imageNames.has(item.name))
+      const outside = readCheckpointAttachments(summary)
+        .filter((item) => imageNames.has(item.name))
+        .reduce((text, item) => text.replace(item.raw, ''), summary)
+      summary = fitTextToTokenBudget([outside, ...originals.map((item) => item.raw)].join('\n\n'), summaryBudget, query)
+    }
+    verifyImageCoverage(images, summary)
   }
   const boundaryFingerprint =
     boundaryIndex >= 0 ? getMessageBoundaryFingerprint(uiMessages.slice(0, boundaryIndex + 1)) : undefined
@@ -1208,6 +1276,7 @@ async function manageConversationContextUnlocked({
     ...(boundaryFingerprint ? { boundaryFingerprint } : {}),
     summary,
     attachmentCoverage: checkpointAttachmentCoverage(summary, serialized),
+    ...(images.length ? { imageCoverage: images, imagePolicy } : {}),
     sourceTokens: (previousCheckpoint?.sourceTokens ?? 0) + estimateModelMessagesTokens(sourceMessages).totalTokens,
     createdAt: previousCheckpoint?.createdAt ?? now,
     updatedAt: now
@@ -1266,6 +1335,7 @@ async function manageConversationContextUnlocked({
         query
       )
     }
+    verifyImageCoverage(images, minimalSummary)
     checkpoint.summary = minimalSummary
     checkpoint.attachmentCoverage = checkpointAttachmentCoverage(minimalSummary, serialized)
     const minimalMessages = [
@@ -1278,7 +1348,7 @@ async function manageConversationContextUnlocked({
       throw new Error('The latest user input alone exceeds the model safe context budget.')
     }
     saveContextCheckpoint(checkpoint)
-    if (!usedLocalCheckpoint) {
+    if (!usedLocalCheckpoint && !directEvidence) {
       generate.markLastModelSuccess?.()
     }
     return {
@@ -1293,7 +1363,7 @@ async function manageConversationContextUnlocked({
   }
 
   saveContextCheckpoint(checkpoint)
-  if (!usedLocalCheckpoint) {
+  if (!usedLocalCheckpoint && !directEvidence) {
     generate.markLastModelSuccess?.()
   }
 

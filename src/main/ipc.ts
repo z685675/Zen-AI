@@ -32,6 +32,7 @@ import type {
   FileMetadata,
   Notification,
   OcrProvider,
+  OcrTask,
   Provider,
   Shortcut,
   SupportedOcrFile,
@@ -872,6 +873,7 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   ipcMain.handle(IpcChannel.File_Write, fileManager.writeFile.bind(fileManager))
   ipcMain.handle(IpcChannel.File_WriteWithId, fileManager.writeFileWithId.bind(fileManager))
   ipcMain.handle(IpcChannel.File_SaveImage, fileManager.saveImage.bind(fileManager))
+  ipcMain.handle(IpcChannel.File_ChatThumbnail, fileManager.chatThumbnail.bind(fileManager))
   ipcMain.handle(IpcChannel.File_Base64Image, fileManager.base64Image.bind(fileManager))
   ipcMain.handle(IpcChannel.File_SaveBase64Image, fileManager.saveBase64Image.bind(fileManager))
   ipcMain.handle(IpcChannel.File_SavePastedImage, fileManager.savePastedImage.bind(fileManager))
@@ -1273,9 +1275,17 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   )
 
   // OCR
-  ipcMain.handle(IpcChannel.OCR_ocr, (_, file: SupportedOcrFile, provider: OcrProvider) =>
-    ocrService.ocr(file, provider)
+  ipcMain.handle(IpcChannel.OCR_ocr, (event, file: SupportedOcrFile, provider: OcrProvider, task?: OcrTask) =>
+    ocrService.ocr(
+      file,
+      provider,
+      task ? { ...task, operationId: event.sender.id + ':' + task.operationId } : undefined
+    )
   )
+  ipcMain.handle(IpcChannel.OCR_Cancel, (event, operationId: string, taskId?: string) =>
+    ocrService.tasks.cancel(event.sender.id + ':' + operationId, taskId)
+  )
+  ipcMain.handle(IpcChannel.OCR_Capabilities, (_, langs?: string[]) => ocrService.capabilities(langs))
   ipcMain.handle(IpcChannel.OCR_ListProviders, () => ocrService.listProviderIds())
 
   // OVMS

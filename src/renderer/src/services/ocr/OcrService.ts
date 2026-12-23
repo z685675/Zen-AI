@@ -1,5 +1,5 @@
 import { loggerService } from '@logger'
-import type { OcrProvider, OcrResult, SupportedOcrFile } from '@renderer/types'
+import type { OcrProvider, OcrResult, OcrTask, SupportedOcrFile } from '@renderer/types'
 import { isOcrApiProvider } from '@renderer/types'
 
 import { OcrApiClientFactory } from './clients/OcrApiClientFactory'
@@ -13,12 +13,12 @@ const logger = loggerService.withContext('renderer:OcrService')
  * @returns ocr result
  * @throws {Error}
  */
-export const ocr = async (file: SupportedOcrFile, provider: OcrProvider): Promise<OcrResult> => {
-  logger.info(`ocr file ${file.path}`)
+export const ocr = async (file: SupportedOcrFile, provider: OcrProvider, task?: OcrTask): Promise<OcrResult> => {
+  logger.debug('OCR requested')
   if (isOcrApiProvider(provider)) {
     const client = OcrApiClientFactory.create(provider)
     return client.ocr(file, provider.config)
   } else {
-    return window.api.ocr.ocr(file, provider)
+    return window.api.ocr.ocr(file, provider, task)
   }
 }
