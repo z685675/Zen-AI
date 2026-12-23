@@ -114,6 +114,27 @@ export type ImageElementAnalysisResult = {
   durationMs: number
   elements: DetectedImageElement[]
 }
+export type PromptEnhanceMedia = 'image' | 'video'
+export type PromptEnhanceMode = 'text2img' | 'img2img' | 'describe' | 'text2video' | 'img2video'
+export type ImagePromptEnhanceRequest = {
+  requestId: string
+  media: PromptEnhanceMedia
+  prompt: string
+  images?: string[]
+  aspectRatio?: string
+  durationSeconds?: number
+  confirmThirdParty?: boolean
+}
+export type ImagePromptEnhanceResult = {
+  requestId: string
+  prompt: string
+  mode: PromptEnhanceMode
+  providerId: string
+  providerName?: string
+  modelId: string
+  managed: boolean
+  durationMs: number
+}
 
 const VISION_MODEL_PRIORITY: RegExp[] = [
   /^qwen3-vl-plus(?:[-_.]|$)/i,
@@ -337,6 +358,8 @@ export type ImageCanvasBridge = {
   visionCatalog?: () => Promise<ImageCanvasVisionCatalog>
   analyzeElements?: (input: ImageElementAnalysisRequest) => Promise<ImageElementAnalysisResult>
   cancelAnalyzeElements?: (requestId?: string) => Promise<void>
+  enhancePrompt?: (input: ImagePromptEnhanceRequest) => Promise<ImagePromptEnhanceResult>
+  cancelEnhancePrompt?: (requestId: string) => Promise<void>
   submit: (input: ImageCanvasRequest) => Promise<ImageCanvasTask>
   submitBatch?: (inputs: ImageCanvasRequest[]) => Promise<ImageCanvasTask[]>
   task: (id: string) => Promise<ImageCanvasTask | undefined>
@@ -373,6 +396,8 @@ export const imageCanvasChannels = {
   visionCatalog: 'image-canvas:vision-catalog',
   analyzeElements: 'image-canvas:analyze-elements',
   cancelAnalyzeElements: 'image-canvas:cancel-analyze-elements',
+  enhancePrompt: 'image-canvas:enhance-prompt',
+  cancelEnhancePrompt: 'image-canvas:cancel-enhance-prompt',
   submit: 'image-canvas:submit',
   submitBatch: 'image-canvas:submit-batch',
   task: 'image-canvas:task',

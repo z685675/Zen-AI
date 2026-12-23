@@ -2199,3 +2199,333 @@ describe('refinement workspace', () => {
     expect(bridge.analyzeElements).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('prompt enhancement and image-to-prompt workflows', () => {
+  const managedVisionCatalog = () =>
+    vi.fn(async () => [{ id: 'zen-api', name: 'Zen API', managed: true, visionModels: [] }])
+
+  it('enhances text2img prompt, restores original, and blocks >4000 rune prompts without silent truncation', async () => {
+    const enhancePrompt = vi.fn(async (input) => ({
+      requestId: input.requestId,
+      prompt: 'A sunlit orange tabby cat lounging on a warm oak windowsill, soft golden backlight.',
+      mode: 'text2img' as const,
+      providerId: 'zen-api',
+      modelId: 'glm-4.6v-flash',
+      managed: true,
+      durationMs: 120
+    }))
+    window.imageCanvas = {
+      ...window.imageCanvas!,
+      visionCatalog: managedVisionCatalog(),
+      enhancePrompt,
+      cancelEnhancePrompt: vi.fn(async () => undefined)
+    }
+
+    render(<Workbench />)
+    const textarea = (await screen.findByLabelText('Prompt')) as HTMLTextAreaElement
+    await waitFor(() => expect(textarea).not.toBeDisabled())
+
+    // >4000 Unicode code points must be blocked client-side before IPC
+    fireEvent.change(textarea, { target: { value: '猫'.repeat(4001) } })
+    fireEvent.click(screen.getByRole('button', { name: '✨ Enhance' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('4000')
+    expect(enhancePrompt).not.toHaveBeenCalled()
+
+    // Valid prompt enhancement + undo
+    fireEvent.change(textarea, { target: { value: 'orange cat on sill' } })
+    fireEvent.click(screen.getByRole('button', { name: '✨ Enhance' }))
+    await waitFor(() =>
+      expect(textarea.value).toBe('A sunlit orange tabby cat lounging on a warm oak windowsill, soft golden backlight.')
+    )
+    expect(enhancePrompt).toHaveBeenCalledTimes(1)
+    expect(window.imageCanvas.submit).not.toHaveBeenCalled()
+
+    const undoBtn = screen.getByRole('button', { name: '↶ Restore original' })
+    fireEvent.click(undoBtn)
+    expect(textarea.value).toBe('orange cat on sill')
+    expect(screen.queryByRole('button', { name: '↶ Restore original' })).toBeNull()
+  })
+
+  it('switches to Describe when prompt is empty with refs, restores to empty string, and warns on >4 refs & out-of-range ref numbers', async () => {
+    const enhancePrompt = vi.fn(async (input) => ({
+      requestId: input.requestId,
+      prompt: 'Detailed studio photograph of ceramic vessels on linen.',
+      mode: 'describe' as const,
+      providerId: 'zen-api',
+      modelId: 'glm-4.6v-flash',
+      managed: true,
+      durationMs: 90
+    }))
+    const fiveRefs = Array.from({ length: 5 }, (_, i) => `data:image/png;base64,ref${i + 1}`)
+    storedDrafts.set('image', {
+      selection: { id: 'draft-5' },
+      records: [
+        {
+          id: 'draft-5',
+          updatedAt: Date.now(),
+          value: { ...emptyDraft, providerId: 'a', modelId: 'gpt-image-2', prompt: '', references: fiveRefs }
+        }
+      ]
+    })
+    window.imageCanvas = {
+      ...window.imageCanvas!,
+      visionCatalog: managedVisionCatalog(),
+      enhancePrompt,
+      cancelEnhancePrompt: vi.fn(async () => undefined)
+    }
+
+    render(<Workbench />)
+    const textarea = (await screen.findByLabelText('Prompt')) as HTMLTextAreaElement
+    await waitFor(() => expect(textarea).not.toBeDisabled())
+
+    // Visible >4 refs hint and Describe label
+    expect(screen.getByText('Only the first 4 images will be referenced (5 total)')).toBeInTheDocument()
+    const describeBtn = screen.getByRole('button', { name: '✨ Describe' })
+    fireEvent.click(describeBtn)
+
+    await waitFor(() =>
+      expect(textarea.value).toBe('Detailed studio photograph of ceramic vessels on linen.')
+    )
+    expect(enhancePrompt.mock.calls[0][0].images).toHaveLength(4)
+
+    // Restore original empty string
+    fireEvent.click(screen.getByRole('button', { name: '↶ Restore original' }))
+    expect(textarea.value).toBe('')
+
+    // Mentioning Image 5 triggers out-of-range ref reminder
+    fireEvent.change(textarea, { target: { value: 'Combine Image 1 with Image 5 background' } })
+    expect(screen.getByText(/mentions Image 5 or later/i)).toBeInTheDocument()
+  })
+
+  it('cancels in-flight enhancement and discards stale results on tab switch or new draft, and keeps PromptEditorModal open during enhancing', async () => {
+    let resolveEnhance!: (value: any) => void
+    const enhancePrompt = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveEnhance = resolve
+        })
+    )
+    const cancelEnhancePrompt = vi.fn(async () => undefined)
+    window.imageCanvas = {
+      ...window.imageCanvas!,
+      visionCatalog: managedVisionCatalog(),
+      enhancePrompt,
+      cancelEnhancePrompt
+    }
+
+    const { rerender } = render(<Workbench active={true} />)
+    const textarea = (await screen.findByLabelText('Prompt')) as HTMLTextAreaElement
+    await waitFor(() => expect(textarea).not.toBeDisabled())
+    fireEvent.change(textarea, { target: { value: 'initial draft' } })
+
+    // Open PromptEditorModal and verify showModal is NOT re-invoked when enhancing toggles
+    const prevShowModal = HTMLDialogElement.prototype.showModal
+    const prevClose = HTMLDialogElement.prototype.close
+    const showModalSpy = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute('open', '')
+    })
+    const closeSpy = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute('open')
+    })
+    HTMLDialogElement.prototype.showModal = showModalSpy
+    HTMLDialogElement.prototype.close = closeSpy
+    try {
+      fireEvent.click(screen.getByRole('button', { name: /Expand/i }))
+      const dialog = await screen.findByRole('dialog')
+      expect(showModalSpy).toHaveBeenCalledTimes(1)
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '✨ Enhance' }))
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeInTheDocument())
+      expect(showModalSpy).toHaveBeenCalledTimes(1)
+      expect(closeSpy).not.toHaveBeenCalled()
+      expect(within(dialog).getByLabelText('Prompt')).toHaveAttribute('readonly')
+
+      // Switch tab (active -> false) cancels request and invalidates late response
+      rerender(<Workbench active={false} />)
+      expect(cancelEnhancePrompt).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        resolveEnhance({
+          requestId: enhancePrompt.mock.calls[0][0].requestId,
+          prompt: 'STALE RESULT SHOULD BE IGNORED',
+          mode: 'text2img',
+          providerId: 'zen-api',
+          modelId: 'glm-4.6v-flash',
+          managed: true,
+          durationMs: 50
+        })
+      })
+      expect(textarea.value).toBe('initial draft')
+    } finally {
+      HTMLDialogElement.prototype.showModal = prevShowModal
+      HTMLDialogElement.prototype.close = prevClose
+    }
+  })
+
+  it('requires inline confirmation for third-party vision models and caches managed disabled status until Recheck', async () => {
+    const enhancePrompt = vi.fn(async (input) => ({
+      requestId: input.requestId,
+      prompt: 'Third-party enhanced result.',
+      mode: 'text2img' as const,
+      providerId: 'zhipu',
+      modelId: 'glm-4.6v-flash',
+      managed: false,
+      durationMs: 80
+    }))
+    window.imageCanvas = {
+      ...window.imageCanvas!,
+      visionCatalog: vi.fn(async () => [
+        {
+          id: 'zhipu',
+          name: 'Zhipu Cloud',
+          visionModels: [{ id: 'glm-4.6v-flash', name: 'GLM-4.6V Flash', protocol: 'chat' as const }]
+        }
+      ]),
+      enhancePrompt,
+      cancelEnhancePrompt: vi.fn(async () => undefined)
+    }
+
+    const first = render(<Workbench />)
+    const textarea = (await screen.findByLabelText('Prompt')) as HTMLTextAreaElement
+    await waitFor(() => expect(textarea).not.toBeDisabled())
+    fireEvent.change(textarea, { target: { value: 'neon street' } })
+
+    fireEvent.click(screen.getByRole('button', { name: '✨ Enhance' }))
+    expect(await screen.findByText(/Zhipu Cloud.*glm-4\.6v-flash/)).toBeInTheDocument()
+    expect(enhancePrompt).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(textarea.value).toBe('Third-party enhanced result.'))
+    expect(enhancePrompt).toHaveBeenCalledWith(expect.objectContaining({ confirmThirdParty: true }))
+    first.unmount()
+
+    // Managed vision_service_disabled short-term cache + Recheck button
+    const managedEnhance = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('vision_service_disabled'))
+      .mockResolvedValueOnce({
+        requestId: 'rechecked',
+        prompt: 'Recovered managed prompt.',
+        mode: 'text2img' as const,
+        providerId: 'zen-api',
+        modelId: 'glm-4.6v-flash',
+        managed: true,
+        durationMs: 40
+      })
+    window.imageCanvas = {
+      ...window.imageCanvas!,
+      visionCatalog: managedVisionCatalog(),
+      enhancePrompt: managedEnhance,
+      cancelEnhancePrompt: vi.fn(async () => undefined)
+    }
+
+    render(<Workbench />)
+    const ta2 = (await screen.findByLabelText('Prompt')) as HTMLTextAreaElement
+    await waitFor(() => expect(ta2).not.toBeDisabled())
+    fireEvent.change(ta2, { target: { value: 'autumn forest' } })
+    fireEvent.click(screen.getByRole('button', { name: '✨ Enhance' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/disabled/i)
+    expect(screen.getByRole('button', { name: '✨ Enhance' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Recheck' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '✨ Enhance' })).not.toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: '✨ Enhance' }))
+    await waitFor(() => expect(ta2.value).toBe('Recovered managed prompt.'))
+  })
+
+  it('binds VideoWorkbench selection.duration & ratio_mode=source, and never leaks residual firstFrame in text_to_video mode', async () => {
+    const enhancePrompt = vi.fn(async (input) => ({
+      requestId: input.requestId,
+      prompt: 'Smooth cinematic tracking shot.',
+      mode: input.images?.length ? ('img2video' as const) : ('text2video' as const),
+      providerId: 'zen-api',
+      modelId: 'glm-4.6v-flash',
+      managed: true,
+      durationMs: 60
+    }))
+    window.imageCanvas = {
+      ...window.imageCanvas!,
+      visionCatalog: managedVisionCatalog(),
+      enhancePrompt,
+      cancelEnhancePrompt: vi.fn(async () => undefined)
+    }
+
+    const baseVideo = videoFixture()
+    const profile = {
+      ...baseVideo,
+      modes: {
+        ...baseVideo.modes,
+        image_to_video: {
+          ...baseVideo.modes.text_to_video,
+          inputs: { first_frame: { required: true, ratio_mode: 'source' as const } }
+        }
+      }
+    }
+    const videoBridge = mockVideoBridge({
+      catalog: vi.fn(async () => [
+        { id: 'p', name: 'P', models: [{ id: 'm', name: 'M', video: parseVideoProfile(profile) }] }
+      ]),
+      preview: vi.fn(async () => new Uint8Array([0])),
+      history: vi.fn(async () => [
+        {
+          id: 'vid-hist-1',
+          providerId: 'p',
+          modelId: 'm',
+          prompt: 'Long historical prompt '.repeat(10),
+          createdAt: new Date().toISOString(),
+          status: 'completed'
+        } as VideoTask
+      ])
+    })
+
+    // Seed draft with residual firstFrame while in image_to_video mode first
+    storedDrafts.set('video', {
+      selection: { id: 'vd-1' },
+      records: [
+        {
+          id: 'vd-1',
+          updatedAt: Date.now(),
+          value: {
+            ...emptyVideoDraft,
+            prompt: 'waves crashing',
+            firstFrame: 'data:image/png;base64,residual-frame',
+            selection: { mode: 'image_to_video', resolution: '1080p', duration: 7 }
+          }
+        }
+      ]
+    })
+
+    render(<VideoWorkbench active={true} />)
+    const vPrompt = (await screen.findByLabelText('Prompt')) as HTMLTextAreaElement
+    await waitFor(() => expect(vPrompt).not.toBeDisabled())
+
+    // 1. In image_to_video with ratio_mode=source -> sends firstFrame, aspectRatio='source', durationSeconds=7
+    fireEvent.click(screen.getByRole('button', { name: '✨ Enhance' }))
+    await waitFor(() => expect(vPrompt.value).toBe('Smooth cinematic tracking shot.'))
+    expect(enhancePrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        media: 'video',
+        aspectRatio: 'source',
+        durationSeconds: 7,
+        images: ['data:image/png;base64,residual-frame']
+      })
+    )
+    expect(videoBridge.submit).not.toHaveBeenCalled()
+
+    // 2. Switch to text_to_video -> residual firstFrame MUST NOT be sent!
+    fireEvent.click(screen.getByRole('button', { name: 'Text to video' }))
+    fireEvent.change(vPrompt, { target: { value: 'mountain drone' } })
+    fireEvent.click(screen.getByRole('button', { name: '✨ Enhance' }))
+    await waitFor(() => expect(enhancePrompt).toHaveBeenCalledTimes(2))
+    expect(enhancePrompt.mock.calls[1][0].images).toBeUndefined()
+
+    // 3. Historical read-only PromptEditorModal does NOT render enhance controls
+    fireEvent.click(screen.getByRole('button', { name: /Recent videos/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Long historical prompt/i }))
+    const viewBtn = await screen.findByRole('button', { name: 'View full prompt' })
+    fireEvent.click(viewBtn)
+    const roDialog = await screen.findByRole('dialog', { hidden: true })
+    expect(within(roDialog).queryByRole('button', { name: '✨ Enhance' })).toBeNull()
+  })
+})

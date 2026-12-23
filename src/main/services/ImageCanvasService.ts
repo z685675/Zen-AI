@@ -47,6 +47,11 @@ import { ImageCanvasTaskStore } from './imageCanvas/TaskStore'
 import { videoCatalog, videoProvider } from './imageCanvas/videoCatalog'
 import { VideoTasks } from './imageCanvas/VideoTasks'
 import { VisionElementDetector } from './imageCanvas/vision/elementDetector'
+import {
+  normalizeEnhanceLanguage,
+  validateEnhanceRequestId,
+  VisionPromptEnhancer
+} from './imageCanvas/vision/promptEnhancer'
 import { pendingAvailability } from './ModelAvailabilityService'
 import { routeManagedFetch } from './modelTransport/apiFetch'
 
@@ -77,6 +82,7 @@ export class ImageCanvasService {
   )
   private readonly apiRequest = routeManagedFetch(this.downloadFetch)
   private readonly vision = new VisionElementDetector(this.apiRequest)
+  private readonly promptEnhancer = new VisionPromptEnhancer(this.apiRequest)
   private readonly request: ImageFetch = (input, init) => {
     if (init?.publicImageResult) {
       if (typeof input !== 'string' && !(input instanceof URL)) throw new Error('invalid_result_url')
@@ -124,6 +130,12 @@ export class ImageCanvasService {
         throw new Error('vision_invalid_request')
       }
       this.vision.cancel(requestId?.trim())
+    })
+    handle(channels.enhancePrompt, (input: unknown) =>
+      this.promptEnhancer.enhance(this.providers, input, normalizeEnhanceLanguage(this.language))
+    )
+    handle(channels.cancelEnhancePrompt, (requestId: unknown) => {
+      this.promptEnhancer.cancel(validateEnhanceRequestId(requestId))
     })
     handle(channels.submit, async (input: ImageCanvasRequest) => {
       const provider = await this.readyProvider(input?.providerId)
@@ -243,6 +255,7 @@ export class ImageCanvasService {
     }
     ipcMain.on(channels.flushed, acknowledgeFlush)
     window.once('closed', () => {
+      this.promptEnhancer.cancelAll()
       ipcMain.off(channels.flushed, acknowledgeFlush)
       this.resolveFlush?.()
       this.view?.webContents.close()
@@ -409,6 +422,7 @@ export class ImageCanvasService {
     }))
     this.catalogs.clear()
     this.vision.clearCache()
+    this.promptEnhancer.cancelAll()
     try {
       if (videos || this.providers.some((provider) => provider.videoModels?.length))
         this.videoStore().resume(this.providers)
@@ -503,6 +517,7 @@ export class ImageCanvasService {
 
   async close(): Promise<void> {
     this.vision.cancel()
+    this.promptEnhancer.cancelAll()
     if (this.closing) return this.closing
     const view = this.view
     if (!view) return

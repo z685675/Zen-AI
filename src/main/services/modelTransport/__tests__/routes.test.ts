@@ -858,4 +858,29 @@ describe('independent business failure confirmation', () => {
       expect(new URL(String(send.mock.calls.at(-1)?.[0])).origin).toBe(L1)
     })
   })
+
+  it('routes POST /v1/vision/enhance-prompt and preserves route health on gateway 503 with X-Oneapi-Request-Id', async () => {
+    const s = setup()
+    const enhanceUrl = CF + '/v1/vision/enhance-prompt'
+
+    // 1. POST /v1/vision/enhance-prompt is routed to healthy direct origin
+    s.send.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 'vision_service_disabled' } }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json', 'x-oneapi-request-id': '20261223091200abcdef12' }
+      })
+    )
+    const res503 = await s.router.fetch(enhanceUrl, { method: 'POST', body: '{}' }, s.send)
+    expect(res503.status).toBe(503)
+    expect(s.send.mock.calls[0][0]).toBe(IP + '/v1/vision/enhance-prompt')
+
+    // 2. Gateway 503 with X-Oneapi-Request-Id must NOT mark the direct route unhealthy
+    await s.router.fetch(enhanceUrl, { method: 'POST', body: '{}' }, s.send)
+    expect(s.send.mock.calls[1][0]).toBe(IP + '/v1/vision/enhance-prompt')
+    expect(s.check).toHaveBeenCalledOnce()
+
+    // 3. GET /v1/vision/enhance-prompt is NOT in the POST-only whitelist -> passes through untouched
+    await s.router.fetch(enhanceUrl, { method: 'GET' }, s.send)
+    expect(s.send.mock.calls[2][0]).toBe(enhanceUrl)
+  })
 })

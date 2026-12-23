@@ -44,14 +44,32 @@ app.whenReady().then(async () => {
   let calls=0
   let videoCalls=0
   let visionCalls=0
+  let enhanceCalls=0
   const variants=await Promise.all(['#f7c673','#84c3ea'].map(color=>sharp(image).composite([{input:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640"><circle cx="690" cy="190" r="90" fill="'+color+'"/><path d="M0 480L260 220 510 480" fill="'+color+'"/></svg>')}]).png().toBuffer()))
   server=createServer((req,res)=>{
+   if(req.headers.authorization==='Bearer offline-test-key' && req.url==='/v1/vision/enhance-prompt' && req.method==='POST'){
+    const chunks=[];
+    req.on('data',chunk=>chunks.push(chunk));
+    req.on('end',()=>{
+     enhanceCalls++;
+     res.setHeader('Content-Type','application/json');
+     res.end(JSON.stringify({prompt:'一只在阳光温暖的木质窗台上慵懒打盹的橘猫，柔和逆光勾勒金色绒毛，浅景深电影质感。',mode:'text2img',model:'qwen3-vl-plus',duration_ms:42}))
+    });
+    return
+   }
    if(req.headers.authorization==='Bearer offline-test-key' && req.url==='/v1/chat/completions' && req.method==='POST'){
     const chunks=[];
     req.on('data',chunk=>chunks.push(chunk));
     req.on('end',()=>{
      const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
      if(body.model!=='qwen3-vl-plus'||body.enable_thinking!==false||req.headers['x-image-studio']){res.writeHead(400).end();return}
+     const sysText=String(body.messages?.[0]?.content||'');
+     if(sysText.includes('visual prompt enhancement assistant')){
+      enhanceCalls++;
+      res.setHeader('Content-Type','application/json');
+      res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({prompt:'一只在阳光温暖的木质窗台上慵懒打盹的橘猫，柔和逆光勾勒金色绒毛，浅景深电影质感。'})}}]}))
+      return
+     }
      visionCalls++;
      res.setHeader('Content-Type','application/json');
      res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({elements:[{label:'太阳',category:'lighting',description:'右上角圆日',box:{x1:610,y1:140,x2:820,y2:450}},{label:'远山',category:'background',description:'蓝色山脉',box:{x1:40,y1:340,x2:540,y2:820}}]})}}]}))
@@ -447,6 +465,20 @@ app.whenReady().then(async () => {
    if((await service.store().history()).length!==historyBefore||calls!==9)throw Error('new_image_changed_tasks')
    await capture('image-workbench-new-image')
    process.stdout.write('PASS: new image clears canvas, references and comparisons, preserves provider and history, stays blank after polling, and creates no generation request\\n')
+   // Phase 3 prompt enhancement smoke: enhance -> verify zero generation POSTs -> capture -> restore original
+   const callsBeforeEnhance=calls
+   await run('(()=>{const el=document.querySelector("#image-prompt");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,"橘猫在窗台");el.dispatchEvent(new Event("input",{bubbles:true}))})()')
+   await waitFor('document.querySelector("#image-prompt").value === "橘猫在窗台"')
+   await clickText('✨ 智能扩写')
+   await waitFor('!![...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="确认继续")')
+   await clickText('确认继续')
+   await waitFor('document.querySelector("#image-prompt").value.includes("柔和逆光勾勒金色绒毛") && !!document.querySelector(".prompt-undo-btn")')
+   if(enhanceCalls!==1||calls!==callsBeforeEnhance)throw Error('prompt_enhance_smoke_count:enhance='+enhanceCalls+':calls='+calls)
+   await capture('image-workbench-prompt-enhance')
+   await run('document.querySelector(".prompt-undo-btn").click()')
+   await waitFor('document.querySelector("#image-prompt").value === "橘猫在窗台" && !document.querySelector(".prompt-undo-btn")')
+   if(calls!==callsBeforeEnhance)throw Error('prompt_enhance_undo_triggered_generation:'+calls)
+   process.stdout.write('PASS: prompt enhancement updates prompt, restores original via undo, and triggers 0 generation POSTs\\n')
   }
   const blocked=await service.view.webContents.executeJavaScript('fetch("http://127.0.0.1:'+server.address().port+'/forbidden").then(()=>false,()=>true)')
   if(!blocked)throw Error('page_network_not_blocked')

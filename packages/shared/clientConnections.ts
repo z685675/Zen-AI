@@ -143,7 +143,8 @@ export function isRoutableApiRequest(value: string, method = 'GET'): boolean {
     if (
       u.pathname === '/v1/web-search' ||
       u.pathname === '/v1/audio/transcribe' ||
-      u.pathname === '/v1/vision/elements'
+      u.pathname === '/v1/vision/elements' ||
+      u.pathname === '/v1/vision/enhance-prompt'
     )
       return verb === 'POST'
     if (

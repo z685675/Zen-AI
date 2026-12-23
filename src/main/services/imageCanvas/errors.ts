@@ -114,18 +114,22 @@ const codes = new Set([
   'video_too_large',
   'vision_analysis_failed',
   'vision_empty_response',
+  'vision_enhance_failed',
   'vision_file_too_large',
   'vision_invalid_request',
   'vision_model_unavailable',
   'vision_network_error',
   'vision_no_elements',
+  'vision_prompt_too_long',
+  'vision_rate_limited',
   'vision_refused',
   'vision_request_cancelled',
   'vision_request_timeout',
   'vision_response_invalid',
   'vision_response_too_large',
   'vision_service_disabled',
-  'vision_service_not_configured'
+  'vision_service_not_configured',
+  'vision_third_party_confirmation_required'
 ])
 
 export function canvasErrorCode(error: unknown, fallback = 'canvas_operation_failed'): string {

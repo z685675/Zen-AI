@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import type { WorkbenchDraft } from '../draft'
 import { dimensionKey, orderedImageDimensions } from '../imageDimensions'
+import type { PromptEnhancementController } from '../usePromptEnhancement'
 import { FieldSelect } from './FieldSelect'
 import { RatioResolutionPicker } from './RatioResolutionPicker'
 
@@ -30,6 +31,7 @@ type Props = {
   onRestoreLastSubmitted?: () => void
   onClearReferences?: () => void
   onReferencesModified?: () => void
+  enhancement?: PromptEnhancementController
 }
 export function CreationComposer({
   draft,
@@ -53,7 +55,8 @@ export function CreationComposer({
   lastSubmittedRefCount,
   onRestoreLastSubmitted,
   onClearReferences,
-  onReferencesModified
+  onReferencesModified,
+  enhancement
 }: Props) {
   const { t } = useTranslation()
   const [comparisonOpen, setComparisonOpen] = useState(false)
@@ -182,26 +185,116 @@ export function CreationComposer({
       <div className="field prompt-field">
         <div className="prompt-header">
           <label htmlFor="image-prompt">{t('prompt')}</label>
-          <button
-            type="button"
-            className={`prompt-expand-btn${draft.prompt.length > 90 || draft.prompt.includes('\n') ? ' emphasized' : ''}`}
-            title={t('expandPrompt')}
-            disabled={!hydrated}
-            onClick={() => setPromptEditorOpen(true)}>
-            <span aria-hidden="true">⤢</span>
-            <span>{t('expandPrompt')}</span>
-          </button>
+          <div className="prompt-header-actions">
+            {enhancement && (
+              <>
+                {enhancement.canUndo && !enhancement.enhancing && (
+                  <button type="button" className="prompt-undo-btn" onClick={enhancement.undo}>
+                    {t('promptEnhance.undoButton')}
+                  </button>
+                )}
+                {enhancement.enhancing ? (
+                  <button
+                    type="button"
+                    className="prompt-enhance-btn enhancing"
+                    title={enhancement.cancelTooltip}
+                    onClick={enhancement.cancel}>
+                    {t('promptEnhance.cancelButton')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="prompt-enhance-btn"
+                    disabled={!enhancement.canEnhance}
+                    title={enhancement.unavailableHint || undefined}
+                    onClick={enhancement.trigger}>
+                    {enhancement.buttonLabel}
+                  </button>
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              className={`prompt-expand-btn${draft.prompt.length > 90 || draft.prompt.includes('\n') ? ' emphasized' : ''}`}
+              title={t('expandPrompt')}
+              disabled={!hydrated}
+              onClick={() => setPromptEditorOpen(true)}>
+              <span aria-hidden="true">⤢</span>
+              <span>{t('expandPrompt')}</span>
+            </button>
+          </div>
         </div>
+        {enhancement && (
+          <>
+            {enhancement.overflowRefCount > 0 && (
+              <small className="prompt-enhance-hint">
+                {t('promptEnhance.overflowRefsHint', { count: enhancement.overflowRefCount })}
+              </small>
+            )}
+            {enhancement.outOfRangeRefHint && (
+              <small className="prompt-enhance-hint">{t('promptEnhance.outOfRangeRefHint')}</small>
+            )}
+            {enhancement.unavailableHint && !enhancement.error && (
+              <div className="prompt-enhance-bar" role="status">
+                <span>{enhancement.unavailableHint}</span>
+                {enhancement.canRecheck && (
+                  <div className="prompt-enhance-bar-actions">
+                    <button type="button" onClick={enhancement.recheck}>
+                      {t('promptEnhance.recheckButton')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {enhancement.pendingThirdPartyConfirm && (
+              <div className="prompt-enhance-bar" role="status">
+                <span>
+                  {t('promptEnhance.thirdPartyConfirm', {
+                    provider: enhancement.pendingThirdPartyConfirm.providerName,
+                    model: enhancement.pendingThirdPartyConfirm.modelId
+                  })}
+                </span>
+                <div className="prompt-enhance-bar-actions">
+                  <button type="button" className="primary" onClick={enhancement.confirmThirdParty}>
+                    {t('promptEnhance.thirdPartyConfirmAction')}
+                  </button>
+                  <button type="button" onClick={enhancement.dismissThirdParty}>
+                    {t('promptEnhance.thirdPartyCancelAction')}
+                  </button>
+                </div>
+              </div>
+            )}
+            {enhancement.error && (
+              <div className="prompt-enhance-bar error" role="alert">
+                <span>{enhancement.error}</span>
+                {enhancement.canRecheck && (
+                  <div className="prompt-enhance-bar-actions">
+                    <button type="button" onClick={enhancement.recheck}>
+                      {t('promptEnhance.recheckButton')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
         <textarea
           id="image-prompt"
           ref={promptInput}
+          className={enhancement?.justEnhanced ? 'prompt-just-enhanced' : undefined}
           value={draft.prompt}
           disabled={!hydrated}
+          readOnly={Boolean(enhancement?.enhancing)}
           maxLength={32000}
           placeholder={t('promptPlaceholder')}
-          onChange={(event) => setDraft((current) => ({ ...current, prompt: event.target.value }))}
+          onChange={(event) => {
+            if (enhancement?.enhancing) return
+            enhancement?.onManualPromptEdit()
+            setDraft((current) => ({ ...current, prompt: event.target.value }))
+          }}
           onKeyDown={(event) => {
             if (
+              !enhancement?.enhancing &&
               (event.ctrlKey || event.metaKey) &&
               event.key === 'Enter' &&
               !event.nativeEvent.isComposing &&
@@ -355,7 +448,7 @@ export function CreationComposer({
         type="button"
         className="primary generate"
         aria-keyshortcuts="Control+Enter Meta+Enter"
-        disabled={!valid}
+        disabled={!valid || Boolean(enhancement?.enhancing)}
         onClick={() => void generate()}>
         {submitLabel}
       </button>

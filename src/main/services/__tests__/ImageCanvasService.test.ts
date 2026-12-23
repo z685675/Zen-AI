@@ -285,4 +285,114 @@ describe('bundled canvas isolation', () => {
 
     await service.close()
   })
+
+  it('enforces sender/frame auth, requestId validation, duplicate rejection, and cross-workbench cancel isolation for prompt enhancement', async () => {
+    const { net } = await import('electron')
+    const fetchMock = vi.mocked(net.fetch)
+    fetchMock.mockReset()
+
+    const host = {
+      once: vi.fn(),
+      isDestroyed: () => false,
+      webContents: { getZoomFactor: () => 1 },
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() }
+    }
+    const service = new ImageCanvasService(host as unknown as BrowserWindow)
+    const directProvider = {
+      id: 'zhipu-test',
+      name: 'Zhipu Test',
+      apiHost: 'https://open.bigmodel.cn/api/paas/v4',
+      apiKey: 'sk-test-zhipu',
+      models: [],
+      visionModels: [{ id: 'glm-4.6v-flash', name: 'GLM-4.6V Flash', protocol: 'chat' as const }]
+    }
+    expect(
+      await service.open({ providers: [directProvider], bounds: { x: 0, y: 0, width: 640, height: 480 } })
+    ).toEqual({ ok: true })
+    const view = mocks.views.at(-1)
+    const sender = { sender: view.webContents, senderFrame: view.webContents.mainFrame }
+
+    const enhanceHandler = mocks.handlers.get(channels.enhancePrompt)!
+    const cancelEnhanceHandler = mocks.handlers.get(channels.cancelEnhancePrompt)!
+
+    // Unauthorized sender & sub-frame must be rejected
+    for (const invoke of [enhanceHandler, cancelEnhanceHandler]) {
+      expect(() => invoke({ ...sender, senderFrame: {} }, {})).toThrow('invalid_canvas_sender')
+      expect(() => invoke({ ...sender, sender: {} }, {})).toThrow('invalid_canvas_sender')
+    }
+
+    // Missing / invalid requestId rejected
+    await expect(enhanceHandler(sender, { media: 'image', prompt: 'cat' })).rejects.toThrow('vision_invalid_request')
+    await expect(
+      enhanceHandler(sender, { requestId: 'bad id with spaces', media: 'image', prompt: 'cat' })
+    ).rejects.toThrow('vision_invalid_request')
+    expect(() => cancelEnhanceHandler(sender, undefined)).toThrow('vision_invalid_request')
+    expect(() => cancelEnhanceHandler(sender, '')).toThrow('vision_invalid_request')
+
+    // Start two concurrent requests (A from image workbench, B from video workbench)
+    const resolvers: Array<(res: Response) => void> = []
+    fetchMock.mockImplementation(
+      (_url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          resolvers.push(resolve)
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              reject(new DOMException('aborted', 'AbortError'))
+            },
+            { once: true }
+          )
+        })
+    )
+
+    const reqA = enhanceHandler(sender, {
+      requestId: 'req-image-a',
+      media: 'image',
+      prompt: 'orange cat',
+      confirmThirdParty: true
+    })
+    await vi.waitFor(() => {
+      expect(resolvers.length).toBe(1)
+    })
+
+    // Duplicate in-flight requestId must be rejected
+    await expect(
+      enhanceHandler(sender, {
+        requestId: 'req-image-a',
+        media: 'image',
+        prompt: 'duplicate',
+        confirmThirdParty: true
+      })
+    ).rejects.toThrow('request_id_conflict')
+
+    const reqB = enhanceHandler(sender, {
+      requestId: 'req-video-b',
+      media: 'video',
+      prompt: 'ocean waves',
+      durationSeconds: 5,
+      confirmThirdParty: true
+    })
+    await vi.waitFor(() => {
+      expect(resolvers.length).toBe(2)
+    })
+
+    // Cancelling A must NOT affect B
+    cancelEnhanceHandler(sender, 'req-image-a')
+    await expect(reqA).rejects.toThrow('vision_request_cancelled')
+
+    resolvers[1](
+      new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: '{"prompt":"Smooth aerial glide over ocean waves."}' } }]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+    const resB = await reqB
+    expect(resB.requestId).toBe('req-video-b')
+    expect(resB.mode).toBe('text2video')
+    expect(resB.prompt).toBe('Smooth aerial glide over ocean waves.')
+
+    await service.close()
+  })
 })

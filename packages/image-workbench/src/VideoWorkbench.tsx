@@ -1,5 +1,6 @@
 import './videoWorkbench.css'
 
+import type { ImageCanvasVisionCatalog } from '@shared/config/imageCanvas'
 import {
   type VideoBridge,
   type VideoCatalog,
@@ -18,6 +19,7 @@ import { emptyVideoDraft, type VideoDraft } from './draft'
 import { DraftHistoryItem } from './DraftHistoryItem'
 import { PromptEditorModal } from './PromptEditorModal'
 import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
+import { usePromptEnhancement } from './usePromptEnhancement'
 import { resolveSelection, VideoOptions } from './VideoOptions'
 
 declare global {
@@ -52,6 +54,32 @@ function statusLabel(task: VideoTask) {
 
 const hasVideoDraft = ({ prompt, firstFrame }: VideoDraft) => !!prompt.trim() || !!firstFrame
 
+function validEnhanceAspectRatio(raw?: string): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  const lower = trimmed.toLowerCase()
+  if (lower === 'auto' || lower === 'source') return lower
+  const colon = /^(\d{1,2}):(\d{1,2})$/.exec(trimmed)
+  if (colon) {
+    const w = Number(colon[1])
+    const h = Number(colon[2])
+    if (w >= 1 && w <= 99 && h >= 1 && h <= 99 && Math.max(w, h) <= Math.min(w, h) * 8) {
+      return `${w}:${h}`
+    }
+    return undefined
+  }
+  const times = /^(\d{2,4})x(\d{2,4})$/i.exec(trimmed)
+  if (times) {
+    const w = Number(times[1])
+    const h = Number(times[2])
+    if (w >= 64 && w <= 8192 && h >= 64 && h <= 8192) {
+      return `${w}x${h}`
+    }
+  }
+  return undefined
+}
+
 export function VideoWorkbench({
   active,
   incomingFrame,
@@ -64,6 +92,9 @@ export function VideoWorkbench({
   const { t, i18n } = useTranslation()
   const bridge = window.videoWorkbench
   const [catalog, setCatalog] = useState<VideoCatalog>([])
+  const [visionCatalog, setVisionCatalog] = useState<ImageCanvasVisionCatalog>([])
+  const [visionCatalogLoaded, setVisionCatalogLoaded] = useState(false)
+  const [draftSessionCounter, setDraftSessionCounter] = useState(0)
   const [revision, setRevision] = useState(0)
   const [loadingCatalog, setLoadingCatalog] = useState(true)
   const pendingDrafts = useRef(new Map<string, VideoDraft>())
@@ -141,6 +172,7 @@ export function VideoWorkbench({
     onFrameReceived?.()
   }, [hydrated, incomingFrame, onFrameReceived, setDraft])
   useWorkbenchFlush(async () => {
+    enhancement.cancel()
     await upload.current
     await flushDraft()
   })
@@ -189,6 +221,59 @@ export function VideoWorkbench({
     (task.status === 'uncertain' || (task.status === 'failed' && task.error === 'video_http_400') || previewFailed)
   const duration = seconds ? Number(seconds) : undefined
   const size = !video && (width || height) ? `${width}x${height}` : undefined
+  const rawEnhanceDuration = selection?.duration ?? duration
+  const enhanceDuration =
+    typeof rawEnhanceDuration === 'number' &&
+    Number.isInteger(rawEnhanceDuration) &&
+    rawEnhanceDuration >= 1 &&
+    rawEnhanceDuration <= 30
+      ? rawEnhanceDuration
+      : undefined
+  const activeVideoSpec = selection && video?.available ? video.modes[selection.mode] : undefined
+  const enhanceAspectRatio =
+    activeVideoSpec?.inputs?.first_frame?.ratio_mode === 'source'
+      ? 'source'
+      : validEnhanceAspectRatio(selection?.ratio ?? size)
+  const canSendFirstFrameForEnhance =
+    Boolean(firstFrame) &&
+    (selection?.mode === 'image_to_video' ||
+      (!video && !blocked && !loadingCatalog && catalog.length > 0 && draft.selection?.mode !== 'text_to_video'))
+  const enhanceImages = useMemo(
+    () => (canSendFirstFrameForEnhance ? [firstFrame] : []),
+    [canSendFirstFrameForEnhance, firstFrame]
+  )
+  const enhanceContextFingerprint = useMemo(
+    () =>
+      JSON.stringify([
+        'video',
+        model?.key ?? '',
+        selection?.mode ?? '',
+        enhanceAspectRatio ?? '',
+        enhanceDuration ?? '',
+        enhanceImages[0] ? `${enhanceImages[0].length}:${enhanceImages[0].slice(-24)}` : ''
+      ]),
+    [model?.key, selection?.mode, enhanceAspectRatio, enhanceDuration, enhanceImages]
+  )
+  const applyEnhancedPrompt = useCallback(
+    (nextPrompt: string) => {
+      setDraft((current) => ({ ...current, prompt: nextPrompt }))
+    },
+    [setDraft]
+  )
+  const enhancement = usePromptEnhancement({
+    media: 'video',
+    active,
+    hydrated,
+    prompt,
+    images: enhanceImages,
+    aspectRatio: enhanceAspectRatio,
+    durationSeconds: enhanceDuration,
+    draftSessionKey: `${activeDraft ?? ''}:${draftSessionCounter}`,
+    contextFingerprint: enhanceContextFingerprint,
+    visionCatalog,
+    visionCatalogLoaded,
+    onApplyPrompt: applyEnhancedPrompt
+  })
   const validParameters =
     !loadingCatalog &&
     !blocked &&
@@ -212,6 +297,25 @@ export function VideoWorkbench({
   useEffect(() => {
     if (!active) player.current?.pause()
   }, [active])
+
+  useEffect(() => {
+    if (!active) return
+    const imageBridge = window.imageCanvas
+    if (!imageBridge?.visionCatalog) return
+    let cancelled = false
+    void imageBridge
+      .visionCatalog()
+      .then((items) => {
+        if (!cancelled) {
+          setVisionCatalog(items)
+          setVisionCatalogLoaded(true)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [active, revision])
 
   useEffect(() => {
     if (!bridge || !active) return
@@ -308,6 +412,8 @@ export function VideoWorkbench({
   }
   const reset = () => {
     if (!hydrated || submitting.current || reading) return
+    enhancement.invalidate()
+    setDraftSessionCounter((n) => n + 1)
     selectDraft({ ...draft, prompt: '', firstFrame: '' })
     setSelected('')
     setConfirmDelete(false)
@@ -315,6 +421,8 @@ export function VideoWorkbench({
   }
   const openDraft = (item: (typeof drafts)[number]) => {
     if (reading || submitting.current) return
+    enhancement.invalidate()
+    setDraftSessionCounter((n) => n + 1)
     selectDraft(item.value, item.id)
     setSelected('')
     setConfirmDelete(false)
@@ -368,6 +476,7 @@ export function VideoWorkbench({
                 disabled={!hydrated || !options.length}
                 onChange={(event) => {
                   const key = event.target.value
+                  enhancement.invalidate()
                   setError('')
                   setLoadingCatalog(true)
                   setDraft((current) => ({
@@ -641,7 +750,17 @@ export function VideoWorkbench({
           }}
           onSubmit={(event) => {
             event.preventDefault()
-            if (!hydrated || !model || !prompt.trim() || !validParameters || reading || action.current) return
+            if (
+              !hydrated ||
+              !model ||
+              !prompt.trim() ||
+              !validParameters ||
+              reading ||
+              action.current ||
+              enhancement.enhancing
+            )
+              return
+            enhancement.invalidate()
             submitting.current = true
             void perform(async (api) => {
               const task = await api.submit({
@@ -729,23 +848,96 @@ export function VideoWorkbench({
           )}
           <div className="prompt-header">
             <label htmlFor="video-prompt">{t('prompt')}</label>
-            <button
-              type="button"
-              className={`prompt-expand-btn${prompt.length > 90 || prompt.includes('\n') ? ' emphasized' : ''}`}
-              title={t('expandPrompt')}
-              disabled={!hydrated}
-              onClick={() => setPromptEditorOpen(true)}>
-              <span aria-hidden="true">⤢</span>
-              <span>{t('expandPrompt')}</span>
-            </button>
+            <div className="prompt-header-actions">
+              {enhancement.canUndo && !enhancement.enhancing && (
+                <button type="button" className="prompt-undo-btn" onClick={enhancement.undo}>
+                  {t('promptEnhance.undoButton')}
+                </button>
+              )}
+              {enhancement.enhancing ? (
+                <button
+                  type="button"
+                  className="prompt-enhance-btn enhancing"
+                  title={enhancement.cancelTooltip}
+                  onClick={enhancement.cancel}>
+                  {t('promptEnhance.cancelButton')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="prompt-enhance-btn"
+                  disabled={!enhancement.canEnhance}
+                  title={enhancement.unavailableHint || undefined}
+                  onClick={enhancement.trigger}>
+                  {enhancement.buttonLabel}
+                </button>
+              )}
+              <button
+                type="button"
+                className={`prompt-expand-btn${prompt.length > 90 || prompt.includes('\n') ? ' emphasized' : ''}`}
+                title={t('expandPrompt')}
+                disabled={!hydrated}
+                onClick={() => setPromptEditorOpen(true)}>
+                <span aria-hidden="true">⤢</span>
+                <span>{t('expandPrompt')}</span>
+              </button>
+            </div>
           </div>
+          {enhancement.unavailableHint && !enhancement.error && (
+            <div className="prompt-enhance-bar" role="status">
+              <span>{enhancement.unavailableHint}</span>
+              {enhancement.canRecheck && (
+                <div className="prompt-enhance-bar-actions">
+                  <button type="button" onClick={enhancement.recheck}>
+                    {t('promptEnhance.recheckButton')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {enhancement.pendingThirdPartyConfirm && (
+            <div className="prompt-enhance-bar" role="status">
+              <span>
+                {t('promptEnhance.thirdPartyConfirm', {
+                  provider: enhancement.pendingThirdPartyConfirm.providerName,
+                  model: enhancement.pendingThirdPartyConfirm.modelId
+                })}
+              </span>
+              <div className="prompt-enhance-bar-actions">
+                <button type="button" className="primary" onClick={enhancement.confirmThirdParty}>
+                  {t('promptEnhance.thirdPartyConfirmAction')}
+                </button>
+                <button type="button" onClick={enhancement.dismissThirdParty}>
+                  {t('promptEnhance.thirdPartyCancelAction')}
+                </button>
+              </div>
+            </div>
+          )}
+          {enhancement.error && (
+            <div className="prompt-enhance-bar error" role="alert">
+              <span>{enhancement.error}</span>
+              {enhancement.canRecheck && (
+                <div className="prompt-enhance-bar-actions">
+                  <button type="button" onClick={enhancement.recheck}>
+                    {t('promptEnhance.recheckButton')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           <textarea
             id="video-prompt"
             rows={4}
             maxLength={5000}
+            className={enhancement.justEnhanced ? 'prompt-just-enhanced' : undefined}
             value={prompt}
             disabled={!hydrated}
-            onChange={(event) => setPrompt(event.target.value)}
+            readOnly={enhancement.enhancing}
+            onChange={(event) => {
+              if (enhancement.enhancing) return
+              enhancement.onManualPromptEdit()
+              setPrompt(event.target.value)
+            }}
             placeholder={t('video.promptPlaceholder')}
           />
           {!video && !blocked && (
@@ -848,7 +1040,16 @@ export function VideoWorkbench({
           <button
             className="primary video-submit"
             type="submit"
-            disabled={!hydrated || busy || reading || !bridge || !model || !prompt.trim() || !validParameters}>
+            disabled={
+              !hydrated ||
+              busy ||
+              reading ||
+              enhancement.enhancing ||
+              !bridge ||
+              !model ||
+              !prompt.trim() ||
+              !validParameters
+            }>
             {t('video.generate')}
           </button>
         </form>
@@ -858,7 +1059,12 @@ export function VideoWorkbench({
           value={prompt}
           maxLength={5000}
           placeholder={t('video.promptPlaceholder')}
-          onChange={setPrompt}
+          enhancing={enhancement.enhancing}
+          enhancement={enhancement}
+          onChange={(value) => {
+            enhancement.onManualPromptEdit()
+            setPrompt(value)
+          }}
           onClose={() => setPromptEditorOpen(false)}
         />
       )}

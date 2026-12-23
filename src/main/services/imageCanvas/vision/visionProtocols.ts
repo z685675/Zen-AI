@@ -14,12 +14,13 @@ export const VISION_ANALYSIS_VERSION = 2
 
 export type VisionProtocolCapability = {
   protocol: ImageCanvasVisionProtocol
-  thinkingMode: 'omit' | 'enable-thinking-false'
+  thinkingMode: 'omit' | 'enable-thinking-false' | 'thinking-disabled'
   outputFormat: 'prompt-only' | 'native-json'
   maxTokens: number
 }
 
 const QWEN3_VL_REGEX = /(?:^|\/)qwen3-vl(?:[-_.]|$)/i
+const ZHIPU_GLM4V_THINKING_REGEX = /(?:^|\/)glm-4\.[56]v/i
 
 export function resolveVisionCapability(
   protocol: ImageCanvasVisionProtocol,
@@ -33,10 +34,19 @@ export function resolveVisionCapability(
       maxTokens: 2048
     }
   }
-  if (QWEN3_VL_REGEX.test(modelId.trim())) {
+  const trimmed = modelId.trim()
+  if (QWEN3_VL_REGEX.test(trimmed)) {
     return {
       protocol: 'chat',
       thinkingMode: 'enable-thinking-false',
+      outputFormat: 'prompt-only',
+      maxTokens: 2048
+    }
+  }
+  if (ZHIPU_GLM4V_THINKING_REGEX.test(trimmed)) {
+    return {
+      protocol: 'chat',
+      thinkingMode: 'thinking-disabled',
       outputFormat: 'prompt-only',
       maxTokens: 2048
     }
@@ -154,6 +164,8 @@ export function buildVisionRequest(
   }
   if (capability.thinkingMode === 'enable-thinking-false') {
     body.enable_thinking = false
+  } else if (capability.thinkingMode === 'thinking-disabled') {
+    body.thinking = { type: 'disabled' }
   }
   return {
     url,

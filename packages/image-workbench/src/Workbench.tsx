@@ -5,7 +5,8 @@ import type {
   ImageCanvasCatalog,
   ImageCanvasModel,
   ImageCanvasModelConfiguration,
-  ImageCanvasTask
+  ImageCanvasTask,
+  ImageCanvasVisionCatalog
 } from '@shared/config/imageCanvas'
 import { imageCanvasProtocols, MAX_IMAGE_REFERENCES } from '@shared/config/imageCanvas'
 import { defaultImageCapabilities, validateImageCapabilities } from '@shared/config/imageCapabilities'
@@ -27,6 +28,7 @@ import { ImageViewerModal } from './ImageViewerModal'
 import { PromptEditorModal } from './PromptEditorModal'
 import { TaskDiagnostics } from './TaskDiagnostics'
 import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
+import { usePromptEnhancement } from './usePromptEnhancement'
 import { writeWorkbench } from './workbenchDatabase'
 
 declare global {
@@ -247,6 +249,9 @@ export default function Workbench({
   const { t, i18n } = useTranslation()
   const bridge = window.imageCanvas
   const [catalog, setCatalog] = useState<ImageCanvasCatalog>([])
+  const [visionCatalog, setVisionCatalog] = useState<ImageCanvasVisionCatalog>([])
+  const [visionCatalogLoaded, setVisionCatalogLoaded] = useState(false)
+  const [draftSessionCounter, setDraftSessionCounter] = useState(0)
   const [tasks, setTasks] = useState<ImageCanvasTask[]>([])
   // Undefined selects the latest task on entry; an empty string keeps a new draft blank.
   const [selectedId, setSelectedId] = useState<string>()
@@ -322,8 +327,15 @@ export default function Workbench({
     if (!bridge) return
     setLoadingCatalog(true)
     try {
-      const list = await bridge.catalog()
+      const [list, visionList] = await Promise.all([
+        bridge.catalog(),
+        bridge.visionCatalog ? bridge.visionCatalog().catch(() => null) : Promise.resolve(null)
+      ])
       setCatalog(list)
+      if (visionList !== null) {
+        setVisionCatalog(visionList)
+        setVisionCatalogLoaded(true)
+      }
       setDraft((current) => {
         if (!current.providerId) {
           const first = list.find((item) => item.models.length)
@@ -358,6 +370,37 @@ export default function Workbench({
     }
   }, [bridge, defaultDimensionFor, setDraft, showError])
 
+  const enhanceContextFingerprint = useMemo(
+    () =>
+      JSON.stringify([
+        'image',
+        draft.providerId,
+        draft.modelId,
+        dimension?.ratio ?? '',
+        draft.references.slice(0, 4).map((ref) => `${ref.length}:${ref.slice(-24)}`)
+      ]),
+    [draft.providerId, draft.modelId, dimension?.ratio, draft.references]
+  )
+  const applyEnhancedPrompt = useCallback(
+    (nextPrompt: string) => {
+      setDraft((current) => ({ ...current, prompt: nextPrompt }))
+    },
+    [setDraft]
+  )
+  const enhancement = usePromptEnhancement({
+    media: 'image',
+    active,
+    hydrated,
+    prompt: draft.prompt,
+    images: draft.references,
+    aspectRatio: dimension?.ratio || undefined,
+    draftSessionKey: `${activeDraft ?? ''}:${draftSessionCounter}`,
+    contextFingerprint: enhanceContextFingerprint,
+    visionCatalog,
+    visionCatalogLoaded,
+    onApplyPrompt: applyEnhancedPrompt
+  })
+
   useEffect(() => {
     if (hydrated) void refresh()
   }, [hydrated, refresh])
@@ -365,6 +408,7 @@ export default function Workbench({
     if (!active) void flushDraft()
   }, [active, flushDraft])
   useWorkbenchFlush(async () => {
+    enhancement.cancel()
     await uploads.current
     await flushDraft()
     if (hydrated) void refresh()
@@ -486,6 +530,7 @@ export default function Workbench({
     !submitting &&
     !activeTask &&
     !readingImages &&
+    !enhancement.enhancing &&
     hydrated
   let incompatible = false
   if (capabilities && dimension) {
@@ -544,8 +589,9 @@ export default function Workbench({
     }
   }
   const generate = async () => {
-    if (!bridge || !valid || !dimension || submittingRef.current || pendingUploads.current) return
+    if (!bridge || !valid || !dimension || submittingRef.current || pendingUploads.current || enhancement.enhancing) return
     if (task?.status === 'uncertain' && !window.confirm(t('confirmGenerate'))) return
+    enhancement.invalidate()
     submittingRef.current = true
     setSubmitting(true)
     setMessage('')
@@ -604,6 +650,8 @@ export default function Workbench({
   }
   const newImage = () => {
     if (!hydrated || submittingRef.current || pendingUploads.current) return
+    enhancement.invalidate()
+    setDraftSessionCounter((n) => n + 1)
     const autoKey = defaultDimensionFor(model)
     const next = {
       ...draftRef.current,
@@ -627,6 +675,8 @@ export default function Workbench({
   }
   const openDraft = (item: (typeof drafts)[number]) => {
     if (submittingRef.current || pendingUploads.current) return
+    enhancement.invalidate()
+    setDraftSessionCounter((n) => n + 1)
     selectDraft(item.value, item.id)
     setContinuingFromCurrent(false)
     setSelectedId('')
@@ -636,6 +686,8 @@ export default function Workbench({
   }
   const reuseTaskParams = async (sourceTask: ImageCanvasTask) => {
     if (!bridge || !hydrated || submittingRef.current || pendingUploads.current) return
+    enhancement.invalidate()
+    setDraftSessionCounter((n) => n + 1)
     try {
       const restoredRefs: string[] = []
       for (const refId of sourceTask.referenceAssets || []) {
@@ -690,6 +742,7 @@ export default function Workbench({
       setMessage('')
       setNotice('')
       setHistory(false)
+      enhancement.invalidate()
       setEditor(root)
     } catch (error) {
       showError(error)
@@ -912,6 +965,7 @@ export default function Workbench({
               onEdit={
                 bridge.versionTree && bridge.submitEdit
                   ? (value, id) => {
+                      enhancement.invalidate()
                       setEditor({ rootTaskId: value.rootTaskId ?? value.id, assetId: id })
                       setMessage('')
                       setNotice('')
@@ -1024,6 +1078,8 @@ export default function Workbench({
             lastSubmittedRefCount: lastSubmitted ? lastSubmitted.references.length : undefined,
             onRestoreLastSubmitted: lastSubmitted
               ? () => {
+                  enhancement.invalidate()
+                  setDraftSessionCounter((n) => n + 1)
                   const snapshot = lastSubmitted
                   setDraft((current) => ({
                     ...current,
@@ -1043,10 +1099,15 @@ export default function Workbench({
                 }
               : undefined,
             onClearReferences: () => {
+              enhancement.invalidate()
               setDraft((current) => ({ ...current, references: [], mask: undefined, expansion: undefined }))
               setContinuingFromCurrent(false)
             },
-            onReferencesModified: () => setContinuingFromCurrent(false)
+            onReferencesModified: () => {
+              enhancement.invalidate({ clearUndo: false })
+              setContinuingFromCurrent(false)
+            },
+            enhancement
           }}
         />
       </div>
@@ -1103,7 +1164,12 @@ export default function Workbench({
           value={draft.prompt}
           maxLength={32000}
           placeholder={t('promptPlaceholder')}
-          onChange={(value) => setDraft((current) => ({ ...current, prompt: value }))}
+          enhancing={enhancement.enhancing}
+          enhancement={enhancement}
+          onChange={(value) => {
+            enhancement.onManualPromptEdit()
+            setDraft((current) => ({ ...current, prompt: value }))
+          }}
           onSubmit={valid ? () => void generate() : undefined}
           onClose={() => setPromptEditorOpen(false)}
         />
