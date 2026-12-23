@@ -1115,7 +1115,7 @@ describe('providerToAiSdkConfig', () => {
 
       const settings = config.providerSettings
       expect(settings.headers).toBeDefined()
-      expect(settings.headers!['HTTP-Referer']).toBe('https://github.com/z685675/Zen-AI')
+      expect(settings.headers!['HTTP-Referer']).toBe('https://zen.925636.xyz')
       expect(settings.headers!['X-Title']).toBe('Zen AI')
     })
 

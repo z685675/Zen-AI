@@ -11,7 +11,7 @@ import {
 } from '@renderer/utils/appUpdate'
 import { APP_SUPPORT_EMAIL, APP_WEBSITE_URL } from '@shared/config/constant'
 import { Avatar, Button, Row, Tag } from 'antd'
-import { ClipboardList, Download, Mail, RefreshCw } from 'lucide-react'
+import { ClipboardList, Download, Globe, Mail, RefreshCw } from 'lucide-react'
 import type { FC } from 'react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -227,6 +227,19 @@ const AboutSettings: FC = () => {
         <SettingDivider />
         <SettingRow>
           <SettingRowTitle>
+            <Globe size={18} />
+            {t('settings.about.website.title')}
+          </SettingRowTitle>
+          <HStack alignItems="center" gap={12}>
+            <WebsiteLink type="button" onClick={() => onOpenWebsite(APP_WEBSITE_URL)}>
+              {APP_WEBSITE_URL}
+            </WebsiteLink>
+            <Button onClick={() => onOpenWebsite(APP_WEBSITE_URL)}>{t('settings.about.website.button')}</Button>
+          </HStack>
+        </SettingRow>
+        <SettingDivider />
+        <SettingRow>
+          <SettingRowTitle>
             <Mail size={18} />
             {t('settings.about.contact.title')}
           </SettingRowTitle>
@@ -288,6 +301,20 @@ const ContactEmail = styled.div`
   font-size: 14px;
   color: var(--color-text-2);
   user-select: text;
+`
+
+const WebsiteLink = styled.button`
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font-size: 14px;
+  color: var(--color-text-2);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--color-primary);
+    text-decoration: underline;
+  }
 `
 
 export default AboutSettings
