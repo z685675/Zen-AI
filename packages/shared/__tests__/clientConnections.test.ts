@@ -104,3 +104,30 @@ it.each(['GET', 'HEAD'])('routes only single-segment asset IDs for %s', (method)
   for (const id of ['..', '../jobs', '%2e%2e/jobs', 'x/y', '---', uuid + '/x', uuid + '%2fa'])
     expect(isRoutableApiRequest(root + id, method)).toBe(false)
 })
+
+it('parses ordered L1 -> L2 -> L3 origins while preserving legacy fields', () => {
+  const raw = {
+    schemaVersion: 1,
+    version: 8,
+    mode: 'cloudflare' as const,
+    directOrigin: '',
+    fallbackOrigin: 'https://zenai.925636.xyz' as const,
+    origins: ['https://zenai.925636.xyz', 'https://direct.925636.xyz:36843', 'https://backup.925636.xyz'],
+    deploymentId: '1'.repeat(32),
+    updatedAt: '2026-12-23T06:30:00Z'
+  }
+  const parsed = parseClientConnectionPolicy(raw)
+  expect(parsed?.origins).toEqual(raw.origins)
+  expect(
+    parseClientConnectionPolicy({
+      ...raw,
+      origins: ['https://zenai.925636.xyz', 'https://evil.example.com']
+    })?.origins
+  ).toBeUndefined()
+  expect(
+    parseClientConnectionPolicy({
+      ...raw,
+      origins: ['https://zenai.925636.xyz', 'https://zenai.925636.xyz']
+    })?.origins
+  ).toBeUndefined()
+})

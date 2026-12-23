@@ -798,4 +798,64 @@ describe('independent business failure confirmation', () => {
     await s.call(init)
     expect(s.last()).toBe(NAS)
   })
+
+  it('progressively fails over L1 (primary domain) -> L2 (standby) -> L3 and recovers to L1', async () => {
+    let now = 1_000_000
+    const L1 = CF
+    const L2 = NAS
+    const L3 = 'https://backup.925636.xyz'
+    const orderedPolicy = {
+      schemaVersion: 1 as const,
+      version: 8,
+      mode: 'cloudflare' as const,
+      directOrigin: '',
+      fallbackOrigin: CF,
+      origins: [L1, L2, L3],
+      deploymentId: policy.deploymentId,
+      updatedAt: '2026-12-23T06:30:00Z'
+    }
+    let l1Ok = true
+    let l2Ok = true
+    const l3Ok = true
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const u = new URL(String(input))
+      if (u.pathname === '/api/client/connections') return json({ data: orderedPolicy })
+      if (u.origin === L1) return l1Ok ? health() : Promise.reject(new TypeError('l1 down'))
+      if (u.origin === L2) return l2Ok ? health() : Promise.reject(new TypeError('l2 down'))
+      if (u.origin === L3) return l3Ok ? health() : Promise.reject(new TypeError('l3 down'))
+      throw new Error('unexpected ' + u.href)
+    })
+    const send = vi.fn(async () => new Response('ok', { headers: { 'x-oneapi-request-id': 'req-1' } }))
+    const router = new ClientConnectionRouter({
+      fetch: fetchMock as typeof fetch,
+      load: () => ({ ...orderedPolicy, receivedAt: now }),
+      save: () => {},
+      now: () => now
+    })
+
+    // 1. L1 healthy -> routes to L1 (Rainyun primary domain)
+    await router.fetch(CF + '/v1/chat/completions', options, send)
+    expect(new URL(String(send.mock.calls.at(-1)?.[0])).origin).toBe(L1)
+
+    // 2. L1 fails -> automatically shifts to L2 (Feiniu standby)
+    l1Ok = false
+    now += 610_000
+    await router.fetch(CF + '/v1/chat/completions', options, send)
+    expect(new URL(String(send.mock.calls.at(-1)?.[0])).origin).toBe(L2)
+
+    // 3. L2 also fails -> shifts to L3
+    l2Ok = false
+    now += 130_000
+    await router.fetch(CF + '/v1/chat/completions', options, send)
+    expect(new URL(String(send.mock.calls.at(-1)?.[0])).origin).toBe(L3)
+
+    // 4. L1 recovers -> maintain probes L1 and traffic returns to L1 automatically
+    l1Ok = true
+    now += 120_000
+    router.maintain(true)
+    await vi.waitFor(async () => {
+      await router.fetch(CF + '/v1/chat/completions', options, send)
+      expect(new URL(String(send.mock.calls.at(-1)?.[0])).origin).toBe(L1)
+    })
+  })
 })

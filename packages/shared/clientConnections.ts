@@ -10,6 +10,7 @@ export interface ClientConnectionPolicy {
   directOrigin: string
   secondaryDirectOrigin?: string
   fallbackOrigin: typeof CLIENT_CONNECTION_ORIGIN
+  origins?: string[]
   deploymentId: string
   updatedAt: string
 }
@@ -61,6 +62,10 @@ export function isTrustedDirectOrigin(value: string): boolean {
   }
 }
 
+export function isValidClientRouteOrigin(value: string): boolean {
+  return value === CLIENT_CONNECTION_ORIGIN || isTrustedDirectOrigin(value)
+}
+
 export function isClientConnectionPolicy(value: unknown): value is ClientConnectionPolicy {
   if (!value || typeof value !== 'object') return false
   const p = value as ClientConnectionPolicy
@@ -82,8 +87,17 @@ export function isClientConnectionPolicy(value: unknown): value is ClientConnect
 /** Keep only known fields. Old clients validate the primary policy independently. */
 export function parseClientConnectionPolicy(value: unknown): ClientConnectionPolicy | undefined {
   if (!isClientConnectionPolicy(value)) return
-  const { schemaVersion, version, mode, directOrigin, fallbackOrigin, deploymentId, updatedAt, secondaryDirectOrigin } =
-    value
+  const {
+    schemaVersion,
+    version,
+    mode,
+    directOrigin,
+    fallbackOrigin,
+    deploymentId,
+    updatedAt,
+    secondaryDirectOrigin,
+    origins
+  } = value
   const policy: ClientConnectionPolicy = {
     schemaVersion,
     version,
@@ -100,6 +114,17 @@ export function parseClientConnectionPolicy(value: unknown): ClientConnectionPol
     isTrustedDirectOrigin(secondaryDirectOrigin)
   ) {
     policy.secondaryDirectOrigin = secondaryDirectOrigin
+  }
+  if (Array.isArray(origins) && origins.length > 0 && origins.length <= 3) {
+    const cleaned: string[] = []
+    for (const item of origins) {
+      if (typeof item !== 'string' || !isValidClientRouteOrigin(item) || cleaned.includes(item)) {
+        cleaned.length = 0
+        break
+      }
+      cleaned.push(item)
+    }
+    if (cleaned.length > 0) policy.origins = cleaned
   }
   return policy
 }

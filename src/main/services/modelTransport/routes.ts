@@ -121,6 +121,7 @@ export class ClientConnectionRouter {
   private refreshPending?: Promise<void>
   private primary?: DirectRouteState
   private secondary?: DirectRouteState
+  private orderedSlots?: DirectRouteState[]
   private policyEpoch = 0
   private receivedAt = -Infinity
   private nextRefresh = -Infinity
@@ -144,8 +145,26 @@ export class ClientConnectionRouter {
   }
 
   private install(next: ClientConnectionPolicy) {
-    const reset = this.policy?.mode !== next.mode || this.policy?.deploymentId !== next.deploymentId
+    const reset =
+      this.policy?.mode !== next.mode ||
+      this.policy?.deploymentId !== next.deploymentId ||
+      Boolean(this.policy?.origins?.length) !== Boolean(next.origins?.length)
     this.policyEpoch++
+    if (next.origins?.length) {
+      const prevSlots = this.orderedSlots ?? []
+      const primaryNode: BusinessNode = next.origins[0] === CLIENT_CONNECTION_ORIGIN ? 'cloud' : 'nas'
+      const backupNode: BusinessNode = primaryNode === 'cloud' ? 'nas' : 'cloud'
+      this.orderedSlots = next.origins.map((origin, idx) => {
+        const node: BusinessNode = idx === 0 ? primaryNode : backupNode
+        const existing = !reset ? prevSlots.find((s) => s.origin === origin && s.node === node) : undefined
+        return existing ?? new DirectRouteState(origin, this.policyEpoch, node)
+      })
+      this.primary = this.orderedSlots[0]
+      this.secondary = this.orderedSlots[1]
+      this.policy = next
+      return
+    }
+    this.orderedSlots = undefined
     const slot = (old: DirectRouteState | undefined, origin: string | undefined, node: BusinessNode) => {
       if (next.mode !== 'auto' || !origin) return
       return !reset && old?.origin === origin ? old : new DirectRouteState(origin, this.policyEpoch, node)
@@ -155,7 +174,14 @@ export class ClientConnectionRouter {
     this.policy = next
   }
 
+  private isPrimarySlot(state: DirectRouteState) {
+    return this.orderedSlots ? this.orderedSlots[0] === state : state.node === 'nas'
+  }
+
   private authorized(state: DirectRouteState) {
+    if (this.orderedSlots) {
+      return this.orderedSlots.some((slot) => slot.epoch === state.epoch && slot.origin === state.origin)
+    }
     // The slot's epoch changes only when this origin is replaced, including A → B → A.
     const slot = state.node === 'nas' ? this.primary : this.secondary
     if (slot?.epoch !== state.epoch || slot.origin !== state.origin) return false
@@ -242,7 +268,7 @@ export class ClientConnectionRouter {
     state.consecutiveFailures = 0
     state.confirming = false
     state.failedUntil = 0
-    state.healthyUntil = this.now() + (state.node === 'nas' ? 600000 : 120000)
+    state.healthyUntil = this.now() + (this.isPrimarySlot(state) ? 600000 : 120000)
   }
 
   private fail(state: DirectRouteState) {
@@ -290,7 +316,7 @@ export class ClientConnectionRouter {
           if (
             background &&
             !state.businessConfirmation &&
-            state.node === 'nas' &&
+            this.isPrimarySlot(state) &&
             this.healthy(state) &&
             !state.confirming &&
             start - state.lastBusinessSuccess <= 600000 &&
@@ -311,7 +337,7 @@ export class ClientConnectionRouter {
 
   private ready(state: DirectRouteState) {
     if (!this.healthy(state)) return this.probe(state)
-    if (state.healthyUntil - this.now() <= (state.node === 'nas' ? 60000 : 30000)) void this.probe(state, true)
+    if (state.healthyUntil - this.now() <= (this.isPrimarySlot(state) ? 60000 : 30000)) void this.probe(state, true)
     return Promise.resolve(true)
   }
 
@@ -319,10 +345,38 @@ export class ClientConnectionRouter {
     const deadline = this.now() + ROUTE_BUDGET
     if (!this.policy) await within(this.refresh(), 1400)
     else void this.refresh()
+    const remaining = () => deadline - this.now()
+    if (this.orderedSlots?.length) {
+      const candidates = owner ? this.orderedSlots.filter((s) => s.node === owner) : this.orderedSlots
+      if (!candidates.length) return
+      const pickHealthy = () => candidates.find((s) => this.healthy(s))
+      const first = candidates[0]
+      const firstProbe = this.ready(first)
+      const hasFallback = candidates.length > 1
+      const result = await within(firstProbe, hasFallback ? Math.min(700, remaining()) : remaining())
+      const early = pickHealthy()
+      if (early) return early
+      if (result === undefined && hasFallback) {
+        const second = candidates[1]
+        const secondProbe = this.ready(second)
+        await within(
+          Promise.race([firstProbe.then((ok) => ok || secondProbe), secondProbe.then((ok) => ok || firstProbe)]),
+          remaining()
+        )
+        const raced = pickHealthy()
+        if (raced) return raced
+      }
+      for (const candidate of candidates.slice(1)) {
+        if (remaining() <= 0) break
+        await within(this.ready(candidate), remaining())
+        const found = pickHealthy()
+        if (found) return found
+      }
+      return pickHealthy()
+    }
     const primary = owner === 'cloud' ? undefined : this.primary
     const secondary = owner === 'nas' ? undefined : this.secondary
     const available = secondary && this.authorized(secondary)
-    const remaining = () => deadline - this.now()
     if (primary) {
       const first = this.ready(primary)
       const result = await within(first, available ? Math.min(700, remaining()) : remaining())
@@ -378,9 +432,10 @@ export class ClientConnectionRouter {
     signal?.throwIfAborted()
     const owner = turn ? this.turns.get(turn.key)?.node : context?.ownerNode
     const direct = selected && this.healthy(selected) ? selected : undefined
-    const originNode = direct?.node ?? 'cloud'
+    const originNode = direct?.node ?? (this.orderedSlots?.[0]?.node ?? 'cloud')
     if (owner && owner !== originNode) throw new Error('Task owner unavailable')
     if (direct) target.host = new URL(direct.origin).host
+    else if (this.orderedSlots?.[0]) target.host = new URL(this.orderedSlots[0].origin).host
     // A cancelled waiter must not pin an unsubmitted turn.
     if (turn && !owner) this.turns.set(turn.key, { node: originNode, expiresAt: this.now() + LEASE_MS })
     context?.selected?.(originNode)
@@ -392,9 +447,9 @@ export class ClientConnectionRouter {
         entryRoute: route,
         routeReason: owner
           ? 'bound'
-          : direct?.node === 'nas'
+          : direct && this.isPrimarySlot(direct)
             ? 'preferred'
-            : this.policy?.mode === 'cloudflare'
+            : !this.orderedSlots && this.policy?.mode === 'cloudflare'
               ? 'forced'
               : 'fallback',
         probeMs: (direct ?? this.primary)?.probeMs ?? 0,
