@@ -221,4 +221,27 @@ describe('fileProcessor PDF routing', () => {
     await expect(convertFileBlockToFilePart(imageBlock, model)).resolves.toBeNull()
     expect(base64ImageMock).toHaveBeenCalledWith('img-1.png')
   })
+
+  it('never forwards raw image/svg+xml embedded images when rasterization is unavailable', async () => {
+    mocks.supportsImageInput.mockReturnValue(true)
+    const docxBlock = {
+      file: {
+        id: 'docx-1',
+        name: 'docx-1.docx',
+        origin_name: 'slides.docx',
+        ext: '.docx',
+        type: FILE_TYPE.DOCUMENT,
+        size: 1024
+      } as FileMetadata
+    } as FileMessageBlock
+    vi.mocked(window.api.file.readEmbeddedImages).mockResolvedValue([
+      { name: 'icon.svg', mediaType: 'image/svg+xml', base64: 'PHN2Zz48L3N2Zz4=' },
+      { name: 'chart.png', mediaType: 'image/png', base64: 'png-encoded' }
+    ])
+
+    await expect(convertEmbeddedImagesToParts(docxBlock, model)).resolves.toEqual([
+      { type: 'text', text: '[文档内嵌图片：chart.png]' },
+      { type: 'image', image: 'png-encoded', mediaType: 'image/png' }
+    ])
+  })
 })

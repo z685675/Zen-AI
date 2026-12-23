@@ -33,6 +33,7 @@ import type {
 import i18n from 'i18next'
 
 import { convertEmbeddedImagesToParts, convertFileBlockToFilePart, convertFileBlockToTextPart } from './fileProcessor'
+import { normalizeVisionImagePayload } from './svgImageNormalizer'
 
 const logger = loggerService.withContext('messageConverter')
 const MAX_DIRECT_DOCUMENT_VISUAL_PARTS = 12
@@ -101,10 +102,14 @@ async function convertImageBlockToImagePart(imageBlocks: ImageMessageBlock[]): P
           })
           continue
         }
+        const normalized = await normalizeVisionImagePayload(image.base64, image.mime, imageBlock.file.origin_name)
+        if (!normalized) {
+          continue
+        }
         parts.push({
           type: 'image',
-          image: image.base64,
-          mediaType: image.mime
+          image: normalized.base64,
+          mediaType: normalized.mediaType
         })
       } catch (error) {
         logger.error('Failed to load image file, image will be excluded from message:', {
@@ -124,7 +129,11 @@ async function convertImageBlockToImagePart(imageBlocks: ImageMessageBlock[]): P
           })
           continue
         }
-        parts.push({ type: 'image', image: data, ...(mediaType ? { mediaType } : {}) })
+        const normalized = await normalizeVisionImagePayload(data, mediaType)
+        if (!normalized) {
+          continue
+        }
+        parts.push({ type: 'image', image: normalized.base64, ...(mediaType ? { mediaType: normalized.mediaType } : {}) })
       } else if (url.startsWith('data:')) {
         // Malformed data URL or non-base64 data URL
         logger.error('Malformed or non-base64 data URL detected, image will be excluded:', {

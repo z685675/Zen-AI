@@ -17,6 +17,7 @@ import { getAiSdkProviderId } from '../provider/factory'
 import { getFileSizeLimit, supportsImageInput, supportsLargeFileUpload } from './modelCapabilities'
 import { hasPdfBody } from './pdfBody'
 import { supportsNativePdfInput } from './pdfCapabilities'
+import { normalizeVisionImagePayload } from './svgImageNormalizer'
 
 const logger = loggerService.withContext('fileProcessor')
 
@@ -120,15 +121,24 @@ export async function convertEmbeddedImagesToParts(
       ...(pageNumbers?.length ? { pageNumbers } : {}),
       ...(Number.isFinite(maxImages) ? { maxPages: maxImages } : {})
     })
-    return embeddedImages
-      .flatMap((image) => [
+    const parts: Array<TextPart | ImagePart> = []
+    for (const image of embeddedImages) {
+      if (parts.length >= maxImages * 2) {
+        break
+      }
+      const normalized = await normalizeVisionImagePayload(image.base64, image.mediaType, image.name)
+      if (!normalized) {
+        continue
+      }
+      parts.push(
         {
           type: 'text' as const,
           text: `[文档内嵌图片：${image.name}${image.location ? `；位置：${image.location}` : ''}]`
         },
-        { type: 'image' as const, image: image.base64, mediaType: image.mediaType }
-      ])
-      .slice(0, maxImages * 2)
+        { type: 'image' as const, image: normalized.base64, mediaType: normalized.mediaType }
+      )
+    }
+    return parts
   } catch (error) {
     logger.debug(`Failed to load embedded images from ${fileBlock.file.origin_name}`, error as Error)
     return []
@@ -476,8 +486,13 @@ export async function convertFileBlockToFilePart(fileBlock: FileMessageBlock, mo
         return null
       }
 
+      const normalized = await normalizeVisionImagePayload(base64Data.base64, base64Data.mime, file.origin_name)
+      if (!normalized) {
+        return null
+      }
+
       // 处理MIME类型，特别是jpg->jpeg的转换（Anthropic要求）
-      let mediaType = base64Data.mime
+      let mediaType = normalized.mediaType || base64Data.mime
       const provider = getProviderByModel(model)
       const aiSdkId = getAiSdkProviderId(provider, model)
 
@@ -487,7 +502,7 @@ export async function convertFileBlockToFilePart(fileBlock: FileMessageBlock, mo
 
       return {
         type: 'file',
-        data: base64Data.base64,
+        data: normalized.base64,
         mediaType: mediaType,
         filename: file.origin_name
       }
