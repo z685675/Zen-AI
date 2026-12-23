@@ -7,6 +7,15 @@ export function dimensionKey(dimension: ImageCanvasDimension): string {
   return JSON.stringify([dimension.ratio, dimension.size, dimension.resolution || ''])
 }
 
+export function defaultImageDimension(dimensions: ImageCanvasDimension[]): ImageCanvasDimension | undefined {
+  return (
+    dimensions.find((item) => item.ratio === 'auto' && item.size === 'auto' && !item.resolution) ??
+    dimensions.find((item) => item.ratio === 'auto' && !item.resolution) ??
+    dimensions.find((item) => item.ratio === 'auto') ??
+    orderedImageDimensions(dimensions)[0]
+  )
+}
+
 export function orderedImageDimensions(
   dimensions: ImageCanvasDimension[],
   selectedKey?: string

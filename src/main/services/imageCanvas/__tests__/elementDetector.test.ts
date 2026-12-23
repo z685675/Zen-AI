@@ -482,4 +482,23 @@ describe('parseDetectedElements & extractVisionText tolerance and sanitization',
       })
     ).toThrow('vision_empty_response')
   })
+
+  it('parses and sanitizes optional text and deduplicated suggestions fields', () => {
+    const raw = JSON.stringify({
+      elements: [
+        {
+          label: '玄武湖主题文字',
+          category: 'text',
+          description: '背景墙上的主标题',
+          text: '南京·玄武湖\nXUANWU LAKE',
+          suggestions: ['改为金色字体', '改为金色字体', '替换为英文', '增加发光效果', '移除文字', '额外第五条'],
+          box: { x1: 100, y1: 120, x2: 450, y2: 260 }
+        }
+      ]
+    })
+    const elements = parseDetectedElements(raw)
+    expect(elements).toHaveLength(1)
+    expect(elements[0].text).toBe('南京·玄武湖 XUANWU LAKE')
+    expect(elements[0].suggestions).toEqual(['改为金色字体', '替换为英文', '增加发光效果', '移除文字'])
+  })
 })

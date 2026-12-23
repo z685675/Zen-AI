@@ -2,7 +2,7 @@ import type { CanvasEditAnnotation, CanvasPoint } from '@shared/config/imageCanv
 import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { blobToDataUrl } from '../browserImages'
+import { blobToDataUrl, extractClipboardImages } from '../browserImages'
 import { clamp, type Size } from './canvasTransform'
 
 export function PinPopover({
@@ -13,7 +13,8 @@ export function PinPopover({
   remove,
   close,
   error,
-  upload
+  upload,
+  onPreviewImage
 }: {
   pin: CanvasEditAnnotation
   point: CanvasPoint
@@ -23,6 +24,7 @@ export function PinPopover({
   close: () => void
   error: (issue: unknown) => void
   upload: (pending: boolean) => void
+  onPreviewImage?: (src: string, alt: string) => void
 }) {
   const { t } = useTranslation()
   const picker = useRef<HTMLInputElement>(null)
@@ -64,6 +66,13 @@ export function PinPopover({
             maxLength={2000}
             value={pin.prompt || ''}
             onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => {
+              const pasted = extractClipboardImages(e.clipboardData)
+              if (pasted.length) {
+                e.preventDefault()
+                void attach(pasted[0])
+              }
+            }}
             onKeyDown={(e) => {
               if (!e.nativeEvent.isComposing && e.key === 'Escape') close()
             }}
@@ -89,9 +98,24 @@ export function PinPopover({
             }}
           />
           {pin.referenceDataUrl ? (
-            <button type="button" onClick={() => update({ ...pin, referenceDataUrl: undefined })}>
-              <img src={pin.referenceDataUrl} alt="" /> {t('removeRef')} ×
-            </button>
+            <div className="pin-ref-row">
+              {onPreviewImage ? (
+                <button
+                  type="button"
+                  className="pin-ref-preview"
+                  aria-label={`${t('preview')} · #${pin.number}`}
+                  title={t('preview')}
+                  onClick={() => onPreviewImage(pin.referenceDataUrl!, `${t('references')} #${pin.number}`)}>
+                  <img src={pin.referenceDataUrl} alt="" />
+                  <span>{t('preview')}</span>
+                </button>
+              ) : (
+                <img src={pin.referenceDataUrl} alt="" />
+              )}
+              <button type="button" onClick={() => update({ ...pin, referenceDataUrl: undefined })}>
+                {t('removeRef')} ×
+              </button>
+            </div>
           ) : (
             <button type="button" onClick={() => picker.current?.click()}>
               ＋ {t('attachRef')}

@@ -10,11 +10,13 @@ import { defaultImageCapabilities } from '@shared/config/imageCapabilities'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ImageViewerModal } from '../ImageViewerModal'
 import { useWorkbenchFlush } from '../useDraftHistory'
 import { readWorkbench, writeWorkbench } from '../workbenchDatabase'
 import { BatchPicker } from './BatchPicker'
 import { type EditDraft, EditExecutionRail } from './EditExecutionRail'
 import { InteractiveCanvas } from './InteractiveCanvas'
+import { CURATED_STYLE_PRESETS } from './stylePresetsCatalog'
 import { VersionTimeline } from './VersionTimeline'
 
 type Props = {
@@ -70,6 +72,9 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
   const [analyzing, setAnalyzing] = useState(false)
   const [sourceSize, setSourceSize] = useState<{ width: number; height: number }>({ width: 1, height: 1 })
   const [revealKey, setRevealKey] = useState(0)
+  const [preview, setPreview] = useState<{ src: string; alt: string }>()
+  const draftRef = useRef(draft)
+  draftRef.current = draft
   const activeAssetRef = useRef(assetId)
   const activeAnalysisIdRef = useRef<string | undefined>(undefined)
   const lock = useRef(false)
@@ -125,6 +130,31 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
       setMessage(t('cancelAnalyzeNotice'))
     }
   }, [bridge, t])
+  const persistElements = useCallback(
+    (targetAssetId: string, nextElements: DetectedImageElement[]) => {
+      const base = queued.current?.assetId === targetAssetId ? queued.current.draft : draftRef.current
+      const nextDraft: EditDraft = {
+        ...base,
+        detectedElements: nextElements.length ? nextElements : undefined
+      }
+      draftRef.current = nextDraft
+      setDraft(nextDraft)
+      setDetectedElements(nextElements)
+      queued.current = undefined
+      clearTimeout(timer.current)
+      void writeWorkbench('editDrafts', (store) => store.put(nextDraft, targetAssetId)).catch(error)
+    },
+    [error]
+  )
+  const clearElements = useCallback(() => {
+    if (activeAnalysisIdRef.current) {
+      const requestId = activeAnalysisIdRef.current
+      activeAnalysisIdRef.current = undefined
+      setAnalyzing(false)
+      void bridge.cancelAnalyzeElements?.(requestId).catch(() => undefined)
+    }
+    persistElements(activeAssetRef.current, [])
+  }, [bridge, persistElements])
   const runAnalyze = useCallback(
     async (forceRefresh = false) => {
       if (!hasVisionService || !bridge.analyzeElements || analyzing) return
@@ -142,7 +172,7 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
         if (!live.current || activeAssetRef.current !== targetAssetId || activeAnalysisIdRef.current !== requestId) {
           return
         }
-        setDetectedElements(result.elements)
+        persistElements(targetAssetId, result.elements)
       } catch (e) {
         if (!live.current || activeAssetRef.current !== targetAssetId || activeAnalysisIdRef.current !== requestId) {
           return
@@ -156,7 +186,7 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
         }
       }
     },
-    [hasVisionService, bridge, analyzing, error]
+    [hasVisionService, bridge, analyzing, error, persistElements]
   )
   const rootId = initial.rootTaskId
   const current = tree.find((v) => v.assets.includes(assetId))
@@ -252,7 +282,9 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
       .then((value) => {
         if (!cancelled && value && Array.isArray(value.annotations)) {
           retry.current = value.pending
+          draftRef.current = value
           setDraft(value)
+          setDetectedElements(Array.isArray(value.detectedElements) ? value.detectedElements : [])
         }
       })
       .catch(error)
@@ -265,7 +297,12 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
   }, [assetId, error])
   const change = (next: EditDraft) => {
     retry.current = undefined
-    const edited = { ...next, pending: undefined }
+    const edited: EditDraft = {
+      ...next,
+      pending: undefined,
+      detectedElements: next.detectedElements ?? draftRef.current.detectedElements
+    }
+    draftRef.current = edited
     setDraft(edited)
     queued.current = { assetId, draft: edited }
     clearTimeout(timer.current)
@@ -331,7 +368,13 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
       setTree(updated)
       // Only a synchronous single-result response can navigate. Polling never changes the active canvas.
       if (results.length === 1 && results[0].status === 'completed' && results[0].assets[0]) {
-        void writeWorkbench('editDrafts', (store) => store.delete(assetId)).catch(error)
+        const preserved = draftRef.current.detectedElements
+        if (preserved && preserved.length > 0) {
+          const retained: EditDraft = { ...blank, modelKey: choice.key, detectedElements: preserved }
+          void writeWorkbench('editDrafts', (store) => store.put(retained, assetId)).catch(error)
+        } else {
+          void writeWorkbench('editDrafts', (store) => store.delete(assetId)).catch(error)
+        }
         setRevealKey((k) => k + 1)
         open(results[0].assets[0])
       }
@@ -359,6 +402,16 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
   const siblings = batch ? tree.filter((v) => v.batchId === batch && v.parentAssetId) : []
   const disabled = picking || busy || uploading || !hydrated || !current || !src
   const pendingVersions = tree.some((t) => t.status === 'running')
+  const runningKind: 'restyle' | 'resize' | 'edit' = draft.resize
+    ? 'resize'
+    : draft.restyle && (draft.restyle.prompt?.trim() || draft.restyle.referenceDataUrl)
+      ? 'restyle'
+      : 'edit'
+  const runningSwatch = useMemo(() => {
+    if (runningKind !== 'restyle' || !draft.restyle?.prompt) return undefined
+    const prompt = draft.restyle.prompt.trim()
+    return CURATED_STYLE_PRESETS.find((preset) => preset.prompt === prompt)?.swatch
+  }, [runningKind, draft.restyle?.prompt])
   useEffect(() => {
     if (!pendingVersions || busy) return
     let cancelled = false
@@ -467,6 +520,10 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
               hasVisionModel={Boolean(hasVisionService && bridge.analyzeElements)}
               onAnalyze={(forceRefresh) => void runAnalyze(forceRefresh)}
               onCancelAnalyze={cancelAnalyze}
+              onClearElements={clearElements}
+              onPreviewImage={(imgSrc, alt) => setPreview({ src: imgSrc, alt })}
+              onApplyNow={() => void apply()}
+              canApply={Boolean(choice && !submitted)}
               restyle={draft.restyle}
               onRestyleChange={(restyle) => change({ ...draft, restyle, resize: restyle ? undefined : draft.resize })}
               resize={draft.resize}
@@ -476,6 +533,8 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
                 change({ ...draft, annotations: [] })
               }}
               running={busy || (submitted && pendingVersions)}
+              runningKind={runningKind}
+              runningSwatch={runningSwatch}
               revealKey={revealKey}
               onSourceSize={setSourceSize}
             />
@@ -497,8 +556,18 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
           detectedCount={detectedElements.length}
           onAnalyze={(forceRefresh) => void runAnalyze(forceRefresh)}
           onCancelAnalyze={cancelAnalyze}
+          onClearElements={clearElements}
+          onPreviewImage={(imgSrc, alt) => setPreview({ src: imgSrc, alt })}
         />
       </div>
+      {preview && (
+        <ImageViewerModal
+          src={preview.src}
+          alt={preview.alt}
+          title={preview.alt || t('preview')}
+          onClose={() => setPreview(undefined)}
+        />
+      )}
       {message && (
         <div className="toast" role="alert">
           {message}

@@ -1,4 +1,9 @@
-import type { CanvasEditAnnotation, ImageCanvasEditSubmitInput, ImageCanvasModel } from '@shared/config/imageCanvas'
+import type {
+  CanvasEditAnnotation,
+  DetectedImageElement,
+  ImageCanvasEditSubmitInput,
+  ImageCanvasModel
+} from '@shared/config/imageCanvas'
 import { resolveOperationRoute } from '@shared/config/imageEditPrompts'
 import { useTranslation } from 'react-i18next'
 
@@ -12,6 +17,7 @@ export type EditDraft = {
   modelKey: string
   restyle?: ImageCanvasEditSubmitInput['restyle']
   resize?: ImageCanvasEditSubmitInput['resize']
+  detectedElements?: DetectedImageElement[]
 }
 export type Choice = { key: string; label: string; providerId: string; model: ImageCanvasModel }
 type Props = {
@@ -32,6 +38,8 @@ type Props = {
   detectedCount: number
   onAnalyze: (forceRefresh?: boolean) => void
   onCancelAnalyze: () => void
+  onClearElements: () => void
+  onPreviewImage?: (src: string, alt: string) => void
 }
 export function EditExecutionRail({
   draft,
@@ -50,7 +58,9 @@ export function EditExecutionRail({
   analyzing,
   detectedCount,
   onAnalyze,
-  onCancelAnalyze
+  onCancelAnalyze,
+  onClearElements,
+  onPreviewImage
 }: Props) {
   const { t } = useTranslation()
   const { annotations, prompt, restyle, resize } = draft
@@ -137,7 +147,18 @@ export function EditExecutionRail({
             {restyle.prompt && <small className="muted active-mode-snippet">{restyle.prompt}</small>}
             {restyle.referenceDataUrl && (
               <div className="active-mode-ref">
-                <img alt="" src={restyle.referenceDataUrl} />
+                {onPreviewImage ? (
+                  <button
+                    type="button"
+                    className="ref-thumb-preview"
+                    aria-label={`${t('preview')} · ${t('restyleTransfer')}`}
+                    title={t('preview')}
+                    onClick={() => onPreviewImage(restyle.referenceDataUrl!, t('restyleTransfer'))}>
+                    <img alt={t('restyleTransfer')} src={restyle.referenceDataUrl} />
+                  </button>
+                ) : (
+                  <img alt="" src={restyle.referenceDataUrl} />
+                )}
                 <small className="muted">{t('restyleTransfer')}</small>
               </div>
             )}
@@ -159,12 +180,19 @@ export function EditExecutionRail({
             </>
           ) : (
             <>
-              <button
-                type="button"
-                disabled={disabled || !hasVisionModel}
-                onClick={() => onAnalyze(detectedCount > 0)}>
-                {detectedCount > 0 ? t('reanalyzeElements') : t('analyzeElements')}
-              </button>
+              <div className="vision-rail-actions">
+                <button
+                  type="button"
+                  disabled={disabled || !hasVisionModel}
+                  onClick={() => onAnalyze(detectedCount > 0)}>
+                  {detectedCount > 0 ? t('reanalyzeElements') : t('analyzeElements')}
+                </button>
+                {detectedCount > 0 && (
+                  <button type="button" className="subtle" disabled={disabled} onClick={onClearElements}>
+                    ✕ {t('clearElements')}
+                  </button>
+                )}
+              </div>
               {!hasVisionModel && <small className="muted">{t('noVisionModelHint')}</small>}
               {hasVisionModel && detectedCount > 0 && (
                 <small className="muted">{t('elementsCount', { count: detectedCount })}</small>

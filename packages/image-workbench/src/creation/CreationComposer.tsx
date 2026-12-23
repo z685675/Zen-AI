@@ -1,5 +1,5 @@
 import type { ImageCanvasCatalog } from '@shared/config/imageCanvas'
-import type { ChangeEvent, Dispatch, RefObject, SetStateAction } from 'react'
+import { type ChangeEvent, type Dispatch, type RefObject, type SetStateAction, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type { WorkbenchDraft } from '../draft'
@@ -25,6 +25,11 @@ type Props = {
   loadingCatalog: boolean
   generate: () => Promise<void>
   requestCount: number
+  continuingFromCurrent?: boolean
+  lastSubmittedRefCount?: number
+  onRestoreLastSubmitted?: () => void
+  onClearReferences?: () => void
+  onReferencesModified?: () => void
 }
 export function CreationComposer({
   draft,
@@ -43,9 +48,15 @@ export function CreationComposer({
   submitting,
   loadingCatalog,
   generate,
-  requestCount
+  requestCount,
+  continuingFromCurrent = false,
+  lastSubmittedRefCount,
+  onRestoreLastSubmitted,
+  onClearReferences,
+  onReferencesModified
 }: Props) {
   const { t } = useTranslation()
+  const [comparisonOpen, setComparisonOpen] = useState(false)
   const provider = catalog.find((item) => item.id === draft.providerId)
   const model = provider?.models.find((item) => item.id === draft.modelId)
   const capabilities = model?.capabilities
@@ -54,16 +65,64 @@ export function CreationComposer({
   const dimensions = orderedImageDimensions(capabilities?.dimensions || [], draft.dimension)
 
   const targetCount = 1 + (draft.comparisons?.length || 0)
+  const refCount = draft.references.length
+  const isContinue = continuingFromCurrent && refCount > 0
+  const modeLabel = isContinue
+    ? t('continueMode')
+    : refCount > 0
+      ? t('imageMode', { count: refCount })
+      : t('textMode')
+  const submitLabel = submitting
+    ? t('submitting')
+    : targetCount > 1
+      ? `${
+          isContinue
+            ? t('generateComparisonContinue', { count: targetCount })
+            : refCount > 0
+              ? t('generateComparisonWithRefs', { count: targetCount, refs: refCount })
+              : t('generateComparison', { count: targetCount })
+        } ↑`
+      : `${
+          isContinue
+            ? t('generateContinue')
+            : refCount > 0
+              ? t('generateWithRefs', { count: refCount })
+              : t('generate')
+        } ↑`
+  const showRestoreLast =
+    lastSubmittedRefCount !== undefined &&
+    Boolean(onRestoreLastSubmitted) &&
+    !draft.prompt.trim() &&
+    refCount === 0
   return (
     <section className="composer">
       <div className="mode-line">
-        <span className="mode-badge">{t(draft.references.length ? 'imageMode' : 'textMode')}</span>
+        <span className={`mode-badge${isContinue ? ' mode-continue' : ''}`}>{modeLabel}</span>
+        <small className="muted paste-hint-badge">{t('pasteImageBadge')}</small>
       </div>
+      {showRestoreLast && (
+        <div className="restore-last-banner" role="status">
+          <span className="muted">{t('clearedForNextHint')}</span>
+          <button type="button" className="restore-last-btn" onClick={onRestoreLastSubmitted}>
+            ↻{' '}
+            {lastSubmittedRefCount > 0
+              ? t('restoreLastSubmissionWithRefs', { count: lastSubmittedRefCount })
+              : t('restoreLastSubmission')}
+          </button>
+        </div>
+      )}
       <div className="reference-header">
         <strong>{t('references')}</strong>
-        <small className="muted">
-          {draft.references.length} / {capabilities?.maxReferences ?? 0}
-        </small>
+        <div className="reference-header-right">
+          {refCount > 0 && onClearReferences && (
+            <button type="button" className="subtle clear-refs-btn" onClick={onClearReferences}>
+              {t('clearReferences')}
+            </button>
+          )}
+          <small className="muted">
+            {refCount} / {capabilities?.maxReferences ?? 0}
+          </small>
+        </div>
       </div>
       {readingImages && (
         <small role="status" className="muted">
@@ -85,14 +144,15 @@ export function CreationComposer({
               type="button"
               className="reference-remove"
               aria-label={t('removeImage', { index: index + 1 })}
-              onClick={() =>
+              onClick={() => {
+                onReferencesModified?.()
                 setDraft((current) => ({
                   ...current,
                   references: current.references.filter((_, i) => i !== index),
                   mask: undefined,
                   expansion: undefined
                 }))
-              }>
+              }}>
               ×
             </button>
             <span>{index + 1}</span>
@@ -156,131 +216,128 @@ export function CreationComposer({
       {capabilities && (
         <RatioResolutionPicker
           dimensions={dimensions}
+          allDimensions={capabilities.dimensions}
           selected={dimension}
           change={(value) => setDraft((current) => ({ ...current, dimension: value }))}
         />
       )}
-      {capabilities && (
-        <small className="muted">
-          {t(capabilities.source)} ·{' '}
-          {t('referenceLimit', { min: capabilities.minReferences, max: capabilities.maxReferences })}
-        </small>
-      )}
-      <section id="image-advanced" className="advanced" aria-label={t('more')}>
-        <h2>{t('more')}</h2>
-        {capabilities?.supportsMask && draft.references.length === 1 && (
-          <section className="editing-settings" aria-label={t('advancedEditing')}>
-            <h3>{t('advancedEditing')}</h3>
-            <p className="muted">{t('expansionHint')}</p>
-            <div className="settings-grid">
-              {(['top', 'right', 'bottom', 'left'] as const).map((edge) => (
-                <label className="field" key={edge}>
-                  <span>{t('edge.' + edge)}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={2048}
-                    step={16}
-                    value={draft.expansion?.[edge] || 0}
-                    onChange={(event) => {
-                      const expansion = {
-                        top: 0,
-                        right: 0,
-                        bottom: 0,
-                        left: 0,
-                        ...draft.expansion,
-                        [edge]: Number(event.target.value)
-                      }
-                      setDraft((value) => ({
-                        ...value,
-                        mask: undefined,
-                        expansion: Object.values(expansion).some((value) => value > 0) ? expansion : undefined
-                      }))
-                    }}
-                  />
-                </label>
-              ))}
-            </div>
-          </section>
-        )}
-        <div className="settings-grid">
-          {(!!capabilities?.qualities.length || draft.quality !== 'auto') && (
-            <FieldSelect
-              label={t('quality')}
-              value={draft.quality}
-              options={[...new Set(['auto', ...(capabilities?.qualities || [])])].map((value) => ({
-                value,
-                label: t(value, { defaultValue: value })
-              }))}
-              onChange={(value) => setDraft((current) => ({ ...current, quality: value }))}
-            />
-          )}
-          {(!!capabilities?.backgrounds.length || draft.background !== 'auto') && (
-            <FieldSelect
-              label={t('background')}
-              value={draft.background}
-              options={[...new Set(['auto', ...(capabilities?.backgrounds || [])])].map((value) => ({
-                value,
-                label: t(value, { defaultValue: value })
-              }))}
-              onChange={(value) => setDraft((current) => ({ ...current, background: value }))}
-            />
-          )}
+      {((capabilities?.maxImages || 0) > 1 ||
+        draft.count > (capabilities?.maxImages || 1) ||
+        !!capabilities?.qualities.length ||
+        draft.quality !== 'auto' ||
+        !!capabilities?.backgrounds.length ||
+        draft.background !== 'auto') && (
+        <div className="composer-inline-options">
           {((capabilities?.maxImages || 0) > 1 || draft.count > (capabilities?.maxImages || 1)) && (
-            <FieldSelect
-              label={t('count')}
-              value={String(draft.count)}
-              options={Array.from({ length: capabilities?.maxImages || 1 }, (_, i) => ({
-                value: String(i + 1),
-                label: String(i + 1)
-              }))}
-              onChange={(value) => setDraft((current) => ({ ...current, count: Number(value) }))}
-            />
+            <div className="inline-count-row">
+              <span>{t('count')}</span>
+              <div className="count-pills" role="group" aria-label={t('count')}>
+                {Array.from({ length: Math.max(capabilities?.maxImages || 1, draft.count) }, (_, i) => i + 1).map(
+                  (num) => (
+                    <button
+                      key={num}
+                      type="button"
+                      aria-pressed={draft.count === num}
+                      onClick={() => setDraft((current) => ({ ...current, count: num }))}>
+                      {num}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          )}
+          {(!!capabilities?.qualities.length ||
+            draft.quality !== 'auto' ||
+            !!capabilities?.backgrounds.length ||
+            draft.background !== 'auto') && (
+            <div className="settings-grid">
+              {(!!capabilities?.qualities.length || draft.quality !== 'auto') && (
+                <FieldSelect
+                  label={t('quality')}
+                  value={draft.quality}
+                  options={[...new Set(['auto', ...(capabilities?.qualities || [])])].map((value) => ({
+                    value,
+                    label: t(value, { defaultValue: value })
+                  }))}
+                  onChange={(value) => setDraft((current) => ({ ...current, quality: value }))}
+                />
+              )}
+              {(!!capabilities?.backgrounds.length || draft.background !== 'auto') && (
+                <FieldSelect
+                  label={t('background')}
+                  value={draft.background}
+                  options={[...new Set(['auto', ...(capabilities?.backgrounds || [])])].map((value) => ({
+                    value,
+                    label: t(value, { defaultValue: value })
+                  }))}
+                  onChange={(value) => setDraft((current) => ({ ...current, background: value }))}
+                />
+              )}
+            </div>
           )}
         </div>
-        {model && capabilities?.source !== 'server' && (
-          <button type="button" onClick={() => setConfiguration(true)}>
-            {t('configure')}
+      )}
+      {catalog.flatMap((p) => p.models).length > 1 && (
+        <section className="comparison-collapsible" aria-label={t('comparison')}>
+          <button
+            type="button"
+            className="comparison-toggle-btn"
+            aria-expanded={comparisonOpen || (draft.comparisons?.length || 0) > 0}
+            onClick={() => setComparisonOpen((open) => !open)}>
+            <span>
+              ⊞ {t('comparison')}
+              {(draft.comparisons?.length || 0) > 0 && (
+                <em className="badge">{draft.comparisons!.length}</em>
+              )}
+            </span>
+            <span aria-hidden="true">{comparisonOpen || (draft.comparisons?.length || 0) > 0 ? '▾' : '▸'}</span>
           </button>
-        )}
-        <section className="model-comparison" aria-label={t('comparison')}>
-          <h3>{t('comparison')}</h3>
-          <p className="muted">{t('comparisonHint')}</p>
-          <div className="comparison-models">
-            {catalog
-              .flatMap((provider) => provider.models.map((model) => ({ provider, model })))
-              .filter((value) => value.provider.id !== draft.providerId || value.model.id !== draft.modelId)
-              .map((value) => {
-                const checked = (draft.comparisons || []).some(
-                  (target) => target.providerId === value.provider.id && target.modelId === value.model.id
-                )
-                return (
-                  <label className="check-field" key={JSON.stringify([value.provider.id, value.model.id])}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={!checked && (draft.comparisons?.length || 0) >= 3}
-                      onChange={() =>
-                        setDraft((current) => ({
-                          ...current,
-                          comparisons: checked
-                            ? current.comparisons?.filter(
-                                (target) => target.providerId !== value.provider.id || target.modelId !== value.model.id
-                              )
-                            : [
-                                ...(current.comparisons || []),
-                                { providerId: value.provider.id, modelId: value.model.id }
-                              ]
-                        }))
-                      }
-                    />
-                    {value.provider.name} · {value.model.name}
-                  </label>
-                )
-              })}
-          </div>
+          {(comparisonOpen || (draft.comparisons?.length || 0) > 0) && (
+            <div className="comparison-panel">
+              <p className="muted">{t('comparisonHint')}</p>
+              <div className="comparison-models">
+                {catalog
+                  .flatMap((provider) => provider.models.map((model) => ({ provider, model })))
+                  .filter((value) => value.provider.id !== draft.providerId || value.model.id !== draft.modelId)
+                  .map((value) => {
+                    const checked = (draft.comparisons || []).some(
+                      (target) => target.providerId === value.provider.id && target.modelId === value.model.id
+                    )
+                    return (
+                      <label className="check-field" key={JSON.stringify([value.provider.id, value.model.id])}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={!checked && (draft.comparisons?.length || 0) >= 3}
+                          onChange={() =>
+                            setDraft((current) => ({
+                              ...current,
+                              comparisons: checked
+                                ? current.comparisons?.filter(
+                                    (target) =>
+                                      target.providerId !== value.provider.id || target.modelId !== value.model.id
+                                  )
+                                : [
+                                    ...(current.comparisons || []),
+                                    { providerId: value.provider.id, modelId: value.model.id }
+                                  ]
+                            }))
+                          }
+                        />
+                        {value.provider.name} · {value.model.name}
+                      </label>
+                    )
+                  })}
+              </div>
+            </div>
+          )}
         </section>
-      </section>
+      )}
+      {model && capabilities?.source !== 'server' && (
+        <button type="button" className="subtle configure-link-btn" onClick={() => setConfiguration(true)}>
+          ⚙ {t('configure')}
+        </button>
+      )}
       {!catalog.length && !loadingCatalog && (
         <div className="callout">
           <strong>{t('noProviders')}</strong>
@@ -300,9 +357,7 @@ export function CreationComposer({
         aria-keyshortcuts="Control+Enter Meta+Enter"
         disabled={!valid}
         onClick={() => void generate()}>
-        {submitting
-          ? t('submitting')
-          : `${targetCount > 1 ? t('generateComparison', { count: targetCount }) : t('generate')} ↑`}
+        {submitLabel}
       </button>
     </section>
   )

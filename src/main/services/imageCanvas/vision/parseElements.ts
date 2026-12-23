@@ -1,24 +1,28 @@
 import type { CanvasBox, DetectedImageElement, ImageCanvasVisionProtocol } from '@shared/config/imageCanvas'
 
-export const VISION_ELEMENT_SYSTEM_PROMPT = `You are a precise image element detector.
+export const VISION_ELEMENT_SYSTEM_PROMPT = `You are a precise image element detector for an interactive photo editor.
 Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
 {
   "elements": [
     {
       "label": "中文短名(2-10字)",
-      "category": "furniture|lighting|decor|person|text|background|object|other",
-      "description": "简短视觉特征(可选)",
+      "category": "text|furniture|lighting|decor|person|background|object|other",
+      "description": "简短视觉位置与外观描述(8-30字)",
+      "text": "仅当元素包含文字/标语/招牌时填写完整可读原文，否则留空",
+      "suggestions": ["简短快捷修改建议1", "简短快捷修改建议2", "简短快捷修改建议3"],
       "box": { "x1": 0, "y1": 0, "x2": 1000, "y2": 1000 }
     }
   ]
 }
-Coordinate rules:
+Detection rules:
 - x1 and x2 are horizontal coordinates from left (0) to right (1000), with x1 < x2.
 - y1 and y2 are vertical coordinates from top (0) to bottom (1000), with y1 < y2.
-- Detect distinct, editable visual elements (up to 20). Avoid returning a single box covering the entire image.`
+- Focus on 4 to 10 high-value, distinct editable elements. Avoid tiny noisy fragments or a single box covering the entire image.
+- Prioritize visible text, titles, banners, or signage as category "text" and transcribe the exact readable wording into "text".
+- Provide 2-3 practical, concise edit ideas in "suggestions" tailored to each element.`
 
 export const VISION_ELEMENT_USER_PROMPT =
-  'Detect the main visual elements in this image and return their bounding boxes as JSON.'
+  'Detect the main editable visual elements and any readable text in this image, and return them as JSON.'
 
 const ALLOWED_CATEGORIES = new Set([
   'furniture',
@@ -258,9 +262,27 @@ export function sanitizeDetectedElements(parsed: unknown): DetectedImageElement[
     const minArea = category === 'text' ? 0.0008 : 0.004
     if (area < minArea || area > 0.96) continue
     const description = sanitizeElementText(record.description, 120) || undefined
+    const text = sanitizeElementText(record.text, 120) || undefined
+    const suggestions = Array.isArray(record.suggestions)
+      ? Array.from(
+          new Set(
+            record.suggestions
+              .map((entry) => sanitizeElementText(entry, 36))
+              .filter(Boolean)
+          )
+        ).slice(0, 4)
+      : undefined
     const rawConf = typeof record.confidence === 'number' && Number.isFinite(record.confidence) ? record.confidence : undefined
     const confidence = rawConf !== undefined ? clamp01(rawConf > 1 ? rawConf / 100 : rawConf) : undefined
-    candidates.push({ label, category, description, box, confidence })
+    candidates.push({
+      label,
+      category,
+      description,
+      ...(text ? { text } : {}),
+      ...(suggestions && suggestions.length > 0 ? { suggestions } : {}),
+      box,
+      confidence
+    })
   }
 
   // Deduplicate only within the same category when IoU > 0.85, preserving overlapping text + object boxes.

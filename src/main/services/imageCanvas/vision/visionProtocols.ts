@@ -10,7 +10,7 @@ export const VISION_TIMEOUT_MS = 45_000
 export const VISION_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 export const VISION_MAX_EDGE = 1024
 export const VISION_JPEG_QUALITY = 82
-export const VISION_ANALYSIS_VERSION = 1
+export const VISION_ANALYSIS_VERSION = 2
 
 export type VisionProtocolCapability = {
   protocol: ImageCanvasVisionProtocol

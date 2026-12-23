@@ -2,7 +2,7 @@ import type { ImageCanvasEditSubmitInput } from '@shared/config/imageCanvas'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { blobToDataUrl } from '../browserImages'
+import { blobToDataUrl, extractClipboardImages } from '../browserImages'
 import { CURATED_STYLE_PRESETS, type StylePresetGroup } from './stylePresetsCatalog'
 import { listStylePresets, removeStylePreset, saveStylePreset, type StylePreset } from './stylePresetsStore'
 
@@ -18,6 +18,7 @@ type Props = {
   error: (issue: unknown) => void
   upload: (pending: boolean) => void
   onClose: () => void
+  onPreviewImage?: (src: string, alt: string) => void
 }
 
 const GROUPS: readonly StylePresetGroup[] = ['lighting', 'design', 'illustration', 'utility']
@@ -31,7 +32,8 @@ export function RestyleFlyout({
   disabled,
   error,
   upload,
-  onClose
+  onClose,
+  onPreviewImage
 }: Props) {
   const { t, i18n } = useTranslation()
   const isEn = /^en(-|$)/i.test(i18n.language)
@@ -132,7 +134,14 @@ export function RestyleFlyout({
       role="region"
       aria-label={t('restyle')}
       onPointerDown={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}>
+      onWheel={(e) => e.stopPropagation()}
+      onPaste={(e) => {
+        const pasted = extractClipboardImages(e.clipboardData)
+        if (pasted.length) {
+          e.preventDefault()
+          void attachReference(pasted[0])
+        }
+      }}>
       <header className="flyout-header">
         <strong>🎨 {t('restyle')}</strong>
         <div className="flyout-header-actions">
@@ -249,7 +258,18 @@ export function RestyleFlyout({
           />
           {referenceDataUrl ? (
             <div className="style-ref-preview">
-              <img src={referenceDataUrl} alt={t('restyleTransfer')} />
+              {onPreviewImage ? (
+                <button
+                  type="button"
+                  className="ref-thumb-preview"
+                  aria-label={`${t('preview')} · ${t('restyleTransfer')}`}
+                  title={t('preview')}
+                  onClick={() => onPreviewImage(referenceDataUrl, t('restyleTransfer'))}>
+                  <img src={referenceDataUrl} alt={t('restyleTransfer')} />
+                </button>
+              ) : (
+                <img src={referenceDataUrl} alt={t('restyleTransfer')} />
+              )}
               <div className="style-ref-actions">
                 <button type="button" disabled={disabled} onClick={() => picker.current?.click()}>
                   {t('replaceStyleRef')}

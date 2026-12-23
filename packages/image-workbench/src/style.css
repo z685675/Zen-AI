@@ -212,6 +212,36 @@ small {
   gap: 8px;
   min-width: 0;
 }
+.topbar.topbar-centered {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px 14px;
+}
+.topbar.topbar-centered > .topbar-left {
+  justify-self: start;
+  flex: initial;
+}
+.topbar.topbar-centered > .topbar-selectors {
+  justify-self: center;
+  justify-content: center;
+}
+.topbar.topbar-centered > .actions {
+  justify-self: end;
+  justify-content: flex-end;
+}
+@media (max-width: 1120px) {
+  .topbar.topbar-centered {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .topbar.topbar-centered > .topbar-selectors {
+    order: 3;
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+}
 .topbar-select {
   display: inline-flex;
   align-items: center;

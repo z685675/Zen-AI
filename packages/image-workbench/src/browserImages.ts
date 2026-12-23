@@ -9,3 +9,17 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob)
   })
 }
+
+export function extractClipboardImages(clipboardData: DataTransfer | null | undefined): File[] {
+  if (!clipboardData) return []
+  const direct = Array.from(clipboardData.files || []).filter((file) => file.type.startsWith('image/'))
+  if (direct.length) return direct
+  const fromItems: File[] = []
+  for (const item of Array.from(clipboardData.items || [])) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile()
+      if (file) fromItems.push(file)
+    }
+  }
+  return fromItems
+}

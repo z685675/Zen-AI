@@ -15,7 +15,8 @@ export function ToolDock({
   analyzing,
   detectedCount,
   onAnalyze,
-  onCancelAnalyze
+  onCancelAnalyze,
+  onClearElements
 }: {
   tool: Tool
   choose: (v: Tool) => void
@@ -30,6 +31,7 @@ export function ToolDock({
   detectedCount: number
   onAnalyze: (forceRefresh?: boolean) => void
   onCancelAnalyze: () => void
+  onClearElements: () => void
 }) {
   const { t } = useTranslation()
   return (
@@ -102,7 +104,14 @@ export function ToolDock({
                 onClick={() => onAnalyze(detectedCount > 0)}>
                 {detectedCount > 0 ? t('reanalyzeElements') : t('analyzeElements')}
               </button>
-              {detectedCount > 0 && <span className="muted">{t('elementsCount', { count: detectedCount })}</span>}
+              {detectedCount > 0 && (
+                <>
+                  <span className="muted">{t('elementsCount', { count: detectedCount })}</span>
+                  <button type="button" onClick={onClearElements}>
+                    ✕ {t('clearElements')}
+                  </button>
+                </>
+              )}
             </>
           )}
           <button type="button" disabled={!canUndo} onClick={undo}>

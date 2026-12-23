@@ -13,7 +13,7 @@ import { groupImageCanvasTasks } from '@shared/config/imageRecords'
 import { type ChangeEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { blobToDataUrl } from './browserImages'
+import { blobToDataUrl, extractClipboardImages } from './browserImages'
 import { AssetThumbnail } from './creation/AssetThumbnail'
 import { CreationComposer } from './creation/CreationComposer'
 import { CreationGallery } from './creation/CreationGallery'
@@ -22,7 +22,8 @@ import { DownloadProgress } from './DownloadProgress'
 import { emptyDraft, readDraft, type WorkbenchDraft } from './draft'
 import { DraftHistoryItem } from './DraftHistoryItem'
 import { EditWorkspace } from './editor/EditWorkspace'
-import { dimensionKey, orderedImageDimensions } from './imageDimensions'
+import { defaultImageDimension, dimensionKey, orderedImageDimensions } from './imageDimensions'
+import { ImageViewerModal } from './ImageViewerModal'
 import { PromptEditorModal } from './PromptEditorModal'
 import { TaskDiagnostics } from './TaskDiagnostics'
 import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
@@ -264,7 +265,10 @@ export default function Workbench({
   const olderLoaded = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
+  const [continuingFromCurrent, setContinuingFromCurrent] = useState(false)
+  const [lastSubmitted, setLastSubmitted] = useState<{ prompt: string; references: string[] }>()
   const [loadingCatalog, setLoadingCatalog] = useState(false)
+  const initialAutoReset = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const promptInput = useRef<HTMLTextAreaElement>(null)
   const historyButton = useRef<HTMLButtonElement>(null)
@@ -306,6 +310,14 @@ export default function Workbench({
   const maxReferences = capabilities?.maxReferences ?? 0
   const dimension = capabilities?.dimensions.find((item) => dimensionKey(item) === draft.dimension)
 
+  const defaultDimensionFor = useCallback(
+    (targetModel?: ImageCanvasModel) => {
+      const dim = defaultImageDimension(targetModel?.capabilities?.dimensions || [])
+      return dim ? dimensionKey(dim) : ''
+    },
+    []
+  )
+
   const refresh = useCallback(async () => {
     if (!bridge) return
     setLoadingCatalog(true)
@@ -313,25 +325,38 @@ export default function Workbench({
       const list = await bridge.catalog()
       setCatalog(list)
       setDraft((current) => {
-        if (current.providerId) return current
-        const first = list.find((item) => item.models.length)
-        const firstModel = first?.models[0]
-        const firstDimension = orderedImageDimensions(firstModel?.capabilities?.dimensions || [])[0]
-        return first && firstModel
-          ? {
-              ...current,
-              providerId: first.id,
-              modelId: firstModel.id,
-              dimension: firstDimension ? dimensionKey(firstDimension) : ''
+        if (!current.providerId) {
+          const first = list.find((item) => item.models.length)
+          const firstModel = first?.models[0]
+          return first && firstModel
+            ? {
+                ...current,
+                providerId: first.id,
+                modelId: firstModel.id,
+                dimension: defaultDimensionFor(firstModel)
+              }
+            : current
+        }
+        // First load on a blank idle workspace resets resolution & aspect ratio back to Auto.
+        if (!initialAutoReset.current) {
+          initialAutoReset.current = true
+          if (!hasImageDraft(current)) {
+            const matchedProvider = list.find((item) => item.id === current.providerId)
+            const matchedModel = matchedProvider?.models.find((item) => item.id === current.modelId)
+            const autoKey = defaultDimensionFor(matchedModel)
+            if (autoKey && current.dimension !== autoKey) {
+              return { ...current, dimension: autoKey }
             }
-          : current
+          }
+        }
+        return current
       })
     } catch (issue) {
       showError(issue)
     } finally {
       setLoadingCatalog(false)
     }
-  }, [bridge, setDraft, showError])
+  }, [bridge, defaultDimensionFor, setDraft, showError])
 
   useEffect(() => {
     if (hydrated) void refresh()
@@ -390,7 +415,7 @@ export default function Workbench({
     }
   }
 
-  const addImages = async (files: File[]) => {
+  const addImages = async (files: File[], source: 'upload' | 'paste' = 'upload') => {
     if (!hydrated || !files.length) return
     pendingUploads.current++
     setReadingImages(true)
@@ -422,7 +447,11 @@ export default function Workbench({
         )
           throw new Error('references_too_large')
         setDraft(next)
+        setContinuingFromCurrent(false)
         setMessage('')
+        if (source === 'paste') {
+          setNotice(t('pastedReferences', { count: values.length, total: next.references.length }))
+        }
       } catch (issue) {
         showError(issue)
       } finally {
@@ -434,10 +463,13 @@ export default function Workbench({
     await operation
   }
   const chooseModel = (providerId: string, modelId: string) => {
+    const nextModel = catalog.find((item) => item.id === providerId)?.models.find((item) => item.id === modelId)
+    const autoKey = defaultDimensionFor(nextModel)
     setDraft((current) => ({
       ...current,
       providerId,
       modelId,
+      ...(hasImageDraft(current) || !autoKey ? {} : { dimension: autoKey }),
       comparisons: current.comparisons?.filter(
         (target) => target.providerId !== providerId || target.modelId !== modelId
       )
@@ -548,7 +580,20 @@ export default function Workbench({
       if (!first) throw new Error('generic')
       setTasks((items) => [...values, ...items.filter((item) => !values.some((value) => value.id === item.id))])
       setHistoryTotal((total) => total + 1)
-      if (values.some(({ status }) => status !== 'failed')) submitDraft(draft)
+      if (values.some(({ status }) => status !== 'failed')) {
+        setLastSubmitted({ prompt: draft.prompt, references: [...draft.references] })
+        const autoKey = defaultDimensionFor(model)
+        const cleanDraft: WorkbenchDraft = {
+          ...draft,
+          prompt: '',
+          references: [],
+          dimension: autoKey || draft.dimension,
+          mask: undefined,
+          expansion: undefined
+        }
+        submitDraft(draft, cleanDraft)
+        setContinuingFromCurrent(false)
+      }
       setSelectedId(first.id)
     } catch (issue) {
       showError(issue)
@@ -559,16 +604,20 @@ export default function Workbench({
   }
   const newImage = () => {
     if (!hydrated || submittingRef.current || pendingUploads.current) return
+    const autoKey = defaultDimensionFor(model)
     const next = {
       ...draftRef.current,
       prompt: '',
       references: [],
+      dimension: autoKey || draftRef.current.dimension,
       mask: undefined,
       expansion: undefined,
       count: emptyDraft.count,
       comparisons: []
     }
     selectDraft(next)
+    setContinuingFromCurrent(false)
+    setLastSubmitted(undefined)
     setSelectedId('')
     setPreview(undefined)
     setConfiguration(false)
@@ -579,10 +628,42 @@ export default function Workbench({
   const openDraft = (item: (typeof drafts)[number]) => {
     if (submittingRef.current || pendingUploads.current) return
     selectDraft(item.value, item.id)
+    setContinuingFromCurrent(false)
     setSelectedId('')
     setPreview(undefined)
     setMessage('')
     setNotice('')
+  }
+  const reuseTaskParams = async (sourceTask: ImageCanvasTask) => {
+    if (!bridge || !hydrated || submittingRef.current || pendingUploads.current) return
+    try {
+      const restoredRefs: string[] = []
+      for (const refId of sourceTask.referenceAssets || []) {
+        if (restoredRefs.length >= MAX_IMAGE_REFERENCES) break
+        try {
+          restoredRefs.push(await bridge.asset(refId))
+        } catch {
+          // Skip missing historical reference gracefully while restoring the rest
+        }
+      }
+      setDraft((current) => ({
+        ...current,
+        prompt: sourceTask.prompt || '',
+        references: restoredRefs,
+        mask: undefined,
+        expansion: undefined
+      }))
+      setContinuingFromCurrent(false)
+      setMessage('')
+      setNotice(
+        restoredRefs.length
+          ? t('reusedParamsWithRefs', { count: restoredRefs.length })
+          : t('reusedParams')
+      )
+      promptInput.current?.focus()
+    } catch (issue) {
+      showError(issue)
+    }
   }
   const recent = [
     ...drafts.map((draft) => ({ time: draft.updatedAt, draft })),
@@ -688,31 +769,31 @@ export default function Workbench({
         else void addImages(files)
       }}
       onPaste={(event) => {
-        const files = Array.from(event.clipboardData.files)
+        const files = extractClipboardImages(event.clipboardData)
         if (files.length) {
           event.preventDefault()
-          void addImages(files)
+          void addImages(files, 'paste')
         }
       }}>
-      <header className="topbar">
+      <header className="topbar topbar-centered">
         <div className="topbar-left">
           <h1>{t('title')}</h1>
-          <div className="topbar-selectors">
-            <FieldSelect
-              className="topbar-select"
-              label={t('provider')}
-              value={draft.providerId}
-              options={catalog.map((item) => ({ value: item.id, label: item.name }))}
-              onChange={(id) => chooseModel(id, catalog.find((item) => item.id === id)?.models[0]?.id || '')}
-            />
-            <FieldSelect
-              className="topbar-select topbar-select-model"
-              label={t('model')}
-              value={draft.modelId}
-              options={provider?.models.map((item) => ({ value: item.id, label: item.name })) || []}
-              onChange={(id) => chooseModel(draft.providerId, id)}
-            />
-          </div>
+        </div>
+        <div className="topbar-selectors">
+          <FieldSelect
+            className="topbar-select"
+            label={t('provider')}
+            value={draft.providerId}
+            options={catalog.map((item) => ({ value: item.id, label: item.name }))}
+            onChange={(id) => chooseModel(id, catalog.find((item) => item.id === id)?.models[0]?.id || '')}
+          />
+          <FieldSelect
+            className="topbar-select topbar-select-model"
+            label={t('model')}
+            value={draft.modelId}
+            options={provider?.models.map((item) => ({ value: item.id, label: item.name })) || []}
+            onChange={(id) => chooseModel(draft.providerId, id)}
+          />
         </div>
         <div className="actions">
           {bridge?.importLocal && (
@@ -854,17 +935,23 @@ export default function Workbench({
               onError={showError}
               onRemoveRecord={record.tasks.every((member) => member.status !== 'running') ? removeRecord : undefined}
               onUseVideo={onUseVideo}
+              hasReferences={draft.references.length > 0}
+              onReuseParams={(sourceTask) => void reuseTaskParams(sourceTask)}
               onUseReference={(data) => {
                 if (draft.references.length >= maxReferences) {
                   showError(new Error('image_reference_or_count_unsupported'))
                   return
                 }
+                const startingFresh = draft.references.length === 0
                 setDraft((current) => ({
                   ...current,
                   references: [...current.references, data],
                   mask: undefined,
                   expansion: undefined
                 }))
+                setContinuingFromCurrent(startingFresh)
+                setNotice(startingFresh ? t('continuingFromImageHint') : t('addedAsReferenceHint'))
+                promptInput.current?.focus()
               }}
             />
           ) : (
@@ -932,7 +1019,34 @@ export default function Workbench({
             submitting,
             loadingCatalog,
             generate,
-            requestCount
+            requestCount,
+            continuingFromCurrent,
+            lastSubmittedRefCount: lastSubmitted ? lastSubmitted.references.length : undefined,
+            onRestoreLastSubmitted: lastSubmitted
+              ? () => {
+                  const snapshot = lastSubmitted
+                  setDraft((current) => ({
+                    ...current,
+                    prompt: snapshot.prompt,
+                    references: [...snapshot.references],
+                    mask: undefined,
+                    expansion: undefined
+                  }))
+                  setLastSubmitted(undefined)
+                  setContinuingFromCurrent(false)
+                  setNotice(
+                    snapshot.references.length
+                      ? t('reusedParamsWithRefs', { count: snapshot.references.length })
+                      : t('reusedParams')
+                  )
+                  promptInput.current?.focus()
+                }
+              : undefined,
+            onClearReferences: () => {
+              setDraft((current) => ({ ...current, references: [], mask: undefined, expansion: undefined }))
+              setContinuingFromCurrent(false)
+            },
+            onReferencesModified: () => setContinuingFromCurrent(false)
           }}
         />
       </div>
@@ -977,9 +1091,12 @@ export default function Workbench({
         />
       )}
       {preview && (
-        <Modal title={t('preview')} onClose={() => setPreview(undefined)}>
-          <img className="full-preview" src={preview.src} alt={preview.alt} />
-        </Modal>
+        <ImageViewerModal
+          src={preview.src}
+          alt={preview.alt}
+          title={preview.alt || t('preview')}
+          onClose={() => setPreview(undefined)}
+        />
       )}
       {promptEditorOpen && (
         <PromptEditorModal

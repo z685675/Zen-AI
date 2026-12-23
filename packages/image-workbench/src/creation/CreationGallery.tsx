@@ -1,9 +1,16 @@
 import type { ImageCanvasBridge, ImageCanvasTask } from '@shared/config/imageCanvas'
-import { useEffect, useRef, useState } from 'react'
+import { type PointerEvent, type WheelEvent, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PromptEditorModal } from '../PromptEditorModal'
 import { readPreview } from './AssetThumbnail'
+
+const STAGE_MIN_ZOOM = 1
+const STAGE_MAX_ZOOM = 4
+
+function clampZoom(value: number) {
+  return Math.min(STAGE_MAX_ZOOM, Math.max(STAGE_MIN_ZOOM, value))
+}
 
 type Props = {
   bridge: ImageCanvasBridge
@@ -14,6 +21,8 @@ type Props = {
   onRecover: (taskId: string, assetId?: string) => void
   onPreview: (data: string) => void
   onUseReference: (data: string) => void
+  onReuseParams?: (task: ImageCanvasTask) => void
+  hasReferences?: boolean
   onUseVideo?: (data: string) => void
   onNotice: (message: string) => void
   onError: (error: unknown) => void
@@ -30,6 +39,8 @@ export function CreationGallery({
   onRecover,
   onPreview,
   onUseReference,
+  onReuseParams,
+  hasReferences = false,
   onUseVideo,
   onNotice,
   onError,
@@ -42,6 +53,13 @@ export function CreationGallery({
   const [failedImages, setFailedImages] = useState<Set<string>>(new Set())
   const [viewingPrompt, setViewingPrompt] = useState<ImageCanvasTask | null>(null)
   const selectedThumbnail = useRef<HTMLButtonElement>(null)
+  const stageViewport = useRef<HTMLDivElement>(null)
+  const [stageZoom, setStageZoom] = useState(1)
+  const [stagePan, setStagePan] = useState({ x: 0, y: 0 })
+  const [stagePanning, setStagePanning] = useState(false)
+  const [stageSmooth, setStageSmooth] = useState(false)
+  const stageDrag = useRef<{ id: number; startX: number; startY: number; panX: number; panY: number; moved: boolean } | undefined>(undefined)
+  const suppressNextClick = useRef(false)
   // Pending and failed requests keep a slot so that completion never changes
   // which request is selected or makes a failed image disappear from a batch.
   const pages = tasks.flatMap<{ task: ImageCanvasTask; assetId: string | undefined }>((task) =>
@@ -92,6 +110,83 @@ export function CreationGallery({
   useEffect(() => {
     selectedThumbnail.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [pageKey])
+  useEffect(() => {
+    setStageZoom(1)
+    setStagePan({ x: 0, y: 0 })
+    setStagePanning(false)
+    setStageSmooth(false)
+    stageDrag.current = undefined
+  }, [pageKey])
+  const zoomStage = (nextZoom: number, focal?: { x: number; y: number }, animate = false) => {
+    const clamped = clampZoom(nextZoom)
+    setStageSmooth(animate)
+    setStageZoom((prevZoom) => {
+      if (Math.abs(clamped - prevZoom) < 0.0001) return prevZoom
+      if (clamped <= 1.001) {
+        setStagePan({ x: 0, y: 0 })
+      } else if (focal && stageViewport.current) {
+        const rect = stageViewport.current.getBoundingClientRect()
+        const cx = focal.x - rect.left - rect.width / 2
+        const cy = focal.y - rect.top - rect.height / 2
+        const ratio = clamped / prevZoom
+        setStagePan((prev) => ({
+          x: cx - (cx - prev.x) * ratio,
+          y: cy - (cy - prev.y) * ratio
+        }))
+      } else {
+        const ratio = clamped / prevZoom
+        setStagePan((prev) => ({ x: prev.x * ratio, y: prev.y * ratio }))
+      }
+      return clamped
+    })
+  }
+  const resetStageView = () => {
+    setStageSmooth(true)
+    setStageZoom(1)
+    setStagePan({ x: 0, y: 0 })
+  }
+  const handleStageWheel = (event: WheelEvent<HTMLDivElement>) => {
+    if ((event.target as Element).closest('.creation-zoom-hud')) return
+    event.preventDefault()
+    zoomStage(stageZoom * Math.exp(-event.deltaY * 0.0016), { x: event.clientX, y: event.clientY }, false)
+  }
+  const handleStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    if ((event.target as Element).closest('.creation-zoom-hud')) return
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    stageDrag.current = {
+      id: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      panX: stagePan.x,
+      panY: stagePan.y,
+      moved: false
+    }
+    setStageSmooth(false)
+  }
+  const handleStagePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = stageDrag.current
+    if (!drag || drag.id !== event.pointerId) return
+    const dx = event.clientX - drag.startX
+    const dy = event.clientY - drag.startY
+    if (!drag.moved && Math.hypot(dx, dy) >= 5) {
+      drag.moved = true
+      setStagePanning(true)
+    }
+    if (drag.moved) {
+      setStagePan({ x: drag.panX + dx, y: drag.panY + dy })
+    }
+  }
+  const handleStagePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = stageDrag.current
+    if (!drag || drag.id !== event.pointerId) return
+    if (drag.moved) {
+      suppressNextClick.current = true
+    }
+    stageDrag.current = undefined
+    setStagePanning(false)
+  }
+  const stageMoved = stageZoom > 1.01 || Math.abs(stagePan.x) > 2 || Math.abs(stagePan.y) > 2
   const select = (next: number) => {
     const value = pages[next]
     if (!value) return
@@ -153,8 +248,10 @@ export function CreationGallery({
               {item.assetId && !failedImages.has(item.assetId) && images[item.assetId] ? (
                 <img src={images[item.assetId]} alt="" />
               ) : (
-                <span className="thumbnail-placeholder" aria-hidden="true">
-                  {item.task.status === 'running' ? '◌' : '▧'}
+                <span
+                  className={`thumbnail-placeholder${item.task.status === 'running' ? ' running' : ''}`}
+                  aria-hidden="true">
+                  {item.task.status === 'running' ? '✦' : '▧'}
                 </span>
               )}
               <span className="thumbnail-label">
@@ -224,7 +321,26 @@ export function CreationGallery({
                   })}
                   onClick={() => select(i)}>
                   {image ? (
-                    <img src={image} alt={item.task.displayPrompt || item.task.prompt} />
+                    <img
+                      className="creation-image-emerge"
+                      src={image}
+                      alt={item.task.displayPrompt || item.task.prompt}
+                    />
+                  ) : item.task.status === 'running' ? (
+                    <div className="gemini-gen-mini" aria-live="polite">
+                      <span className="aurora-orb aurora-orb-1" aria-hidden="true" />
+                      <span className="aurora-orb aurora-orb-2" aria-hidden="true" />
+                      <span className="aurora-sheen" aria-hidden="true" />
+                      <div className="gemini-gen-mini-badge">
+                        <svg className="gemini-star-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                          <path
+                            fill="currentColor"
+                            d="M12 1.5c.8 5.4 5.1 9.7 10.5 10.5-5.4.8-9.7 5.1-10.5 10.5-.8-5.4-5.1-9.7-10.5-10.5C6.9 11.2 11.2 6.9 12 1.5Z"
+                          />
+                        </svg>
+                        <span>{taskStatus(item.task)}</span>
+                      </div>
+                    </div>
                   ) : (
                     <span>{id && failedImages.has(id) ? t('imageUnavailable') : taskStatus(item.task)}</span>
                   )}
@@ -252,24 +368,110 @@ export function CreationGallery({
             )
           })
         ) : data ? (
-          <button
-            type="button"
-            className="image-button"
-            onClick={() => withOriginal(onPreview)}
-            aria-label={t('preview')}>
-            <img
-              src={data}
-              alt={page.task.importedLocal ? t('localRoot') : page.task.displayPrompt || page.task.prompt}
-              onError={() => {
-                if (assetId) setFailedImages((current) => new Set([...current, assetId]))
+          <div
+            ref={stageViewport}
+            className={`creation-stage-viewport${stagePanning ? ' panning' : ''}${stageMoved ? ' transformed' : ''}`}
+            data-testid="creation-stage-viewport"
+            onWheel={handleStageWheel}
+            onPointerDown={handleStagePointerDown}
+            onPointerMove={handleStagePointerMove}
+            onPointerUp={handleStagePointerUp}
+            onPointerCancel={handleStagePointerUp}
+            onLostPointerCapture={handleStagePointerUp}>
+            <button
+              type="button"
+              className="image-button"
+              onClick={() => {
+                if (suppressNextClick.current) {
+                  suppressNextClick.current = false
+                  return
+                }
+                withOriginal(onPreview)
               }}
-            />
-          </button>
+              aria-label={t('preview')}>
+              <img
+                className={`creation-image-emerge${stageSmooth ? ' smooth' : ''}`}
+                src={data}
+                draggable={false}
+                style={{ transform: `translate3d(${stagePan.x}px, ${stagePan.y}px, 0) scale(${stageZoom})` }}
+                alt={page.task.importedLocal ? t('localRoot') : page.task.displayPrompt || page.task.prompt}
+                onError={() => {
+                  if (assetId) setFailedImages((current) => new Set([...current, assetId]))
+                }}
+              />
+            </button>
+            <div className="creation-zoom-hud" role="group" aria-label={t('dragToPanHint')}>
+              <button
+                type="button"
+                aria-label={t('zoomOut')}
+                disabled={stageZoom <= STAGE_MIN_ZOOM + 0.01}
+                onClick={() => zoomStage(stageZoom / 1.25, undefined, true)}>
+                −
+              </button>
+              <span className="creation-zoom-value">{Math.round(stageZoom * 100)}%</span>
+              <button
+                type="button"
+                aria-label={t('zoomIn')}
+                disabled={stageZoom >= STAGE_MAX_ZOOM - 0.01}
+                onClick={() => zoomStage(stageZoom * 1.25, undefined, true)}>
+                ＋
+              </button>
+              {stageMoved && (
+                <button type="button" onClick={resetStageView}>
+                  {t('fitWindow')}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={t('maximizeWindow')}
+                title={t('preview')}
+                onClick={() => withOriginal(onPreview)}>
+                ⤢
+              </button>
+            </div>
+          </div>
+        ) : page.task.status === 'running' ? (
+          <div className="gemini-gen-stage" data-testid="gemini-gen-stage">
+            <div className="aurora-field" aria-hidden="true">
+              <span className="aurora-orb aurora-orb-1" />
+              <span className="aurora-orb aurora-orb-2" />
+              <span className="aurora-orb aurora-orb-3" />
+              <span className="aurora-sheen" />
+              <span className="aurora-spark aurora-spark-1">✦</span>
+              <span className="aurora-spark aurora-spark-2">✧</span>
+              <span className="aurora-spark aurora-spark-3">✦</span>
+            </div>
+            <div className="empty-preview gemini-gen-content">
+              <div className="gemini-gen-emblem" aria-hidden="true">
+                <svg className="gemini-star-icon" viewBox="0 0 24 24" width="28" height="28">
+                  <path
+                    fill="currentColor"
+                    d="M12 1.5c.8 5.4 5.1 9.7 10.5 10.5-5.4.8-9.7 5.1-10.5 10.5-.8-5.4-5.1-9.7-10.5-10.5C6.9 11.2 11.2 6.9 12 1.5Z"
+                  />
+                </svg>
+              </div>
+              <h2>{page.assetId ? t(assetFailed ? 'imageUnavailable' : 'loading') : taskStatus(page.task)}</h2>
+              <small className="muted">{t('generatingSceneHint')}</small>
+              <div className="gemini-gen-bar" aria-hidden="true">
+                <span />
+              </div>
+              {page.task.prompt.trim() && (
+                <div className="preview-prompt-card">
+                  <p className="preview-prompt-text" title={page.task.prompt}>
+                    {page.task.prompt}
+                  </p>
+                  {(page.task.prompt.trim().length > 84 || page.task.prompt.includes('\n')) && (
+                    <button type="button" className="preview-prompt-more" onClick={() => setViewingPrompt(page.task)}>
+                      {t('viewFullPrompt')}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         ) : (
           <div className="empty-preview">
-            <div className={page.task.status === 'running' ? 'art-icon spinning' : 'art-icon'}>
-              {page.task.status === 'running' ? '◌' : '▧'}
-            </div>
+            <div className="art-icon">▧</div>
             <h2>{page.assetId ? t(assetFailed ? 'imageUnavailable' : 'loading') : taskStatus(page.task)}</h2>
             {showPreviewWarning ? (
               <p className="preview-warning">
@@ -312,6 +514,29 @@ export function CreationGallery({
             {t('recover')}
           </button>
         )}
+        <button
+          type="button"
+          disabled={!data}
+          onClick={() => {
+            withOriginal(onUseReference)
+          }}>
+          {hasReferences ? `+ ${t('appendReference')}` : `↳ ${t('continueFromImage')}`}
+        </button>
+        {onReuseParams && (page.task.prompt.trim() || page.task.referenceAssets?.length) && (
+          <button
+            type="button"
+            title={
+              page.task.referenceAssets?.length
+                ? t('reusePromptAndRefsTitle', { count: page.task.referenceAssets.length })
+                : t('reusePromptOnlyTitle')
+            }
+            onClick={() => onReuseParams(page.task)}>
+            ↻{' '}
+            {page.task.referenceAssets?.length
+              ? t('reusePromptAndRefs', { count: page.task.referenceAssets.length })
+              : t('reusePromptOnly')}
+          </button>
+        )}
         <button type="button" disabled={!data} onClick={() => void exportImage('save')}>
           {t('save')}
         </button>
@@ -326,14 +551,6 @@ export function CreationGallery({
             {t('video.useAsFirstFrame')}
           </button>
         )}
-        <button
-          type="button"
-          disabled={!data}
-          onClick={() => {
-            withOriginal(onUseReference)
-          }}>
-          {t('useReference')}
-        </button>
         {onRemoveRecord && (
           <button type="button" className="gallery-delete" onClick={() => void onRemoveRecord()}>
             {t('removeTask')}

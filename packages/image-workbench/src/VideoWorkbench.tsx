@@ -354,10 +354,11 @@ export function VideoWorkbench({
 
   return (
     <div className="workbench">
-      <header className="topbar">
+      <header className="topbar topbar-centered">
         <div className="topbar-left">
           <h1>{t('video.title')}</h1>
-          <div className="topbar-selectors">
+        </div>
+        <div className="topbar-selectors">
             <label className="topbar-select topbar-select-model" htmlFor="video-model">
               <span>{t('model')}</span>
               <select
@@ -385,7 +386,6 @@ export function VideoWorkbench({
                 ))}
               </select>
             </label>
-          </div>
         </div>
         <div className="actions">
           <button type="button" className="primary" disabled={!hydrated || busy || reading} onClick={reset}>

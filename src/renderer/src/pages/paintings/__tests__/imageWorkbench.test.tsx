@@ -439,33 +439,44 @@ describe('image workbench workflows', () => {
     render(<Workbench />)
     await waitFor(() => expect(screen.getByLabelText('Model')).toHaveValue(gemini.id))
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'a landscape' } })
-    expect(screen.queryByLabelText('Aspect ratio')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Resolution / size')).not.toBeInTheDocument()
-    const resolution = screen.getByLabelText('Image size')
-    expect(resolution).toHaveValue(JSON.stringify(['auto', 'auto', '']))
-    expect(resolution.querySelector('option')).toHaveTextContent('Auto (smart match)')
-    expect(resolution).toHaveTextContent('1K')
-    expect(resolution).toHaveTextContent('2K')
-    expect(resolution).toHaveTextContent('4K')
-    fireEvent.change(resolution, { target: { value: JSON.stringify(['16:9', '16:9', '4K']) } })
+    const resGroup = screen.getByRole('group', { name: 'Resolution' })
+    const ratioGroup = screen.getByRole('group', { name: 'Aspect ratio presets' })
+    expect(within(resGroup).getByRole('button', { name: 'Auto' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(ratioGroup).getByRole('button', { name: 'Auto' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(resGroup).getByRole('button', { name: '1K' })).toBeInTheDocument()
+    expect(within(resGroup).getByRole('button', { name: '2K' })).toBeInTheDocument()
+    expect(within(resGroup).getByRole('button', { name: '4K' })).toBeInTheDocument()
+    fireEvent.click(within(ratioGroup).getByRole('button', { name: '16:9' }))
+    fireEvent.click(within(resGroup).getByRole('button', { name: '4K' }))
     fireEvent.click(screen.getByRole('button', { name: /Generate image/ }))
     await waitFor(() =>
       expect(window.imageCanvas!.submit).toHaveBeenCalledWith(
         expect.objectContaining({ size: '16:9', aspectRatio: '16:9', resolution: '4K' })
       )
     )
+    // After submission, resolution & aspect ratio reset back to Auto for the next task
+    await waitFor(() => {
+      expect(within(screen.getByRole('group', { name: 'Resolution' })).getByRole('button', { name: 'Auto' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      )
+      expect(
+        within(screen.getByRole('group', { name: 'Aspect ratio presets' })).getByRole('button', { name: 'Auto' })
+      ).toHaveAttribute('aria-pressed', 'true')
+    })
   })
-  it('shows expanded settings by default and puts model comparison last', async () => {
+  it('replaces the bloated More settings block with compact inline controls and collapsible model comparison', async () => {
     const { container } = render(<Workbench />)
     await waitFor(() => expect(screen.getByLabelText('Model')).toHaveValue(model.id))
-    expect(screen.queryByRole('button', { name: /More settings/ })).not.toBeInTheDocument()
+    expect(container.querySelector('#image-advanced')).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'More settings' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Quality')).toBeVisible()
     expect(screen.getByLabelText('Background')).toBeVisible()
-    expect(screen.getByLabelText('Images')).toBeVisible()
-    const settings = screen.getByRole('region', { name: 'More settings' })
-    expect(settings.lastElementChild).toBe(screen.getByRole('region', { name: 'Compare models' }))
+    expect(screen.getByRole('group', { name: 'Images' })).toBeVisible()
+    const toggle = screen.getByRole('button', { name: /Compare models/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
     expect(screen.getByLabelText('Gateway B · Image model')).toBeVisible()
-    expect(container.querySelector('#image-advanced details')).not.toBeInTheDocument()
   })
   it('puts automatic sizing first even when the model catalog lists it last', async () => {
     const reordered = structuredClone(catalog)
@@ -477,31 +488,26 @@ describe('image workbench workflows', () => {
     vi.mocked(window.imageCanvas!.catalog).mockResolvedValue(reordered)
     render(<Workbench />)
     await waitFor(() => expect(screen.getByLabelText('Model')).toHaveValue(model.id))
-    const size = screen.getByLabelText('Image size')
-    expect(size).toHaveValue(JSON.stringify(['auto', 'auto', '']))
-    expect(size.querySelector('option')).toHaveTextContent('Auto (smart match)')
-    expect(size).toHaveTextContent('Portrait · 1024 × 1536')
-    expect(size).toHaveTextContent('Square · 1024 × 1024')
+    const ratioGroup = screen.getByRole('group', { name: 'Aspect ratio presets' })
+    const resGroup = screen.getByRole('group', { name: 'Resolution' })
+    expect(within(ratioGroup).getByRole('button', { name: 'Auto' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(resGroup).getByRole('button', { name: 'Auto' })).toHaveAttribute('aria-pressed', 'true')
   })
-  it('shows understandable Chinese size labels without changing the saved selection', async () => {
+  it('resets blank restored selection to Auto in Chinese and preserves active draft selection', async () => {
     const { readDraft } = await import('../../../../../../packages/image-workbench/src/draft')
     vi.mocked(readDraft).mockResolvedValueOnce({
       ...emptyDraft,
       providerId: 'a',
       modelId: model.id,
+      prompt: '保留当前任务的竖图设置',
       dimension: JSON.stringify(['2:3', '1024x1536', ''])
     })
     await i18next.changeLanguage('zh')
     render(<Workbench />)
     await waitFor(() => expect(screen.getByLabelText('模型')).toHaveValue(model.id))
-    const size = await screen.findByLabelText('图片尺寸')
-    expect(size).toHaveValue(JSON.stringify(['2:3', '1024x1536', '']))
-    expect(size.querySelector('option')).toHaveTextContent('自动（智能匹配）')
-    expect(size).toHaveTextContent('竖图 · 1024 × 1536')
-    expect(size).toHaveTextContent('横图 · 1536 × 1024')
-    expect(size).toHaveTextContent('方图 · 1024 × 1024')
+    expect(await screen.findByText('竖图 · 1024 × 1536')).toBeInTheDocument()
   })
-  it('offers only the local presets and submits 4K pixels unchanged', async () => {
+  it('offers compact resolution & ratio controls and submits 4K pixels unchanged', async () => {
     vi.mocked(window.imageCanvas!.submit).mockImplementation(async (input) => ({
       id: input.id,
       providerId: input.providerId,
@@ -513,14 +519,10 @@ describe('image workbench workflows', () => {
     }))
     render(<Workbench />)
     await waitFor(() => expect(screen.getByLabelText('Model')).toHaveValue(model.id))
-    const size = screen.getByLabelText('Image size')
-    const options = [...size.querySelectorAll('option')]
-    expect(options.map((item) => JSON.parse(item.value)[1])).toEqual(commonImageSizePresets.map((item) => item.size))
-    expect(size).toHaveTextContent('2K Landscape · 2560 × 1440')
-    expect(size).toHaveTextContent('3K Landscape · 3072 × 2048')
-    expect(size).toHaveTextContent('4K-class Landscape · 3840 × 2160')
-    expect(size).not.toHaveTextContent('4096 × 4096')
-    fireEvent.change(size, { target: { value: JSON.stringify(['16:9', '3840x2160', '']) } })
+    const ratioGroup = screen.getByRole('group', { name: 'Aspect ratio presets' })
+    const resGroup = screen.getByRole('group', { name: 'Resolution' })
+    fireEvent.click(within(ratioGroup).getByRole('button', { name: '16:9' }))
+    fireEvent.click(within(resGroup).getByRole('button', { name: '4K' }))
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'a landscape' } })
     fireEvent.click(screen.getByRole('button', { name: /Generate image/ }))
     await waitFor(() =>
@@ -529,22 +531,37 @@ describe('image workbench workflows', () => {
       )
     )
   })
-  it('displays and reuses a saved legacy size without exposing every old preset', async () => {
+  it('displays a saved legacy size on an active draft', async () => {
     const { readDraft } = await import('../../../../../../packages/image-workbench/src/draft')
     vi.mocked(readDraft).mockResolvedValueOnce({
       ...emptyDraft,
       providerId: 'a',
       modelId: model.id,
+      prompt: 'legacy task',
       dimension: JSON.stringify(['16:9', '4096x2304', ''])
     })
     render(<Workbench />)
     await waitFor(() => expect(screen.getByLabelText('Model')).toHaveValue(model.id))
-    // A restored model ID is visible before the catalog supplies its controls.
-    const size = await screen.findByLabelText('Image size')
-    expect(size).toHaveValue(JSON.stringify(['16:9', '4096x2304', '']))
-    expect(size.querySelectorAll('option')).toHaveLength(13)
-    fireEvent.change(size, { target: { value: JSON.stringify(['auto', 'auto', '']) } })
-    expect(size.querySelectorAll('option')).toHaveLength(12)
+    expect(await screen.findByText('Landscape · 4096 × 2304')).toBeInTheDocument()
+  })
+  it('resets resolution and aspect ratio back to Auto on blank startup', async () => {
+    const { readDraft } = await import('../../../../../../packages/image-workbench/src/draft')
+    vi.mocked(readDraft).mockResolvedValueOnce({
+      ...emptyDraft,
+      providerId: 'a',
+      modelId: model.id,
+      prompt: '',
+      dimension: JSON.stringify(['16:9', '3840x2160', ''])
+    })
+    render(<Workbench />)
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('group', { name: 'Resolution' })).getByRole('button', { name: 'Auto' })
+      ).toHaveAttribute('aria-pressed', 'true')
+    )
+    expect(
+      within(screen.getByRole('group', { name: 'Aspect ratio presets' })).getByRole('button', { name: 'Auto' })
+    ).toHaveAttribute('aria-pressed', 'true')
   })
   it('starts a blank draft without restoring old results on polling or removing history', async () => {
     const { readDraft, writeDraftHistory } = await import('../../../../../../packages/image-workbench/src/draft')
@@ -583,8 +600,11 @@ describe('image workbench workflows', () => {
     expect(screen.getByLabelText('Prompt')).toHaveFocus()
     expect(screen.getByLabelText('Provider')).toHaveValue('a')
     expect(screen.getByLabelText('Model')).toHaveValue(model.id)
-    expect(screen.getByLabelText('Images')).toHaveValue('1')
-    expect(screen.getByLabelText('Gateway B · Image model')).not.toBeChecked()
+    expect(within(screen.getByRole('group', { name: 'Images' })).getByRole('button', { name: '1' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+    expect(screen.getByRole('button', { name: /Compare models/ })).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByAltText(record.prompt)).not.toBeInTheDocument()
     expect(container.querySelectorAll('.reference img')).toHaveLength(0)
     expect(screen.getByRole('heading', { name: 'Turn an idea into an image' })).toBeInTheDocument()
@@ -674,6 +694,7 @@ describe('image workbench workflows', () => {
     render(<Workbench />)
     await waitFor(() => expect(screen.getByLabelText('Provider')).toHaveValue('a'))
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'compare a waterfall' } })
+    fireEvent.click(screen.getByRole('button', { name: /Compare models/ }))
     fireEvent.click(screen.getByLabelText('Gateway B · Image model'))
     expect(
       screen.getByText(
@@ -704,8 +725,11 @@ describe('image workbench workflows', () => {
       render(<Workbench />)
       await waitFor(() => expect(screen.getByLabelText('Provider')).toHaveValue('a'))
       fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'two landscapes' } })
-      fireEvent.change(screen.getByLabelText('Images'), { target: { value: '2' } })
-      if (compare) fireEvent.click(screen.getByLabelText('Gateway B · Image model'))
+      fireEvent.click(within(screen.getByRole('group', { name: 'Images' })).getByRole('button', { name: '2' }))
+      if (compare) {
+        fireEvent.click(screen.getByRole('button', { name: /Compare models/ }))
+        fireEvent.click(screen.getByLabelText('Gateway B · Image model'))
+      }
       const count = compare ? 4 : 2
       expect(
         screen.getByText(
@@ -727,8 +751,10 @@ describe('image workbench workflows', () => {
       expect(within(results).getAllByRole('img')).toHaveLength(1)
       expect(window.imageCanvas!.submit).not.toHaveBeenCalled()
       fireEvent.click(screen.getByRole('button', { name: /New image/ }))
-      expect(screen.getByLabelText('Images')).toHaveValue('1')
-      expect(screen.getByLabelText('Gateway B · Image model')).not.toBeChecked()
+      expect(within(screen.getByRole('group', { name: 'Images' })).getByRole('button', { name: '1' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      )
       expect(screen.getByLabelText('Prompt')).toHaveValue('')
       expect(screen.queryByText(/separate image requests will be submitted/)).not.toBeInTheDocument()
       vi.mocked(window.imageCanvas!.submit).mockImplementation(async (input) => ({
@@ -779,7 +805,7 @@ describe('image workbench workflows', () => {
     expect(container.querySelector('.task-info')).toHaveTextContent('Gateway B')
     fireEvent.click(within(gallery).getByRole('button', { name: 'Save image' }))
     await waitFor(() => expect(window.imageCanvas!.exportAsset).toHaveBeenCalledWith('image-2', 'save'))
-    fireEvent.click(within(gallery).getByRole('button', { name: 'Use as reference' }))
+    fireEvent.click(within(gallery).getByRole('button', { name: /Continue with image/ }))
     expect(screen.getByRole('button', { name: 'Remove reference 1' })).toBeInTheDocument()
     fireEvent.click(within(gallery).getByRole('button', { name: 'Next image' }))
     expect(within(gallery).getByRole('heading', { name: 'Failed' })).toBeInTheDocument()
@@ -1003,7 +1029,7 @@ describe('image workbench workflows', () => {
     })
     render(<Workbench />)
     await waitFor(() => expect(screen.getByLabelText('Model')).toHaveValue(model.id))
-    expect(await screen.findByLabelText('Image size')).toHaveValue('')
+    expect(await screen.findByText('Select a supported image size', { selector: 'p.error' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Generate image/ })).toBeDisabled()
     expect(window.imageCanvas!.submit).not.toHaveBeenCalled()
   })
@@ -1020,25 +1046,24 @@ describe('image workbench workflows', () => {
     render(<Workbench />)
     await waitFor(() => expect(screen.getByLabelText('Provider')).toHaveValue('a'))
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'a wide landscape' } })
-    fireEvent.change(screen.getByLabelText('Image size'), {
-      target: { value: JSON.stringify(['3:2', '1536x1024', '']) }
-    })
+    fireEvent.click(within(screen.getByRole('group', { name: 'Aspect ratio presets' })).getByRole('button', { name: '16:9' }))
     fireEvent.change(screen.getByLabelText('Quality'), { target: { value: 'high' } })
     fireEvent.change(screen.getByLabelText('Background'), { target: { value: 'transparent' } })
-    fireEvent.change(screen.getByLabelText('Images'), { target: { value: '4' } })
+    fireEvent.click(within(screen.getByRole('group', { name: 'Images' })).getByRole('button', { name: '4' }))
     fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'b' } })
-    expect(screen.getByLabelText('Image size')).toHaveValue('')
+    expect(screen.getByText('Select a supported image size', { selector: 'p.error' })).toBeInTheDocument()
     expect(screen.getByLabelText('Quality')).toHaveValue('high')
     expect(screen.getByLabelText('Background')).toHaveValue('transparent')
-    expect(screen.getByLabelText('Images')).toHaveValue('4')
+    expect(within(screen.getByRole('group', { name: 'Images' })).getByRole('button', { name: '4' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
     expect(screen.getByRole('button', { name: /Generate image/ })).toBeDisabled()
     expect(window.imageCanvas!.submit).not.toHaveBeenCalled()
-    fireEvent.change(screen.getByLabelText('Image size'), {
-      target: { value: JSON.stringify(['1:1', '1024x1024', '']) }
-    })
+    fireEvent.click(within(screen.getByRole('group', { name: 'Resolution' })).getByRole('button', { name: '1K' }))
     fireEvent.change(screen.getByLabelText('Quality'), { target: { value: 'auto' } })
     fireEvent.change(screen.getByLabelText('Background'), { target: { value: 'auto' } })
-    fireEvent.change(screen.getByLabelText('Images'), { target: { value: '1' } })
+    fireEvent.click(within(screen.getByRole('group', { name: 'Images' })).getByRole('button', { name: '1' }))
     expect(screen.getByRole('button', { name: /Generate image/ })).not.toBeDisabled()
   })
 })
@@ -1279,6 +1304,8 @@ describe('refinement workspace', () => {
     }
     load()
     expect(bridge.importLocal).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Pan' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Markup' }))
     const area = screen.getByLabelText('Refinement canvas')
     const down = () => fireEvent.pointerDown(area, { button: 0, clientX: 120, clientY: 100 })
     const move = () => fireEvent.pointerMove(area, { clientX: 290, clientY: 115 })
@@ -1467,13 +1494,13 @@ describe('refinement workspace', () => {
     fireEvent.mouseEnter(boxes[0])
     expect(screen.getByRole('status')).toHaveTextContent('Wooden Table · Furniture')
 
-    // Click first element in Detect mode -> converts to numbered pin #1 and opens PinPopover with label
+    // Click first element in Detect mode -> converts to numbered pin #1 and opens Gemini ElementDrawer detail panel
     fireEvent.click(boxes[0])
     expect(screen.getByRole('button', { name: 'Region 1' })).toBeInTheDocument()
-    const popover = screen.getByRole('group', { name: 'Region instruction' })
-    expect(within(popover).getByText('Wooden Table')).toBeInTheDocument()
-    fireEvent.change(within(popover).getByRole('textbox'), { target: { value: 'make darker' } })
-    fireEvent.click(within(popover).getByRole('button', { name: 'Done' }))
+    const detail = screen.getByRole('region', { name: 'Wooden Table' })
+    expect(within(detail).getByText('Wooden Table')).toBeInTheDocument()
+    fireEvent.change(within(detail).getByLabelText('Enter edit instructions'), { target: { value: 'make darker' } })
+    fireEvent.click(within(detail).getByRole('button', { name: 'Back to elements' }))
 
     // Switch to Erase mode and click second element -> zero-typing erase pin #2 with label
     fireEvent.click(screen.getByRole('button', { name: 'Erase' }))
@@ -1646,5 +1673,529 @@ describe('refinement workspace', () => {
     expect(await within(reloaded).findByText('My Film Look')).toBeInTheDocument()
     fireEvent.click(within(reloaded).getByRole('button', { name: 'Delete style My Film Look' }))
     await waitFor(() => expect(within(reloaded).queryByText('My Film Look')).toBeNull())
+  })
+
+  it('auto-hides detected element boxes outside detect/erase modes and supports clearing them', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 400))
+    const bridge = window.imageCanvas!
+    const root: ImageCanvasTask = {
+      id: 'root-clear-el',
+      rootTaskId: 'root-clear-el',
+      importedLocal: true,
+      providerId: 'local',
+      modelId: 'local',
+      prompt: '',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed',
+      assets: ['base-clear-el'],
+      outputSizes: ['1200x800']
+    }
+    bridge.history = vi.fn(async () => [root])
+    bridge.versionTree = vi.fn(async () => [root])
+    bridge.submitEdit = vi.fn()
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+    bridge.visionCatalog = vi.fn(async () => [
+      { providerId: 'zen-api', providerName: 'Zen-API', managed: true, visionModels: [] }
+    ])
+    bridge.analyzeElements = vi.fn(async (input) => ({
+      requestId: input.requestId || 'req-clear',
+      sourceDigest: 'd-clear',
+      providerId: 'zen-api',
+      modelId: 'managed',
+      analysisVersion: 1,
+      cached: false,
+      durationMs: 40,
+      elements: [
+        { id: 'e1', label: 'Lamp', category: 'lighting', box: { x: 0.1, y: 0.1, width: 0.2, height: 0.3 } },
+        { id: 'e2', label: 'Chair', category: 'furniture', box: { x: 0.5, y: 0.4, width: 0.3, height: 0.4 } }
+      ]
+    }))
+
+    const { container } = render(<Workbench />)
+    fireEvent.click(await screen.findByRole('button', { name: /Refine image/ }))
+    await screen.findByRole('toolbar')
+    const img = screen.getByAltText('Current version')
+    Object.defineProperties(img, {
+      naturalWidth: { value: 1200, configurable: true },
+      naturalHeight: { value: 800, configurable: true }
+    })
+    fireEvent.load(img)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Detect' }))
+    fireEvent.click(screen.getAllByRole('button', { name: /Detect elements/ })[0])
+    await waitFor(() => expect(container.querySelectorAll('.element-overlay-svg .element-box')).toHaveLength(2))
+
+    // Switching to Restyle immediately hides element boxes
+    fireEvent.click(screen.getByRole('button', { name: 'Restyle' }))
+    expect(container.querySelectorAll('.element-overlay-svg .element-box')).toHaveLength(0)
+
+    // Switching back to Detect restores them without re-calling the API
+    fireEvent.click(screen.getByRole('button', { name: 'Detect' }))
+    expect(container.querySelectorAll('.element-overlay-svg .element-box')).toHaveLength(2)
+    expect(bridge.analyzeElements).toHaveBeenCalledTimes(1)
+
+    // Clicking Clear regions removes detected boxes cleanly
+    fireEvent.click(screen.getAllByRole('button', { name: /Clear regions/ })[0])
+    expect(container.querySelectorAll('.element-overlay-svg .element-box')).toHaveLength(0)
+  })
+
+  it('opens a draggable zoomable viewer for reference and generated images and supports creation stage zoom/pan', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    const bridge = window.imageCanvas!
+    const doneTask: ImageCanvasTask = {
+      id: 'done-viewer',
+      providerId: 'a',
+      modelId: model.id,
+      prompt: 'a crystal lake',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed',
+      assets: ['viewer-asset']
+    }
+    bridge.history = vi.fn(async () => [doneTask])
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+
+    const { container } = render(<Workbench />)
+    const viewport = await screen.findByTestId('creation-stage-viewport')
+
+    // Inline zoom controls inside Creation Gallery
+    const zoomIn = within(viewport).getByRole('button', { name: 'Zoom in' })
+    fireEvent.click(zoomIn)
+    expect(within(viewport).getByText('125%')).toBeInTheDocument()
+
+    // Dragging on the stage pans instead of opening the modal
+    fireEvent.pointerDown(viewport, { button: 0, pointerId: 1, clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(viewport, { pointerId: 1, clientX: 140, clientY: 130 })
+    fireEvent.pointerUp(viewport, { pointerId: 1, clientX: 140, clientY: 130 })
+    fireEvent.click(within(viewport).getByRole('button', { name: 'Open full image' }))
+    expect(container.querySelector('dialog.image-viewer-modal')).toBeNull()
+
+    // Fit window resets zoom to 100%
+    fireEvent.click(within(viewport).getByRole('button', { name: 'Fit window' }))
+    expect(within(viewport).getByText('100%')).toBeInTheDocument()
+
+    // Upload a reference image and open it in the draggable/zoomable ImageViewerModal
+    fireEvent.change(container.querySelector('input[type=file]')!, {
+      target: { files: [new File([png], 'ref.png', { type: 'image/png' })] }
+    })
+    await waitFor(() => expect(container.querySelectorAll('.reference img')).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: /Open full image.*Reference images 1/ }))
+    const dialog = await waitFor(() => {
+      const el = container.querySelector('dialog.image-viewer-modal')
+      expect(el).not.toBeNull()
+      return el as HTMLDialogElement
+    })
+    const header = within(dialog).getByTestId('image-viewer-header')
+    fireEvent.pointerDown(header, { button: 0, pointerId: 2, clientX: 200, clientY: 80 })
+    fireEvent.pointerMove(header, { pointerId: 2, clientX: 260, clientY: 120 })
+    fireEvent.pointerUp(header, { pointerId: 2, clientX: 260, clientY: 120 })
+    expect(dialog.style.transform).toContain('translate3d(60px, 40px, 0)')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Zoom in' }))
+    expect(within(dialog).getByText('125%')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(container.querySelector('dialog.image-viewer-modal')).toBeNull()
+  })
+
+  it('renders Gemini aurora animations while generating in creation mode and restyling in edit mode', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    const bridge = window.imageCanvas!
+    const runningTask: ImageCanvasTask = {
+      id: 'gen-aurora',
+      providerId: 'a',
+      modelId: model.id,
+      prompt: 'northern lights over glass mountains',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'running',
+      assets: []
+    }
+    bridge.history = vi.fn(async () => [runningTask])
+    const view = render(<Workbench />)
+    expect(await screen.findByTestId('gemini-gen-stage')).toBeInTheDocument()
+    view.unmount()
+
+    // Edit mode restyle aurora veil while running
+    const root: ImageCanvasTask = {
+      id: 'root-aurora',
+      rootTaskId: 'root-aurora',
+      importedLocal: true,
+      providerId: 'local',
+      modelId: 'local',
+      prompt: '',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed',
+      assets: ['base-aurora'],
+      outputSizes: ['1024x1024']
+    }
+    let finishEdit: ((tasks: ImageCanvasTask[]) => void) | undefined
+    bridge.history = vi.fn(async () => [root])
+    bridge.versionTree = vi.fn(async () => [root])
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+    bridge.submitEdit = vi.fn(
+      () =>
+        new Promise<ImageCanvasTask[]>((resolve) => {
+          finishEdit = resolve
+        })
+    )
+
+    const { container } = render(<Workbench />)
+    fireEvent.click(await screen.findByRole('button', { name: /Refine image/ }))
+    await screen.findByRole('toolbar')
+    const img = screen.getByAltText('Current version')
+    Object.defineProperties(img, {
+      naturalWidth: { value: 1024, configurable: true },
+      naturalHeight: { value: 1024, configurable: true }
+    })
+    fireEvent.load(img)
+    fireEvent.click(screen.getByRole('button', { name: 'Restyle' }))
+    const panel = await screen.findByRole('region', { name: 'Restyle' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Cinematic Film' }))
+    fireEvent.click(screen.getByRole('button', { name: /Apply edits/ }))
+
+    const mist = await waitFor(() => {
+      const el = container.querySelector('.canvas-generating-mist.mode-restyle')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    expect(mist).toHaveTextContent('Restyling image…')
+    expect(mist.style.getPropertyValue('--restyle-swatch')).toContain('linear-gradient')
+    finishEdit?.([{ ...root, id: 'done-aurora', status: 'completed', assets: ['done-aurora-asset'] }])
+  })
+
+  it('draws freehand loops as a single open stroke while dragging and closes into a polygon on release', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 400))
+    const bridge = window.imageCanvas!
+    const root: ImageCanvasTask = {
+      id: 'root-freehand',
+      rootTaskId: 'root-freehand',
+      importedLocal: true,
+      providerId: 'local',
+      modelId: 'local',
+      prompt: '',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed',
+      assets: ['base-freehand'],
+      outputSizes: ['1200x800']
+    }
+    bridge.history = vi.fn(async () => [root])
+    bridge.versionTree = vi.fn(async () => [root])
+    bridge.submitEdit = vi.fn()
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+
+    const { container } = render(<Workbench />)
+    fireEvent.click(await screen.findByRole('button', { name: /Refine image/ }))
+    await screen.findByRole('toolbar')
+    const img = screen.getByAltText('Current version')
+    Object.defineProperties(img, {
+      naturalWidth: { value: 1200, configurable: true },
+      naturalHeight: { value: 800, configurable: true }
+    })
+    fireEvent.load(img)
+
+    expect(screen.getByRole('button', { name: 'Pan' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Markup' }))
+    const area = screen.getByLabelText('Refinement canvas')
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(area, { pointerId: 1, clientX: 200, clientY: 120 })
+    fireEvent.pointerMove(area, { pointerId: 1, clientX: 220, clientY: 200 })
+
+    // While dragging: single open polyline + start dot, no premature closing polygon
+    await waitFor(() => expect(container.querySelector('.markup-layer polyline')).not.toBeNull())
+    expect(container.querySelector('.markup-layer polygon')).toBeNull()
+
+    // On release: cleanly closes into a filled polygon annotation
+    fireEvent.pointerUp(area, { pointerId: 1, clientX: 130, clientY: 210 })
+    await waitFor(() => expect(container.querySelector('.markup-layer polygon')).not.toBeNull())
+    expect(container.querySelector('.markup-layer polyline')).toBeNull()
+  })
+
+  it('shows Gemini-style element drawer with 3D squeeze, hover spotlight, recolor, text replace, quick chips, and instant submit', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 500))
+    const bridge = window.imageCanvas!
+    const root: ImageCanvasTask = {
+      id: 'root-drawer',
+      rootTaskId: 'root-drawer',
+      importedLocal: true,
+      providerId: 'local',
+      modelId: 'local',
+      prompt: '',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed',
+      assets: ['base-drawer'],
+      outputSizes: ['1200x800']
+    }
+    const done: ImageCanvasTask = {
+      ...root,
+      id: 'done-drawer',
+      assets: ['done-drawer-asset'],
+      parentAssetId: 'base-drawer',
+      parentTaskId: 'root-drawer'
+    }
+    bridge.history = vi.fn(async () => [root])
+    bridge.versionTree = vi.fn(async () => [root])
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+    bridge.submitEdit = vi.fn(async () => [done])
+    bridge.visionCatalog = vi.fn(async () => [
+      { providerId: 'zen-api', providerName: 'Zen-API', managed: true, visionModels: [] }
+    ])
+    bridge.analyzeElements = vi.fn(async () => ({
+      requestId: 'req-drawer',
+      sourceDigest: 'd-drawer',
+      providerId: 'zen-api',
+      modelId: 'managed',
+      analysisVersion: 2,
+      cached: false,
+      durationMs: 35,
+      elements: [
+        {
+          id: 'el-text',
+          label: 'Banner Title',
+          description: 'White banner lettering on wall',
+          text: 'XUANWU LAKE',
+          suggestions: ['Make letters golden neon', 'Switch to serif font'],
+          category: 'text',
+          box: { x: 0.2, y: 0.2, width: 0.4, height: 0.15 }
+        },
+        {
+          id: 'el-arch',
+          label: 'Golden Arch',
+          description: 'Metallic arch at end of corridor',
+          category: 'decor',
+          box: { x: 0.3, y: 0.4, width: 0.4, height: 0.5 }
+        }
+      ]
+    }))
+
+    const { container } = render(<Workbench />)
+    fireEvent.click(await screen.findByRole('button', { name: /Refine image/ }))
+    await screen.findByRole('toolbar')
+    const img = screen.getByAltText('Current version')
+    Object.defineProperties(img, {
+      naturalWidth: { value: 1200, configurable: true },
+      naturalHeight: { value: 800, configurable: true }
+    })
+    fireEvent.load(img)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Detect' }))
+    fireEvent.click(screen.getAllByRole('button', { name: /Detect elements/ })[0])
+
+    // Drawer opens and squeezes canvas in 3D perspective
+    const drawer = await screen.findByRole('region', { name: 'Select' })
+    expect(container.querySelector('.gesture-area.drawer-stage-squeezed')).not.toBeNull()
+    expect(within(drawer).getByText('Banner Title')).toBeInTheDocument()
+    expect(within(drawer).getByText('XUANWU LAKE')).toBeInTheDocument()
+
+    // Hovering a card highlights the matching element on the canvas
+    const textCard = container.querySelector('[data-element-card="el-text"]')!
+    fireEvent.mouseEnter(textCard)
+    expect(container.querySelector('.element-box[data-element-id="el-text"]')?.classList.contains('hovered')).toBe(true)
+    fireEvent.mouseLeave(textCard)
+
+    // Clicking the card opens detail view with Recolor, Text Replace, and server suggestions
+    fireEvent.click(textCard)
+    const detail = await screen.findByRole('region', { name: 'Banner Title' })
+    fireEvent.click(within(detail).getByRole('button', { name: 'Choose target color' }))
+    fireEvent.click(within(detail).getByRole('button', { name: 'Champagne gold' }))
+    expect(within(detail).getByLabelText('Enter edit instructions')).toHaveValue(
+      'Recolor to #D4AF37 (Champagne gold), preserving natural material texture and lighting'
+    )
+
+    // Edit text replacement and click a suggestion chip
+    fireEvent.change(within(detail).getByLabelText('Replace text'), { target: { value: 'NANJING LAKE' } })
+    fireEvent.click(within(detail).getByRole('button', { name: 'Make letters golden neon' }))
+    const instructionVal = (within(detail).getByLabelText('Enter edit instructions') as HTMLTextAreaElement).value
+    expect(instructionVal).toContain('NANJING LAKE')
+    expect(instructionVal).toContain('Make letters golden neon')
+
+    // Save & back keeps the edit in pending changes without triggering immediate submission
+    fireEvent.click(within(detail).getByRole('button', { name: 'Save & back' }))
+    expect(bridge.submitEdit).not.toHaveBeenCalled()
+    expect(screen.getByRole('region', { name: 'Select' })).toBeInTheDocument()
+
+    // Re-open card and click explicit Generate now button inside the detail drawer
+    fireEvent.click(container.querySelector('[data-element-card="el-text"]')!)
+    const reopenedDetail = await screen.findByRole('region', { name: 'Banner Title' })
+    fireEvent.click(within(reopenedDetail).getByRole('button', { name: /Generate now/ }))
+    await waitFor(() => expect(bridge.submitEdit).toHaveBeenCalledTimes(1))
+    expect(bridge.submitEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        annotations: [
+          expect.objectContaining({
+            label: 'Banner Title',
+            operation: 'markup',
+            prompt: expect.stringContaining('NANJING LAKE')
+          })
+        ]
+      })
+    )
+  })
+
+  it('auto-clears prompt and references after submit, supports reuse params, continue-from-image dynamic CTA, and clipboard paste', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    const bridge = window.imageCanvas!
+    const completedTask: ImageCanvasTask = {
+      id: 'task-scheme-a',
+      providerId: 'a',
+      modelId: model.id,
+      prompt: 'a glass cabin in snow',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed',
+      assets: ['cabin-out'],
+      referenceAssets: ['cabin-ref-1']
+    }
+    bridge.history = vi.fn(async () => [])
+    bridge.asset = vi.fn(async (id) => `data:image/png;base64,${id}`)
+    bridge.assetPreview = vi.fn(async (id) => `data:image/webp;base64,${id}`)
+    bridge.submit = vi.fn(async () => completedTask)
+
+    const { container } = render(<Workbench />)
+    await waitFor(() => expect(screen.getByLabelText('Provider')).toHaveValue('a'))
+
+    // Default CTA explicitly states new generation; paste image via clipboardData
+    expect(screen.getByRole('button', { name: /Generate image \(new\)/ })).toBeInTheDocument()
+    const promptArea = screen.getByLabelText('Prompt')
+    fireEvent.paste(promptArea, {
+      clipboardData: {
+        files: [new File([png], 'clipboard.png', { type: 'image/png' })],
+        items: []
+      }
+    })
+    await waitFor(() => expect(container.querySelectorAll('.reference img')).toHaveLength(1))
+    expect(screen.getByRole('button', { name: /Generate image \(1 ref\)/ })).toBeInTheDocument()
+
+    // Submit succeeds -> prompt & references auto-cleared (Scheme A) and contextual restore banner appears
+    fireEvent.change(promptArea, { target: { value: 'a glass cabin in snow' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate image \(1 ref\)/ }))
+    await waitFor(() => expect(bridge.submit).toHaveBeenCalledTimes(1))
+    await waitFor(() => {
+      expect(screen.getByLabelText('Prompt')).toHaveValue('')
+      expect(container.querySelectorAll('.reference img')).toHaveLength(0)
+    })
+    expect(screen.getByRole('button', { name: /Generate image \(new\)/ })).toBeInTheDocument()
+
+    // One-click restore banner restores both prompt and reference immediately
+    const restoreBtn = screen.getByRole('button', { name: /Restore last input \(1 ref\)/ })
+    fireEvent.click(restoreBtn)
+    expect(screen.getByLabelText('Prompt')).toHaveValue('a glass cabin in snow')
+    expect(container.querySelectorAll('.reference img')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /Restore last input/ })).toBeNull()
+
+    // Clear references and prompt, then verify Continue with image dynamic CTA
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: '' } })
+    const gallery = await screen.findByRole('region', { name: 'Batch results' })
+    fireEvent.click(within(gallery).getByRole('button', { name: /Continue with image/ }))
+    await waitFor(() => expect(container.querySelectorAll('.reference img')).toHaveLength(1))
+    expect(screen.getByRole('button', { name: /Generate image \(from current\)/ })).toBeInTheDocument()
+
+    // Clear references button empties references and restores new-generation CTA
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(container.querySelectorAll('.reference img')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: /Generate image \(new\)/ })).toBeInTheDocument()
+
+    // Reuse prompt & 1 ref restores original prompt and referenceAssets from gallery action bar
+    fireEvent.click(within(gallery).getByRole('button', { name: /Reuse prompt & 1 ref/ }))
+    await waitFor(() => {
+      expect(screen.getByLabelText('Prompt')).toHaveValue('a glass cabin in snow')
+      expect(container.querySelectorAll('.reference img')).toHaveLength(1)
+    })
+  })
+
+  it('persists detected elements per asset version across reloads while keeping child versions independent', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 500))
+    const bridge = window.imageCanvas!
+    const v1: ImageCanvasTask = {
+      id: 'v1-persist',
+      rootTaskId: 'v1-persist',
+      importedLocal: true,
+      providerId: 'local',
+      modelId: 'local',
+      prompt: '',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed',
+      assets: ['v1-asset'],
+      outputSizes: ['1200x800']
+    }
+    const v2: ImageCanvasTask = {
+      ...v1,
+      id: 'v2-persist',
+      importedLocal: false,
+      parentTaskId: 'v1-persist',
+      parentAssetId: 'v1-asset',
+      assets: ['v2-asset']
+    }
+    bridge.history = vi.fn(async () => [v1])
+    bridge.versionTree = vi.fn(async () => [v1, v2])
+    bridge.submitEdit = vi.fn()
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+    bridge.visionCatalog = vi.fn(async () => [
+      { providerId: 'zen-api', providerName: 'Zen-API', managed: true, visionModels: [] }
+    ])
+    bridge.analyzeElements = vi.fn(async () => ({
+      requestId: 'req-v1',
+      sourceDigest: 'd-v1',
+      providerId: 'zen-api',
+      modelId: 'managed',
+      analysisVersion: 2,
+      cached: false,
+      durationMs: 25,
+      elements: [
+        { id: 'el-1', label: 'Oak Desk', category: 'furniture', box: { x: 0.2, y: 0.4, width: 0.4, height: 0.3 } }
+      ]
+    }))
+
+    const first = render(<Workbench />)
+    fireEvent.click(await screen.findByRole('button', { name: /Refine image/ }))
+    await screen.findByRole('toolbar')
+    const img = screen.getByAltText('Current version')
+    Object.defineProperties(img, {
+      naturalWidth: { value: 1200, configurable: true },
+      naturalHeight: { value: 800, configurable: true }
+    })
+    fireEvent.load(img)
+
+    // Detect on v1
+    fireEvent.click(screen.getByRole('button', { name: 'Detect' }))
+    fireEvent.click(screen.getAllByRole('button', { name: /Detect elements/ })[0])
+    expect(await screen.findByText('Oak Desk')).toBeInTheDocument()
+    expect(bridge.analyzeElements).toHaveBeenCalledTimes(1)
+
+    // Switch to v2 -> v2 starts clean (no stale v1 elements)
+    fireEvent.click(screen.getByRole('button', { name: /^v2/ }))
+    await waitFor(() =>
+      expect(screen.getByAltText('Current version')).toHaveAttribute('src', 'data:image/png;base64,v2-asset')
+    )
+    expect(screen.queryByText('Oak Desk')).toBeNull()
+
+    // Switch back to v1 -> v1 elements restore from IndexedDB without calling analyzeElements again
+    fireEvent.click(screen.getByRole('button', { name: /^v1/ }))
+    expect(await screen.findByText('1 elements detected')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Detect' }))
+    expect(await screen.findByText('Oak Desk')).toBeInTheDocument()
+    expect(bridge.analyzeElements).toHaveBeenCalledTimes(1)
+
+    // Unmount and remount (simulating app refresh) -> v1 elements still restored from IndexedDB
+    first.unmount()
+    render(<Workbench />)
+    fireEvent.click(await screen.findByRole('button', { name: /Refine image/ }))
+    await screen.findByRole('toolbar')
+    fireEvent.click(screen.getByRole('button', { name: 'Detect' }))
+    expect(await screen.findByText('Oak Desk')).toBeInTheDocument()
+    expect(bridge.analyzeElements).toHaveBeenCalledTimes(1)
   })
 })

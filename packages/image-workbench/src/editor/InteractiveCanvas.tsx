@@ -6,10 +6,11 @@ import type {
   ImageCanvasEditSubmitInput
 } from '@shared/config/imageCanvas'
 import { computeRatioExpansion, editPalette } from '@shared/config/imageEditPrompts'
-import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { canvasTransform, clamp, fit, shortcutAllowed, type Size } from './canvasTransform'
+import { ElementDrawer } from './ElementDrawer'
 import { ElementOverlay, findElementAnnotation } from './ElementOverlay'
 import { anchor, MarkupCanvasLayer } from './MarkupCanvasLayer'
 import { PinPopover } from './PinPopover'
@@ -52,12 +53,18 @@ type Props = {
   hasVisionModel: boolean
   onAnalyze: (forceRefresh?: boolean) => void
   onCancelAnalyze: () => void
+  onClearElements: () => void
+  onPreviewImage?: (src: string, alt: string) => void
+  onApplyNow?: () => void
+  canApply?: boolean
   restyle: ImageCanvasEditSubmitInput['restyle']
   onRestyleChange: (next: ImageCanvasEditSubmitInput['restyle']) => void
   resize: ImageCanvasEditSubmitInput['resize']
   onResizeChange: (next: ImageCanvasEditSubmitInput['resize']) => void
   onClearAnnotations: () => void
   running: boolean
+  runningKind?: 'restyle' | 'resize' | 'edit'
+  runningSwatch?: string
   revealKey: number
   onSourceSize?: (size: Size) => void
 }
@@ -82,12 +89,18 @@ export function InteractiveCanvas({
   hasVisionModel,
   onAnalyze,
   onCancelAnalyze,
+  onClearElements,
+  onPreviewImage,
+  onApplyNow,
+  canApply = true,
   restyle,
   onRestyleChange,
   resize,
   onResizeChange,
   onClearAnnotations,
   running,
+  runningKind = 'edit',
+  runningSwatch,
   revealKey,
   onSourceSize
 }: Props) {
@@ -97,19 +110,62 @@ export function InteractiveCanvas({
   const [loaded, setLoaded] = useState(false)
   const [view, setView] = useState<Size>({ width: 1, height: 1 })
   const [camera, setCamera] = useState(fit)
-  const [tool, setTool] = useState<Tool>('markup')
+  const [tool, setTool] = useState<Tool>('pan')
   const [mode, setMode] = useState<Mode>('polygon')
   const [radius, setRadius] = useState(25)
   const [divider, setDivider] = useState(50)
   const [space, setSpace] = useState(false)
   const [smoothCamera, setSmoothCamera] = useState(false)
   const [revealing, setRevealing] = useState(revealKey > 0)
+  const [drawerOpen, setDrawerOpen] = useState(true)
+  const [activeElementId, setActiveElementId] = useState<string>()
+  const [hoveredElementId, setHoveredElementId] = useState<string>()
   const gesture = useRef<Gesture | undefined>(undefined)
   const frame = useRef(0)
   const [preview, setPreview] = useState<CanvasAnnotationGeometry>()
-  const transform = canvasTransform(size, view, camera)
   const chosen = annotations.find((a) => a.number === selected)
   const comparing = peek || split
+  const showElementOverlay = analyzing || tool === 'select' || tool === 'erase'
+  const showElementDrawer = !comparing && !disabled && tool === 'select' && elements.length > 0 && drawerOpen
+  const drawerReserve = showElementDrawer && view.width >= 520 ? Math.min(352, Math.round(view.width * 0.48)) : 0
+  const stageView = drawerReserve > 0 ? { width: Math.max(160, view.width - drawerReserve), height: view.height } : view
+  const rawTransform = canvasTransform(size, stageView, camera)
+  const transform =
+    drawerReserve > 0
+      ? {
+          ...rawTransform,
+          left: rawTransform.left + drawerReserve,
+          toUnit: (p: CanvasPoint) => rawTransform.toUnit({ x: p.x - drawerReserve, y: p.y }),
+          toView: (p: CanvasPoint) => {
+            const v = rawTransform.toView(p)
+            return { x: v.x + drawerReserve, y: v.y }
+          },
+          zoomAt: (p: CanvasPoint, next: number) => rawTransform.zoomAt({ x: p.x - drawerReserve, y: p.y }, next)
+        }
+      : rawTransform
+  const runningLabel =
+    runningKind === 'restyle'
+      ? t('restylingStatus')
+      : runningKind === 'resize'
+        ? t('resizingStatus')
+        : t('refiningStatus')
+  useEffect(() => {
+    if (elements.length > 0) {
+      setDrawerOpen(true)
+      setActiveElementId((prev) => (prev && elements.some((el) => el.id === prev) ? prev : undefined))
+    } else {
+      setActiveElementId(undefined)
+      setHoveredElementId(undefined)
+    }
+  }, [elements])
+  useEffect(() => {
+    if (tool !== 'select') {
+      setActiveElementId(undefined)
+      setHoveredElementId(undefined)
+    } else if (elements.length > 0) {
+      setDrawerOpen(true)
+    }
+  }, [tool, elements.length])
   useEffect(() => {
     if (revealKey <= 0) return
     setRevealing(true)
@@ -159,7 +215,11 @@ export function InteractiveCanvas({
       }
       if (k === 'escape') {
         select()
-        setTool((prev) => (prev === 'restyle' || prev === 'resize' ? 'pan' : prev))
+        if (activeElementId) {
+          setActiveElementId(undefined)
+        } else {
+          setTool((prev) => (prev === 'restyle' || prev === 'resize' ? 'pan' : prev))
+        }
       }
     }
     const up = (event: KeyboardEvent) => {
@@ -199,6 +259,31 @@ export function InteractiveCanvas({
   }
   const selectElement = (el: DetectedImageElement) => {
     if (disabled) return
+    if (tool === 'select') {
+      setDrawerOpen(true)
+      setActiveElementId(el.id)
+      select(undefined)
+      const existing = findElementAnnotation(annotations, el)
+      if (!existing) {
+        if (annotations.length >= 8) {
+          error(new Error('annotation_limit'))
+          return
+        }
+        const number = editPalette.findIndex((_, i) => !annotations.some((a) => a.number === i + 1)) + 1
+        if (!number) return
+        change([
+          ...annotations,
+          {
+            number,
+            geometry: { type: 'box', ...el.box },
+            color: editPalette[number - 1],
+            operation: 'markup',
+            label: el.label
+          }
+        ])
+      }
+      return
+    }
     const existing = findElementAnnotation(annotations, el)
     if (existing) {
       select(existing.number)
@@ -223,7 +308,7 @@ export function InteractiveCanvas({
     ])
     select(operation === 'markup' ? number : undefined)
   }
-  const sample = (g: Gesture, e: PointerEvent<HTMLDivElement>) => {
+  const sample = (g: Gesture, e: PointerEvent<HTMLDivElement>, force = false) => {
     const pos = local(e)
     if (g.tool === 'pan') {
       setCamera((c) => ({ ...c, pan: { x: g.pan.x + pos.x - g.start.x, y: g.pan.y + pos.y - g.start.y } }))
@@ -234,8 +319,16 @@ export function InteractiveCanvas({
       if (point.x === last.x && point.y === last.y) return
       if (g.mode === 'box') g.points[1] = point
       else {
+        if (
+          !force &&
+          Math.hypot((point.x - last.x) * transform.width, (point.y - last.y) * transform.height) < 3
+        ) {
+          return
+        }
         const limit = g.mode === 'polygon' ? 256 : 4096
-        if (g.points.length >= limit) g.points = g.points.filter((_, i) => i % 2 === 0)
+        if (g.points.length >= limit) {
+          g.points = g.points.filter((_, i, all) => i === 0 || i === all.length - 1 || i % 2 === 0)
+        }
         g.points.push(point)
       }
     }
@@ -263,7 +356,7 @@ export function InteractiveCanvas({
     frame.current = 0
     setPreview(undefined)
     if (e.type === 'pointercancel' || disabled) return
-    if (e.type === 'pointerup') sample(g, e)
+    if (e.type === 'pointerup') sample(g, e, true)
     if (g.tool === 'pan') return
     const shape = geometry(g, radius)
     if (shape.type === 'box' && (!shape.width || !shape.height)) return
@@ -312,13 +405,16 @@ export function InteractiveCanvas({
         className="canvas-viewport"
         ref={viewport}
         onWheel={(e) => {
-          if (!gesture.current && !(e.target as Element).closest('.pin-popover,.canvas-subbar,.canvas-flyout')) {
+          if (
+            !gesture.current &&
+            !(e.target as Element).closest('.pin-popover,.canvas-subbar,.canvas-flyout,.element-drawer')
+          ) {
             setSmoothCamera(false)
             setCamera(transform.zoomAt(local(e), camera.zoom * Math.exp(-e.deltaY * 0.0015)))
           }
         }}>
         <div
-          className="gesture-area"
+          className={`gesture-area${showElementDrawer ? ' drawer-stage-squeezed' : ''}`}
           aria-label={t('canvas')}
           style={{
             cursor:
@@ -334,7 +430,7 @@ export function InteractiveCanvas({
           onPointerCancel={end}
           onLostPointerCapture={end}>
           <div
-            className={`canvas-image${smoothCamera ? ' smooth-camera' : ''}${revealing ? ' canvas-reveal' : ''}`}
+            className={`canvas-image${smoothCamera || showElementDrawer ? ' smooth-camera' : ''}${revealing ? ' canvas-reveal' : ''}${showElementDrawer ? ' canvas-3d-tilt' : ''}`}
             style={{ left: transform.left, top: transform.top, width: transform.width, height: transform.height }}>
             {resizePreview && !comparing && (
               <div
@@ -365,8 +461,33 @@ export function InteractiveCanvas({
             />
             {revealing && <div className="canvas-reveal-beam" aria-hidden="true" />}
             {running && !comparing && (
-              <div className="canvas-generating-mist" role="status" aria-live="polite">
-                <span className="canvas-generating-pill">✧ {t('running')}…</span>
+              <div
+                className={`canvas-generating-mist mode-${runningKind}`}
+                data-running-mode={runningKind}
+                style={
+                  runningSwatch ? ({ '--restyle-swatch': runningSwatch } as CSSProperties) : undefined
+                }
+                role="status"
+                aria-live="polite">
+                <div className="aurora-field" aria-hidden="true">
+                  <span className="aurora-orb aurora-orb-1" />
+                  <span className="aurora-orb aurora-orb-2" />
+                  <span className="aurora-orb aurora-orb-3" />
+                  {runningSwatch && <span className="aurora-swatch-wash" />}
+                  <span className="aurora-sheen" />
+                  <span className="aurora-spark aurora-spark-1">✦</span>
+                  <span className="aurora-spark aurora-spark-2">✧</span>
+                  <span className="aurora-spark aurora-spark-3">✦</span>
+                </div>
+                <span className="canvas-generating-pill">
+                  <svg className="gemini-star-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                    <path
+                      fill="currentColor"
+                      d="M12 1.5c.8 5.4 5.1 9.7 10.5 10.5-5.4.8-9.7 5.1-10.5 10.5-.8-5.4-5.1-9.7-10.5-10.5C6.9 11.2 11.2 6.9 12 1.5Z"
+                    />
+                  </svg>
+                  <span>{runningLabel}</span>
+                </span>
               </div>
             )}
             {before && comparing && (
@@ -380,14 +501,19 @@ export function InteractiveCanvas({
             )}
             {!comparing && (
               <>
-                <ElementOverlay
-                  {...transform}
-                  elements={elements}
-                  annotations={annotations}
-                  interactive={!disabled && (tool === 'select' || tool === 'erase')}
-                  analyzing={analyzing}
-                  onSelectElement={selectElement}
-                />
+                {showElementOverlay && (
+                  <ElementOverlay
+                    {...transform}
+                    elements={elements}
+                    annotations={annotations}
+                    interactive={!disabled && (tool === 'select' || tool === 'erase')}
+                    analyzing={analyzing}
+                    externalHoveredId={hoveredElementId}
+                    activeElementId={showElementDrawer ? activeElementId : undefined}
+                    onHoverChange={setHoveredElementId}
+                    onSelectElement={selectElement}
+                  />
+                )}
                 <MarkupCanvasLayer
                   {...transform}
                   annotations={annotations}
@@ -430,6 +556,7 @@ export function InteractiveCanvas({
                 tool={tool}
                 choose={(v) => {
                   select()
+                  if (v === 'select' && elements.length > 0) setDrawerOpen(true)
                   setTool(v)
                 }}
                 mode={mode}
@@ -449,7 +576,44 @@ export function InteractiveCanvas({
                 detectedCount={elements.length}
                 onAnalyze={onAnalyze}
                 onCancelAnalyze={onCancelAnalyze}
+                onClearElements={() => {
+                  setActiveElementId(undefined)
+                  setHoveredElementId(undefined)
+                  onClearElements()
+                }}
               />
+              {showElementDrawer && (
+                <ElementDrawer
+                  src={src}
+                  elements={elements}
+                  annotations={annotations}
+                  activeElementId={activeElementId}
+                  hoveredElementId={hoveredElementId}
+                  disabled={disabled}
+                  analyzing={analyzing}
+                  canApply={canApply}
+                  onSelectElementId={(id) => {
+                    setActiveElementId(id)
+                    select(undefined)
+                  }}
+                  onHoverElementId={setHoveredElementId}
+                  onChangeAnnotations={change}
+                  onClearElements={() => {
+                    setActiveElementId(undefined)
+                    setHoveredElementId(undefined)
+                    onClearElements()
+                  }}
+                  onReanalyze={() => onAnalyze(true)}
+                  onApplyNow={() => onApplyNow?.()}
+                  onClose={() => {
+                    setActiveElementId(undefined)
+                    setDrawerOpen(false)
+                  }}
+                  onError={error}
+                  onUpload={upload}
+                  onPreviewImage={onPreviewImage}
+                />
+              )}
               {tool === 'restyle' && (
                 <RestyleFlyout
                   restyle={restyle}
@@ -461,6 +625,7 @@ export function InteractiveCanvas({
                   error={error}
                   upload={upload}
                   onClose={() => setTool('pan')}
+                  onPreviewImage={onPreviewImage}
                 />
               )}
               {tool === 'resize' && (
@@ -481,6 +646,7 @@ export function InteractiveCanvas({
                   view={view}
                   error={error}
                   upload={upload}
+                  onPreviewImage={onPreviewImage}
                   update={(next) => change(annotations.map((a) => (a === chosen ? next : a)))}
                   remove={() => {
                     select()

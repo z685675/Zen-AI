@@ -92,6 +92,8 @@ export type DetectedImageElement = {
   id: string
   label: string
   description?: string
+  text?: string
+  suggestions?: string[]
   category: string
   box: CanvasBox
   confidence?: number

@@ -121,14 +121,14 @@ export function useDraftHistory<T>(
     void commit(id ? { id } : { value: next })
   }
 
-  const submitted = (snapshot: T) => {
+  const submitted = (snapshot: T, nextValue: T = snapshot) => {
     const id = idRef.current
     if (!id || snapshot !== valueRef.current) return
     clearTimeout(timeout.current)
     pending.current = undefined
-    loadEditor(snapshot)
+    loadEditor(nextValue)
     setRecords((items) => items.filter((item) => item.id !== id))
-    void commit({ value: snapshot }, { remove: id })
+    void commit({ value: nextValue }, { remove: id })
   }
 
   return { value, valueRef, setValue, records, activeId, hydrated, select, submitted, flush }
