@@ -56,6 +56,18 @@ import {
 } from '@renderer/utils/messageUtils/find'
 import { appendTextToLastUserMessage, containsSupportedVariables, replacePromptVariables } from '@renderer/utils/prompt'
 import { NOT_SUPPORT_API_KEY_PROVIDER_TYPES, NOT_SUPPORT_API_KEY_PROVIDERS } from '@renderer/utils/provider'
+import {
+  buildStreamResumeMessages,
+  createStreamResumeStitcher,
+  getTransientStreamDisconnectReason,
+  isSuppressedResumeChunk,
+  isTransientStreamDisconnectError,
+  MIN_STREAM_RESUME_TEXT_CHARS,
+  STREAM_RESUME_DELAY_MS,
+  STREAM_SIDE_EFFECT_CHUNK_TYPES,
+  waitWithAbort,
+  ZERO_OUTPUT_STREAM_RETRY_DELAY_MS
+} from '@renderer/utils/streamDisconnect'
 import { getUsageCacheStats } from '@renderer/utils/usage'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { DIAGNOSTIC_OPERATION_HEADER, TOPIC_NAMING_REQUEST_HEADERS } from '@shared/diagnostics'
@@ -1027,6 +1039,10 @@ export async function fetchChatCompletion({
     visibleOutput: boolean
     contextError?: unknown
     completeChunk?: Chunk
+    resumeStats?: {
+      existingChars: number
+      dedupedChars: number
+    }
   }
 
   const quotaTask = new ModelDailyQuotaTask(managedModelFetch(fetch))
@@ -1121,6 +1137,10 @@ export async function fetchChatCompletion({
     kind: 'completion_attempt_failure'
     error: unknown
     visibleOutput: boolean
+    hasSideEffect: boolean
+    accumulatedMainText: string
+    mainTextBlockOpen: boolean
+    resumeDedupedChars?: number
     failedCapability?: LearnableModelCapability
   }
 
@@ -1136,11 +1156,15 @@ export async function fetchChatCompletion({
 
   const runSingleCompletionAttempt = async (
     attemptMessages: ModelMessage[],
-    cacheExtensionAttempt: CacheExtensionAttempt
+    cacheExtensionAttempt: CacheExtensionAttempt,
+    attemptOptions?: { resume?: { existingText: string } }
   ): Promise<CompletionAttemptResult> => {
+    const resumeExistingText = attemptOptions?.resume?.existingText
+    const resumeStitcher = resumeExistingText !== undefined ? createStreamResumeStitcher(resumeExistingText) : undefined
     recordDiagnostic(diagnosticId, 'response', 'attempt-started', {
       inputTokens: estimateModelMessagesTokens(attemptMessages).totalTokens,
-      messageCount: attemptMessages.length
+      messageCount: attemptMessages.length,
+      ...(resumeStitcher ? { resume: true } : {})
     })
     const {
       params: aiSdkParams,
@@ -1149,9 +1173,9 @@ export async function fetchChatCompletion({
       webSearchPluginConfig,
       idleTimeout
     } = await buildStreamTextParams(attemptMessages, assistant, provider, {
-      mcpTools,
-      allowedTools,
-      webSearchProviderId: assistant.webSearchProviderId,
+      mcpTools: resumeStitcher ? [] : mcpTools,
+      allowedTools: resumeStitcher ? [] : allowedTools,
+      webSearchProviderId: resumeStitcher ? undefined : assistant.webSearchProviderId,
       stableSystemTime: !prompt,
       requestOptions: {
         ...requestOptions,
@@ -1160,8 +1184,12 @@ export async function fetchChatCompletion({
     })
 
     const usePromptToolUse =
-      isPromptToolUse(assistant) || (isToolUseModeFunction(assistant) && !isFunctionCallingModel(assistant.model))
+      !resumeStitcher &&
+      (isPromptToolUse(assistant) || (isToolUseModeFunction(assistant) && !isFunctionCallingModel(assistant.model)))
     let visibleOutput = false
+    let hasSideEffect = false
+    let accumulatedMainText = ''
+    let mainTextBlockOpen = false
     let contextError: unknown
     let pendingErrorChunk: ErrorChunk | undefined
     let pendingCompleteChunk: Chunk | undefined
@@ -1191,11 +1219,61 @@ export async function fetchChatCompletion({
           pendingErrorChunk = chunk
           return
         }
+        if (STREAM_SIDE_EFFECT_CHUNK_TYPES.has(chunk.type)) {
+          hasSideEffect = true
+        }
         // A stream may emit finish after an error, or reject its text promise
         // after finish. Commit success only once this attempt has settled.
         if (chunk.type === ChunkType.LLM_RESPONSE_COMPLETE) {
-          pendingCompleteChunk = chunk
+          if (resumeStitcher) {
+            const flushChunk = resumeStitcher.flushPendingDelta()
+            if (flushChunk) await onChunkReceived(flushChunk)
+            pendingCompleteChunk = resumeStitcher.patchResponseComplete(chunk)
+          } else {
+            pendingCompleteChunk = chunk
+          }
           return
+        }
+        if (resumeStitcher) {
+          if (isSuppressedResumeChunk(chunk)) {
+            return
+          }
+          if (chunk.type === ChunkType.TEXT_DELTA) {
+            if (!visibleOutput) {
+              if (topicId) setContextProcessingStatus(topicId, 'waiting', '正在接收模型回复')
+            }
+            visibleOutput = true
+            const forwarded = resumeStitcher.pushDelta(chunk)
+            if (forwarded) await onChunkReceived(forwarded)
+            return
+          }
+          if (chunk.type === ChunkType.TEXT_COMPLETE) {
+            const forwarded = resumeStitcher.finishText(chunk)
+            await onChunkReceived(forwarded)
+            return
+          }
+          if (chunk.type === ChunkType.BLOCK_COMPLETE) {
+            const flushChunk = resumeStitcher.flushPendingDelta()
+            if (flushChunk) await onChunkReceived(flushChunk)
+            const patchedChunk = resumeStitcher.patchBlockComplete(chunk)
+            recordDiagnostic(diagnosticId, 'response', 'model-complete', { usage: patchedChunk.response?.usage })
+            trackTokenUsage({ usage: patchedChunk.response?.usage, model: assistant?.model, source: 'chat' })
+            await onChunkReceived(patchedChunk)
+            return
+          }
+        }
+        if (chunk.type === ChunkType.TEXT_START) {
+          mainTextBlockOpen = true
+        } else if (chunk.type === ChunkType.TEXT_DELTA) {
+          mainTextBlockOpen = true
+          if (typeof chunk.text === 'string') {
+            accumulatedMainText = chunk.text
+          }
+        } else if (chunk.type === ChunkType.TEXT_COMPLETE) {
+          mainTextBlockOpen = false
+          if (typeof chunk.text === 'string') {
+            accumulatedMainText = chunk.text
+          }
         }
         if (visibleChunkTypes.has(chunk.type)) {
           if (!visibleOutput) {
@@ -1225,15 +1303,15 @@ export async function fetchChatCompletion({
         }
         await onChunkReceived(chunk)
       },
-      enableReasoning: capabilities.enableReasoning,
+      enableReasoning: resumeStitcher ? false : capabilities.enableReasoning,
       isPromptToolUse: usePromptToolUse,
-      isSupportedToolUse: isSupportedToolUse(assistant),
-      webSearchPluginConfig,
-      enableWebSearch: capabilities.enableWebSearch,
-      enableGenerateImage: capabilities.enableGenerateImage,
-      enableUrlContext: capabilities.enableUrlContext,
-      mcpMode: getMcpModeForRequest(assistant, mcpTools),
-      mcpTools,
+      isSupportedToolUse: resumeStitcher ? false : isSupportedToolUse(assistant),
+      webSearchPluginConfig: resumeStitcher ? undefined : webSearchPluginConfig,
+      enableWebSearch: resumeStitcher ? false : capabilities.enableWebSearch,
+      enableGenerateImage: resumeStitcher ? false : capabilities.enableGenerateImage,
+      enableUrlContext: resumeStitcher ? false : capabilities.enableUrlContext,
+      mcpMode: resumeStitcher ? 'disabled' : getMcpModeForRequest(assistant, mcpTools),
+      mcpTools: resumeStitcher ? [] : mcpTools,
       uiMessages,
       knowledgeRecognition: assistant.knowledgeRecognition,
       idleTimeout,
@@ -1278,6 +1356,10 @@ export async function fetchChatCompletion({
           kind: 'completion_attempt_failure',
           error,
           visibleOutput,
+          hasSideEffect,
+          accumulatedMainText,
+          mainTextBlockOpen,
+          resumeDedupedChars: resumeStitcher?.getDedupedChars(),
           failedCapability
         } satisfies CompletionAttemptFailure
       }
@@ -1300,22 +1382,54 @@ export async function fetchChatCompletion({
         kind: 'completion_attempt_failure',
         error: pendingErrorChunk.error,
         visibleOutput,
+        hasSideEffect,
+        accumulatedMainText,
+        mainTextBlockOpen,
+        resumeDedupedChars: resumeStitcher?.getDedupedChars(),
         failedCapability
       } satisfies CompletionAttemptFailure
     }
 
-    return { visibleOutput, contextError, completeChunk: contextError ? undefined : pendingCompleteChunk }
+    return {
+      visibleOutput,
+      contextError,
+      completeChunk: contextError ? undefined : pendingCompleteChunk,
+      ...(resumeStitcher && resumeExistingText !== undefined
+        ? {
+            resumeStats: {
+              existingChars: resumeExistingText.length,
+              dedupedChars: resumeStitcher.getDedupedChars()
+            }
+          }
+        : {})
+    }
   }
 
   const disabledCacheExtensions = readDisabledCacheExtensions(baseProvider.id, model.id)
   const runCompletionAttempt = async (attemptMessages: ModelMessage[]): Promise<CompletionAttemptResult> => {
     let activeAttemptMessages = attemptMessages
     let visionFallbackTried = false
+    let zeroOutputStreamRetryTried = false
+    let streamResumeTried = false
+    let resumeExistingText: string | undefined
 
     while (true) {
       const cacheExtensionAttempt: CacheExtensionAttempt = { disabled: disabledCacheExtensions, used: new Set() }
+      const isResumeAttempt = resumeExistingText !== undefined
       try {
-        return await runSingleCompletionAttempt(activeAttemptMessages, cacheExtensionAttempt)
+        const result = await runSingleCompletionAttempt(
+          activeAttemptMessages,
+          cacheExtensionAttempt,
+          isResumeAttempt ? { resume: { existingText: resumeExistingText! } } : undefined
+        )
+        if (isResumeAttempt) {
+          recordDiagnostic(diagnosticId, 'response', 'stream-auto-resume', {
+            success: true,
+            existingChars: result.resumeStats?.existingChars ?? resumeExistingText!.length,
+            dedupedChars: result.resumeStats?.dedupedChars ?? 0
+          })
+        }
+        return result
       } catch (failure) {
         // Never replay a partially delivered answer. The UI already owns
         // those chunks and a second request would duplicate visible content.
@@ -1327,6 +1441,16 @@ export async function fetchChatCompletion({
             : undefined
         const error = typedFailure?.error ?? failure
         const visibleOutput = typedFailure?.visibleOutput === true
+
+        if (isResumeAttempt) {
+          recordDiagnostic(diagnosticId, 'response', 'stream-auto-resume', {
+            success: false,
+            existingChars: resumeExistingText!.length,
+            dedupedChars: typedFailure?.resumeDedupedChars ?? 0
+          })
+          throw error
+        }
+
         const disabledExtension = downgradeRejectedCacheExtension(
           error,
           visibleOutput,
@@ -1394,9 +1518,83 @@ export async function fetchChatCompletion({
           }
         }
 
-        if (!tryRotateChatApiKey(error, visibleOutput)) {
-          throw error
+        if (tryRotateChatApiKey(error, visibleOutput)) {
+          continue
         }
+
+        // Layer 1: Silent single retry for zero-output transient transport/stream disconnects.
+        if (
+          !visibleOutput &&
+          !zeroOutputStreamRetryTried &&
+          !requestOptions?.signal?.aborted &&
+          !isContextCapacityError(error) &&
+          isTransientStreamDisconnectError(error)
+        ) {
+          zeroOutputStreamRetryTried = true
+          if (topicId) {
+            setContextProcessingStatus(topicId, 'retrying', '上游连接波动，正在自动重试')
+          }
+          recordDiagnostic(diagnosticId, 'response', 'stream-retry', {
+            attempt: 1,
+            reason: getTransientStreamDisconnectReason(error)
+          })
+          logger.warn('Transient upstream disconnect before first output; retrying once silently', {
+            topicId,
+            modelId: model.id,
+            providerId: baseProvider.id,
+            reason: getTransientStreamDisconnectReason(error)
+          })
+          await waitWithAbort(ZERO_OUTPUT_STREAM_RETRY_DELAY_MS, requestOptions?.signal)
+          continue
+        }
+
+        // Layer 2: Single seamless auto-resume for pure-text mid-stream disconnects under 5 safety locks.
+        const accumulatedMainText = typedFailure?.accumulatedMainText ?? ''
+        const hasSideEffect = typedFailure?.hasSideEffect === true
+        const mainTextBlockOpen = typedFailure?.mainTextBlockOpen === true
+        if (
+          visibleOutput &&
+          !streamResumeTried &&
+          !hasSideEffect &&
+          mainTextBlockOpen &&
+          model.supported_text_delta !== false &&
+          accumulatedMainText.length >= MIN_STREAM_RESUME_TEXT_CHARS &&
+          !requestOptions?.signal?.aborted &&
+          !isContextCapacityError(error) &&
+          isTransientStreamDisconnectError(error)
+        ) {
+          const candidateResumeMessages = buildStreamResumeMessages(activeAttemptMessages, accumulatedMainText)
+          const assistantSettings = getAssistantSettings(assistant)
+          const resumeBudget =
+            activeBudget ??
+            createContextBudget({
+              model,
+              provider: baseProvider,
+              fixedInputTokens:
+                estimateTextTokens(assistant.prompt || '') +
+                (chatProfile ? estimateTextTokens(chatProfile) : 0) +
+                2_000,
+              requestedOutputTokens: assistantSettings.enableMaxTokens ? assistantSettings.maxTokens : undefined
+            })
+          if (estimateModelMessagesTokens(candidateResumeMessages).totalTokens <= resumeBudget.safeInputTokens) {
+            streamResumeTried = true
+            resumeExistingText = accumulatedMainText
+            activeAttemptMessages = candidateResumeMessages
+            if (topicId) {
+              setContextProcessingStatus(topicId, 'retrying', '连接波动，正在自动续接剩余内容')
+            }
+            logger.warn('Transient upstream disconnect mid-stream; attempting one seamless auto-resume', {
+              topicId,
+              modelId: model.id,
+              providerId: baseProvider.id,
+              existingChars: accumulatedMainText.length
+            })
+            await waitWithAbort(STREAM_RESUME_DELAY_MS, requestOptions?.signal)
+            continue
+          }
+        }
+
+        throw error
       }
     }
   }

@@ -122,6 +122,22 @@ describe.each([false, true])('outer failure card (agent=%s)', (agent) => {
     expect(mocks.detail).not.toHaveBeenCalled()
   })
 
+  it('shows friendly Chinese recovery copy for upstream HTTP/2 stream disconnect without raw English stack', () => {
+    const { container } = render(
+      <ErrorBlock
+        {...example(agent, {
+          name: 'AI_ProviderSpecificError',
+          message: 'Upstream HTTP/2 stream failed'
+        })}
+      />
+    )
+    expect(screen.getByText(zh.error.fallback.stream_disconnect_title)).toBeVisible()
+    expect(screen.getByText(zh.error.fallback.stream_disconnect_description)).toBeVisible()
+    expect(container.textContent).not.toContain('AI_ProviderSpecificError')
+    expect(container.textContent).not.toContain('Upstream HTTP/2 stream failed')
+    expect(mocks.detail).not.toHaveBeenCalled()
+  })
+
   it('keeps explicit user stops distinct from failures', () => {
     render(<ErrorBlock {...example(agent, { i18nKey: ERROR_I18N_KEY_STREAM_PAUSED })} />)
     expect(screen.getByText('已停止')).toBeVisible()

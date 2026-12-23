@@ -7,6 +7,7 @@ import { isAgentRuntimeStartupError } from './agentRuntimeError'
 import { getAgentTaskDeadlineKind } from './agentTaskDeadline'
 import { connectionErrorText, getConnectionFailure } from './connectionFailure'
 import { isProviderContentFilter } from './providerContentFilter'
+import { isTransientStreamDisconnectError } from './streamDisconnect'
 
 export interface ErrorClassification {
   category:
@@ -124,6 +125,10 @@ export function classifyError(error?: SerializedError, providerId?: string): Err
   // Payload too large (413)
   if (numStatus === 413 || msg.includes('payload too large') || msg.includes('request entity too large')) {
     return { category: 'payload', i18nKey: 'error.diagnosis.payload', navTarget: null }
+  }
+
+  if (isTransientStreamDisconnectError(error)) {
+    return { category: 'stream', i18nKey: 'error.fallback.stream_disconnect_description', navTarget: null }
   }
 
   // Network errors

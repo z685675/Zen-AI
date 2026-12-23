@@ -10,6 +10,7 @@ import { isAgentRuntimeStartupError } from './agentRuntimeError'
 import { getAgentTaskDeadlineKind, getAgentTaskDeadlineSeconds } from './agentTaskDeadline'
 import { connectionErrorText, getConnectionFailure } from './connectionFailure'
 import { isProviderContentFilter } from './providerContentFilter'
+import { isTransientStreamDisconnectError } from './streamDisconnect'
 
 type DiagnosisCategory =
   | 'account'
@@ -579,6 +580,21 @@ export function diagnoseClientError(error?: SerializedError, options: DiagnoseOp
       serviceReceived: '否',
       startedGenerating: '否',
       suggestion: '请重试一次；智能助手将新建执行会话继续任务。'
+    }
+  }
+
+  if (isTransientStreamDisconnectError(error)) {
+    return {
+      ...base,
+      category: 'stream',
+      title: i18next.t('error.fallback.stream_disconnect_title'),
+      summary: i18next.t('error.fallback.stream_disconnect_description'),
+      stage: '生成传输',
+      errorType: 'upstream_stream_disconnect',
+      serviceConnectivity: serviceConnectivityFromCheck(connectivityCheck, hasStatus ? '已连接' : UNKNOWN),
+      serviceReceived: hasStatus ? '是' : UNKNOWN,
+      startedGenerating: UNKNOWN,
+      suggestion: i18next.t('error.fallback.stream_disconnect_description')
     }
   }
 

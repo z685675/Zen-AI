@@ -2674,6 +2674,8 @@
       "content_title": "目前的模型觸發了內容安全攔截",
       "description": "請先重試一次，或切換其他可用模型後再試。若仍無法完成，請匯出診斷包並傳送給管理員協助處理。",
       "reply_title": "本次回覆未能完成",
+      "stream_disconnect_description": "上游連線中途波動中斷，已保留已產生內容，可點擊重試繼續。",
+      "stream_disconnect_title": "上游連線中途斷開",
       "task_title": "本次任務未能完成"
     },
     "finishReason": "結束原因",

@@ -25,6 +25,9 @@ import { ZodError } from 'zod'
 import { getAgentTaskDeadlineKind, getAgentTaskDeadlineSeconds } from './agentTaskDeadline'
 import { ZEN_TRACE_HEADER } from './clientErrorDiagnosis'
 import { parseJSON } from './json'
+import { isTransientStreamDisconnectError } from './streamDisconnect'
+
+export { isTransientStreamDisconnectError }
 
 const logger = loggerService.withContext('Utils:error')
 
@@ -86,6 +89,7 @@ export function formatErrorMessage(error: unknown): string {
 export function getErrorMessage(error: unknown): string {
   const dailyQuota = getModelDailyQuotaErrorKind(error)
   if (dailyQuota) return t(MODEL_DAILY_QUOTA_MESSAGE_KEYS[dailyQuota])
+  if (isTransientStreamDisconnectError(error)) return t('error.fallback.stream_disconnect_description')
   if (error instanceof Error && error.message) {
     return error.message
   } else {

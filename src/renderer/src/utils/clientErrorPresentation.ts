@@ -21,6 +21,14 @@ export function getClientErrorPresentation(diagnosis: ClientErrorDiagnosis, sour
     }
   }
 
+  if (diagnosis.category === 'stream' && diagnosis.errorType === 'upstream_stream_disconnect') {
+    return {
+      title: i18next.t('error.fallback.stream_disconnect_title'),
+      description: i18next.t('error.fallback.stream_disconnect_description'),
+      resultNotice: source === 'agent' ? i18next.t('error.fallback.check_results') : undefined
+    }
+  }
+
   if (interrupted) {
     return { title: diagnosis.title, description: diagnosis.summary }
   }

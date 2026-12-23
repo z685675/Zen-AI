@@ -10,8 +10,10 @@ import {
   formatErrorForClipboard,
   formatErrorMessage,
   getErrorDetails,
+  getErrorMessage,
   isAbortError,
   isTimeoutError,
+  isTransientStreamDisconnectError,
   serializeError
 } from '../error'
 
@@ -96,6 +98,16 @@ describe('error', () => {
       expect(saved.zenFailureStage).toBe('local-task-admission')
     }
   )
+  it('maps transient upstream stream disconnect to friendly i18n message in getErrorMessage', () => {
+    const err = new Error('Upstream HTTP/2 stream failed')
+    err.name = 'AI_ProviderSpecificError'
+    expect(isTransientStreamDisconnectError(err)).toBe(true)
+    const msg = getErrorMessage(err)
+    expect(msg).not.toContain('Upstream HTTP/2 stream failed')
+    expect(msg).not.toContain('AI_ProviderSpecificError')
+    expect(msg.length).toBeGreaterThan(10)
+  })
+
   describe('getErrorDetails', () => {
     it('should handle null or non-object values', () => {
       expect(getErrorDetails(null)).toBeNull()
