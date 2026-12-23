@@ -115,7 +115,12 @@ export function isRoutableApiRequest(value: string, method = 'GET'): boolean {
     if (u.pathname === PAIRING_REDEEM_PATH)
       return verb === 'POST' && value === CLIENT_CONNECTION_ORIGIN + PAIRING_REDEEM_PATH
     if (!['GET', 'HEAD', 'POST', 'DELETE'].includes(verb)) return false
-    if (u.pathname === '/v1/web-search' || u.pathname === '/v1/audio/transcribe') return verb === 'POST'
+    if (
+      u.pathname === '/v1/web-search' ||
+      u.pathname === '/v1/audio/transcribe' ||
+      u.pathname === '/v1/vision/elements'
+    )
+      return verb === 'POST'
     if (
       u.pathname === '/v1/skills/catalog' ||
       /^\/v1\/skills\/archives\/[a-z0-9][a-z0-9-]{0,63}\.zip$/i.test(u.pathname)
