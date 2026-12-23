@@ -10,34 +10,240 @@ on:
         description: "Release tag that receives the runtime assets"
         required: true
         type: string
+      force_rebuild:
+        description: "Force rebuilding all runtimes instead of reusing verified assets for the same profile"
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag that receives the runtime assets (e.g. v1.1.61)"
+        description: "Existing release tag that receives the runtime assets (e.g. v1.2.2)"
         required: true
         type: string
+      force_rebuild:
+        description: "Force rebuilding all runtimes instead of reusing verified assets for the same profile"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
+  resolve-or-reuse:
+    name: Resolve & Reuse Python Runtime
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve-tag.outputs.tag }}
+      profile: ${{ steps.reuse.outputs.profile }}
+      has_missing: ${{ steps.reuse.outputs.has_missing }}
+      missing_matrix: ${{ steps.reuse.outputs.missing_matrix }}
+
+    steps:
+      - name: Resolve target release tag
+        id: resolve-tag
+        shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          RELEASE_TAG="$REQUESTED_TAG"
+          if [ -z "$RELEASE_TAG" ]; then
+            RELEASE_TAG="${GITHUB_REF_NAME#python-runtime-}"
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid target release tag: $RELEASE_TAG"
+            exit 1
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check out target revision
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || steps.resolve-tag.outputs.tag }}
+
+      - name: Reuse verified runtime assets for unchanged profile
+        id: reuse
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.resolve-tag.outputs.tag }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild == true }}
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process')
+          const { createHash } = require('node:crypto')
+          const fs = require('node:fs')
+          const os = require('node:os')
+          const path = require('node:path')
+
+          const repo = process.env.GH_REPO
+          const releaseTag = process.env.RELEASE_TAG
+          const forceRebuild = process.env.FORCE_REBUILD === 'true'
+
+          const configPath = path.resolve('src/main/services/python/ManagedPythonConfig.ts')
+          const configSource = fs.readFileSync(configPath, 'utf8')
+          const profile = configSource.match(/MANAGED_PYTHON_PROFILE_VERSION\s*=\s*['"](\d+)['"]/)?.[1]
+          const pythonMinor = configSource.match(/MANAGED_PYTHON_VERSION\s*=\s*['"]([0-9]+\.[0-9]+)['"]/)?.[1]
+          const expectedPackages = [...configSource.matchAll(/\{\s*id:\s*['"]([^'"]+)['"]/g)].map((m) => m[1])
+          if (!profile || !pythonMinor || expectedPackages.length === 0) {
+            throw new Error('Unable to parse ManagedPythonConfig.ts')
+          }
+          console.log(`Target release=${releaseTag}, profile=p${profile}, python=${pythonMinor}, forceRebuild=${forceRebuild}`)
+
+          const targets = [
+            { os: 'windows-2022', asset: 'windows-x64', platform: 'win32', arch: 'x64' },
+            { os: 'macos-15-intel', asset: 'macos-x64', platform: 'darwin', arch: 'x64' },
+            { os: 'macos-15', asset: 'macos-arm64', platform: 'darwin', arch: 'arm64' }
+          ]
+
+          const gh = (args, opts = {}) =>
+            execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024, ...opts })
+
+          let targetReleaseExists = false
+          let targetAssets = new Map()
+          try {
+            const rel = JSON.parse(gh(['release', 'view', releaseTag, '--repo', repo, '--json', 'tagName,assets']))
+            targetReleaseExists = true
+            targetAssets = new Map((rel.assets || []).map((a) => [a.name, a]))
+          } catch {
+            console.log(`Release ${releaseTag} is not created yet; cannot reuse before upload.`)
+          }
+
+          let publishedReleases = []
+          if (!forceRebuild) {
+            try {
+              const raw = JSON.parse(gh(['api', `repos/${repo}/releases?per_page=30`]))
+              publishedReleases = (Array.isArray(raw) ? raw : []).filter(
+                (r) => !r.draft && r.tag_name && r.tag_name !== releaseTag
+              )
+            } catch (error) {
+              console.warn(`Unable to list historical releases: ${error.message}`)
+            }
+          }
+
+          const hasPair = (assetMap, zipName, shaName) => {
+            const z = assetMap.get(zipName)
+            const s = assetMap.get(shaName)
+            return Boolean(z && z.size > 0 && s && s.size > 0)
+          }
+
+          const sha256File = (filePath) => {
+            const hash = createHash('sha256')
+            const fd = fs.openSync(filePath, 'r')
+            const buf = Buffer.allocUnsafe(1024 * 1024)
+            try {
+              while (true) {
+                const n = fs.readSync(fd, buf, 0, buf.length, null)
+                if (n <= 0) break
+                hash.update(buf.subarray(0, n))
+              }
+            } finally {
+              fs.closeSync(fd)
+            }
+            return hash.digest('hex')
+          }
+
+          const missing = []
+
+          for (const target of targets) {
+            const zipName = `Zen-AI-Python-Runtime-p${profile}-${target.asset}.zip`
+            const shaName = `${zipName}.sha256`
+
+            if (!forceRebuild && hasPair(targetAssets, zipName, shaName)) {
+              console.log(`[skip] ${zipName} already exists on ${releaseTag}`)
+              continue
+            }
+
+            let reused = false
+            if (!forceRebuild && targetReleaseExists) {
+              for (const candidate of publishedReleases) {
+                const candidateAssets = new Map((candidate.assets || []).map((a) => [a.name, a]))
+                if (!hasPair(candidateAssets, zipName, shaName)) continue
+
+                const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-py-reuse-'))
+                try {
+                  console.log(`[reuse] Downloading ${zipName} from ${candidate.tag_name}...`)
+                  gh([
+                    'release',
+                    'download',
+                    candidate.tag_name,
+                    '--repo',
+                    repo,
+                    '--pattern',
+                    zipName,
+                    '--pattern',
+                    shaName,
+                    '--dir',
+                    tmpDir,
+                    '--clobber'
+                  ])
+                  const zipPath = path.join(tmpDir, zipName)
+                  const shaPath = path.join(tmpDir, shaName)
+                  const shaText = fs.readFileSync(shaPath, 'utf8').trim()
+                  const expectedHash = shaText.match(/^([a-f0-9]{64})\b/i)?.[1]?.toLowerCase()
+                  if (!expectedHash) throw new Error(`Invalid sha256 file in ${candidate.tag_name}`)
+                  const actualHash = sha256File(zipPath)
+                  if (actualHash !== expectedHash) {
+                    throw new Error(`SHA-256 mismatch for ${zipName}: expected ${expectedHash}, got ${actualHash}`)
+                  }
+
+                  const manifestRaw = execFileSync('unzip', ['-p', zipPath, 'manifest.json'], {
+                    encoding: 'utf8',
+                    maxBuffer: 5 * 1024 * 1024
+                  })
+                  const manifest = JSON.parse(manifestRaw)
+                  if (
+                    String(manifest.profileVersion) !== profile ||
+                    manifest.platform !== target.platform ||
+                    manifest.arch !== target.arch ||
+                    !String(manifest.pythonVersion || '').startsWith(`${pythonMinor}.`) ||
+                    !Array.isArray(manifest.packages) ||
+                    !expectedPackages.every((pkg) => manifest.packages.includes(pkg))
+                  ) {
+                    throw new Error(`Manifest mismatch in ${candidate.tag_name} for ${zipName}`)
+                  }
+
+                  gh(['release', 'upload', releaseTag, zipPath, shaPath, '--repo', repo, '--clobber'])
+                  console.log(`[reuse] Verified & uploaded ${zipName} from ${candidate.tag_name} -> ${releaseTag}`)
+                  reused = true
+                  break
+                } catch (error) {
+                  console.warn(`[reuse] Candidate ${candidate.tag_name} failed for ${zipName}: ${error.message}`)
+                } finally {
+                  fs.rmSync(tmpDir, { recursive: true, force: true })
+                }
+              }
+            }
+
+            if (!reused) {
+              console.log(`[build] Will build ${zipName} on ${target.os}`)
+              missing.push({ os: target.os, asset: target.asset })
+            }
+          }
+
+          const out = process.env.GITHUB_OUTPUT
+          fs.appendFileSync(out, `profile=${profile}\n`)
+          fs.appendFileSync(out, `has_missing=${missing.length > 0 ? 'true' : 'false'}\n`)
+          fs.appendFileSync(out, `missing_matrix=${JSON.stringify(missing)}\n`)
+          NODE
+
   build-runtime:
     name: ${{ matrix.asset }}
+    needs: resolve-or-reuse
+    if: ${{ needs.resolve-or-reuse.outputs.has_missing == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-2022
-            asset: windows-x64
-          - os: macos-15-intel
-            asset: macos-x64
-          - os: macos-15
-            asset: macos-arm64
+        include: ${{ fromJSON(needs.resolve-or-reuse.outputs.missing_matrix) }}
 
     steps:
       - name: Check out Git repository
         uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || needs.resolve-or-reuse.outputs.tag }}
 
       - name: Install Node.js
         uses: actions/setup-node@v6
@@ -63,16 +269,44 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REQUESTED_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve-or-reuse.outputs.tag }}
         run: |
-          RELEASE_TAG="$REQUESTED_TAG"
-          if [ -z "$RELEASE_TAG" ]; then
-            RELEASE_TAG="${GITHUB_REF_NAME#python-runtime-}"
-          fi
-          if [[ "$RELEASE_TAG" != v*.*.* ]]; then
-            echo "::error::Invalid target release tag: $RELEASE_TAG"
-            exit 1
-          fi
           gh release upload "$RELEASE_TAG" dist/python-runtime/* \
             --repo "${{ github.repository }}" \
             --clobber
+
+  verify-runtime:
+    name: Verify Python Runtime Assets
+    needs: [resolve-or-reuse, build-runtime]
+    if: ${{ always() && needs.resolve-or-reuse.result == 'success' && (needs.build-runtime.result == 'success' || needs.build-runtime.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all required Python runtime assets exist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.resolve-or-reuse.outputs.tag }}
+          PROFILE: ${{ needs.resolve-or-reuse.outputs.profile }}
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process')
+          const rel = JSON.parse(
+            execFileSync('gh', ['release', 'view', process.env.RELEASE_TAG, '--repo', process.env.GH_REPO, '--json', 'tagName,assets'], {
+              encoding: 'utf8'
+            })
+          )
+          const assets = new Map((rel.assets || []).map((a) => [a.name, a]))
+          const profile = process.env.PROFILE
+          const missing = []
+          for (const target of ['windows-x64', 'macos-x64', 'macos-arm64']) {
+            const zip = `Zen-AI-Python-Runtime-p${profile}-${target}.zip`
+            const sha = `${zip}.sha256`
+            if (!(assets.get(zip)?.size > 0)) missing.push(zip)
+            if (!(assets.get(sha)?.size > 0)) missing.push(sha)
+          }
+          if (missing.length) {
+            throw new Error(`Missing Python runtime assets on ${process.env.RELEASE_TAG}: ${missing.join(', ')}`)
+          }
+          console.log(`Verified all 6 Python runtime assets (p${profile}) on ${process.env.RELEASE_TAG}.`)
+          NODE
