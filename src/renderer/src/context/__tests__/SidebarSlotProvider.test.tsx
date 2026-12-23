@@ -29,9 +29,16 @@ function Harness() {
       <button type="button" onClick={shell.exitSettings}>
         Exit Settings
       </button>
+      <button type="button" onClick={shell.exitPaintings}>
+        Exit Paintings
+      </button>
       <span data-testid="return-route">
         {shell.lastNonSettingsRoute.pathname}
         {shell.lastNonSettingsRoute.search}
+      </span>
+      <span data-testid="paintings-return-route">
+        {shell.lastNonPaintingsRoute.pathname}
+        {shell.lastNonPaintingsRoute.search}
       </span>
       <Link to="/">Chat</Link>
       <Link to="/new-assistant?session=1">Assistant</Link>
@@ -75,20 +82,20 @@ describe('SidebarSlotProvider', () => {
     vi.unstubAllGlobals()
   })
 
-  it('portals the active list and maintains separate sidebar widths for Paintings', () => {
+  it('portals the active list, auto-collapses sidebar on Paintings, and resets after leaving Paintings', () => {
     mount()
     const sidebar = screen.getByTestId('sidebar')
     expect(sidebar).toHaveTextContent('Conversation list')
     expect(setMinimumSize).toHaveBeenLastCalledWith(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
 
     fireEvent.click(screen.getByRole('link', { name: 'Paintings' }))
-    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
+    expect(sidebar).toHaveAttribute('data-collapsed', 'true')
     expect(sidebar).not.toHaveTextContent('Conversation list')
-    expect(setMinimumSize).toHaveBeenLastCalledWith(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+    expect(setMinimumSize).toHaveBeenLastCalledWith(SECOND_MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
 
     fireEvent.click(screen.getByRole('button', { name: 'Toggle' }))
-    expect(sidebar).toHaveAttribute('data-collapsed', 'true')
-    expect(setMinimumSize).toHaveBeenLastCalledWith(SECOND_MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
+    expect(setMinimumSize).toHaveBeenLastCalledWith(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
 
     fireEvent.click(screen.getByRole('link', { name: 'Chat' }))
     expect(sidebar).toHaveAttribute('data-collapsed', 'false')
@@ -153,6 +160,34 @@ describe('SidebarSlotProvider', () => {
     mount('/settings/provider')
     expect(screen.getByTestId('return-route')).toHaveTextContent('/')
     fireEvent.click(screen.getByRole('button', { name: 'Exit Settings' }))
+    expect(screen.getByTestId('sidebar')).toHaveTextContent('Conversation list')
+  })
+
+  it('remembers the last non-paintings route across settings detour and exits back to it', () => {
+    mount()
+    fireEvent.click(screen.getByRole('link', { name: 'Assistant' }))
+    expect(screen.getByTestId('paintings-return-route')).toHaveTextContent('/new-assistant?session=1')
+
+    fireEvent.click(screen.getByRole('link', { name: 'Paintings' }))
+    expect(screen.getByTestId('sidebar')).toHaveAttribute('data-collapsed', 'true')
+    expect(screen.getByTestId('paintings-return-route')).toHaveTextContent('/new-assistant?session=1')
+
+    // Visiting Settings from Paintings and exiting returns to Paintings while preserving Assistant as Paintings' return target.
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Settings' }))
+    expect(screen.getByText('Image Canvas')).toBeInTheDocument()
+    expect(screen.getByTestId('paintings-return-route')).toHaveTextContent('/new-assistant?session=1')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Paintings' }))
+    expect(screen.getByTestId('sidebar')).toHaveTextContent('Task list')
+    expect(screen.getByTestId('sidebar')).toHaveAttribute('data-collapsed', 'false')
+  })
+
+  it('falls back to chat root when exiting paintings entered directly', () => {
+    mount('/paintings')
+    expect(screen.getByTestId('sidebar')).toHaveAttribute('data-collapsed', 'true')
+    expect(screen.getByTestId('paintings-return-route')).toHaveTextContent('/')
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Paintings' }))
     expect(screen.getByTestId('sidebar')).toHaveTextContent('Conversation list')
   })
 })

@@ -1,4 +1,6 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { SidebarSlotProvider, useSidebarShell } from '@renderer/context/SidebarSlotProvider'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, Link, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import PaintingsRoutePage from '../PaintingsRoutePage'
@@ -21,7 +23,7 @@ vi.mock('@renderer/hooks/useProvider', () => ({ useProviders: () => ({ providers
 vi.mock('../imageCanvasProviders', () => ({ imageCanvasProviders: () => [] }))
 vi.mock('@renderer/store', () => ({
   useAppSelector: (select: (state: unknown) => unknown) =>
-    select({ paintings: mocks.paintings, settings: { userTheme: { userFontFamily: '' } } })
+    select({ paintings: mocks.paintings, settings: { userTheme: { userFontFamily: '' } }, shortcuts: { shortcuts: [] } })
 }))
 vi.mock('@renderer/services/FileManager', () => ({
   default: { getStorageFileName: (file: { name: string }) => file.name }
@@ -169,5 +171,69 @@ describe('image and video page shell', () => {
     render(<PaintingsRoutePage />)
     expect(screen.queryByRole('button', { name: 'minimize' })).not.toBeInTheDocument()
     await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce())
+  })
+
+  it('shows a contextual back button in the titlebar slot and returns to the previous route', async () => {
+    const setMinimumSize = vi.fn().mockResolvedValue(undefined)
+    ;(window.api as any).window = { setMinimumSize }
+    vi.stubGlobal('electron', { ipcRenderer: { on: vi.fn(() => vi.fn()) } })
+
+    function ShellWrapper() {
+      const shell = useSidebarShell()
+      return (
+        <>
+          <div data-testid="title-slot" ref={shell?.setTitleSlot} />
+          <div data-testid="sidebar-state" data-collapsed={String(shell?.collapsed)} />
+          <Routes>
+            <Route
+              path="/new-assistant"
+              element={
+                <div>
+                  <p>Assistant Home</p>
+                  <Link to="/paintings">Open Paintings</Link>
+                </div>
+              }
+            />
+            <Route path="/paintings/*" element={<PaintingsRoutePage />} />
+          </Routes>
+        </>
+      )
+    }
+
+    try {
+      const view = render(
+        <MemoryRouter initialEntries={['/new-assistant']}>
+          <SidebarSlotProvider>
+            <ShellWrapper />
+          </SidebarSlotProvider>
+        </MemoryRouter>
+      )
+      expect(screen.getByText('Assistant Home')).toBeInTheDocument()
+      expect(screen.getByTestId('sidebar-state')).toHaveAttribute('data-collapsed', 'false')
+
+      fireEvent.click(screen.getByRole('link', { name: 'Open Paintings' }))
+      expect(screen.getByTestId('sidebar-state')).toHaveAttribute('data-collapsed', 'true')
+      const backToAssistant = await screen.findByRole('button', { name: 'settings.navigation.backToAssistant' })
+      expect(backToAssistant).toBeInTheDocument()
+      fireEvent.click(backToAssistant)
+      expect(screen.getByText('Assistant Home')).toBeInTheDocument()
+      expect(screen.getByTestId('sidebar-state')).toHaveAttribute('data-collapsed', 'false')
+
+      view.unmount()
+
+      const direct = render(
+        <MemoryRouter initialEntries={['/paintings']}>
+          <SidebarSlotProvider>
+            <ShellWrapper />
+          </SidebarSlotProvider>
+        </MemoryRouter>
+      )
+      expect(screen.getByTestId('sidebar-state')).toHaveAttribute('data-collapsed', 'true')
+      const backBtn = await screen.findByRole('button', { name: 'settings.navigation.backToChat' })
+      expect(backBtn).toBeInTheDocument()
+      direct.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

@@ -1633,7 +1633,7 @@
     "taskFailed": "Task failed or was interrupted. Open the conversation for details; completed files are preserved.",
     "taskPrompt": "What should the assistant do?",
     "time": "Time",
-    "title": "WeChat & scheduled tasks",
+    "title": "WeChat & Scheduled Tasks",
     "wechat": "WeChat assistant",
     "wechatConversation": "WeChat conversation",
     "wechatHelp": "Send a message to start. Send “新对话” or /new to start a new conversation, and “停止” or /stop to stop the current task. Upload up to 6 supported files, 20 MiB each and 40 MiB in total. Send the request with the attachment; separate messages remain separate turns. Generated files and desktop continuations are synced. If the reply window expires, send a new message from WeChat.",
@@ -6516,7 +6516,7 @@
     "navigation": {
       "about": "About",
       "advanced": "Advanced settings",
-      "automation": "Automation",
+      "automation": "WeChat & Scheduled Tasks",
       "back": "Back",
       "backToAssistant": "Back to Assistant",
       "backToChat": "Back to Chat",

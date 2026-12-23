@@ -1633,7 +1633,7 @@
     "taskFailed": "任务失败或已中断，请打开对应对话查看；已生成文件保留。",
     "taskPrompt": "希望助手做什么？",
     "time": "时间",
-    "title": "微信与定时任务",
+    "title": "微信接入與定時任務",
     "wechat": "微信助手",
     "wechatConversation": "微信会话",
     "wechatHelp": "发消息即可开始。发送“新对话”或 /new 新建会话，发送“停止”或 /stop 停止当前任务。每条消息最多 6 个支持的附件，单文件 20 MiB、合计 40 MiB。请随附件一起发送要求，分开发送的消息按不同轮次处理。成果文件和电脑续聊会同步回微信；如果回复窗口过期，请先在微信发送一条新消息。",
@@ -6516,7 +6516,7 @@
     "navigation": {
       "about": "關於",
       "advanced": "進階設定",
-      "automation": "自動化",
+      "automation": "微信接入與定時任務",
       "back": "返回",
       "backToAssistant": "返回智能助手",
       "backToChat": "返回對話",

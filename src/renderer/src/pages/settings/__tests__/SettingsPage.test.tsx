@@ -62,10 +62,8 @@ const advanced = [
   'mcp',
   'skills',
   'assistant-environment',
-  'websearch',
   'assistant-automation',
   'api-server',
-  'docprocess',
   'quickphrase',
   'shortcut',
   'quickAssistant',
@@ -168,7 +166,7 @@ describe('SettingsPage', () => {
     // Data is exercised above in a single cold-load test because React.lazy caches its module.
     ...[...common, ...advanced]
       .filter((path) => path !== 'data')
-      .map((path) => [path, path, path === 'mcp' ? 'servers' : path === 'websearch' ? 'web-general' : path]),
+      .map((path) => [path, path, path === 'mcp' ? 'servers' : path]),
     ['channels', 'assistant-automation', 'channels'],
     ['scheduled-tasks', 'assistant-automation', 'scheduled-tasks'],
     ['general/network', 'general', 'general'],
@@ -178,9 +176,7 @@ describe('SettingsPage', () => {
     ['mcp/npx-search', 'mcp', 'npx-search'],
     ['mcp/mcp-install', 'mcp', 'mcp-install'],
     ['mcp/modelscope', 'mcp', 'mcp-provider'],
-    ['mcp/settings/a%2Fb?tab=tools', 'mcp', 'server-detail'],
-    ['websearch/general', 'websearch', 'web-general'],
-    ['websearch/provider/tavily', 'websearch', 'web-provider']
+    ['mcp/settings/a%2Fb?tab=tools', 'mcp', 'server-detail']
   ])('resolves %s and reveals its current link', async (path, section, content) => {
     mount(path)
     expect(await screen.findByText(content)).toBeInTheDocument()
@@ -249,11 +245,33 @@ describe('SettingsPage', () => {
     ['zh-TW', '更新', 'about'],
     ['en-US', 'Personal memory', 'memory'],
     ['zh-TW', '介面與外觀', 'display'],
-    ['zh-CN', '联网搜索', 'websearch']
+    ['zh-CN', '微信接入与定时任务', 'assistant-automation'],
+    ['zh-CN', '自动化', 'assistant-automation']
   ])('searches %s using %s', (lng, term, expected) => {
     mount('provider', lng)
     search(term)
     expect(links()).toEqual([expected])
+  })
+
+  it('hides websearch and docprocess from the settings menu while keeping deep routes resolvable', async () => {
+    mount('provider')
+    fireEvent.click(toggle())
+    expect(links()).not.toContain('websearch')
+    expect(links()).not.toContain('docprocess')
+    expect(menu().getByRole('link', { name: '微信接入与定时任务' })).toHaveAttribute(
+      'href',
+      '/settings/assistant-automation'
+    )
+
+    search('联网搜索')
+    expect(menu().queryByRole('link')).not.toBeInTheDocument()
+    search('文档处理')
+    expect(menu().queryByRole('link')).not.toBeInTheDocument()
+
+    mount('websearch/general')
+    expect(await screen.findByText('web-general')).toBeInTheDocument()
+    mount('docprocess')
+    expect(await screen.findByText('docprocess')).toBeInTheDocument()
   })
 
   it('opens a filtered advanced result and highlights it in the restored menu', () => {

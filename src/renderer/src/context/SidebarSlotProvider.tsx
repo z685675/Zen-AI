@@ -1,6 +1,6 @@
 import { isMac } from '@renderer/config/constant'
 import { useShortcut } from '@renderer/hooks/useShortcuts'
-import { uiPaintingsSidebar, uiSidebar } from '@renderer/services/UiThemePresetService'
+import { uiSidebar } from '@renderer/services/UiThemePresetService'
 import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SECOND_MIN_WINDOW_WIDTH } from '@shared/config/constant'
 import { IpcChannel } from '@shared/IpcChannel'
 import type { PropsWithChildren } from 'react'
@@ -45,6 +45,8 @@ interface SidebarContextValue {
   setActiveModel: (model?: ActiveSidebarModel) => void
   lastNonSettingsRoute: NonSettingsRoute
   exitSettings: () => void
+  lastNonPaintingsRoute: NonSettingsRoute
+  exitPaintings: () => void
 }
 
 const SidebarContext = createContext<SidebarContextValue | null>(null)
@@ -62,13 +64,16 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
   const navigate = useNavigate()
   const paintings = pathname === '/paintings' || pathname.startsWith('/paintings/')
   const settings = pathname === '/settings' || pathname.startsWith('/settings/')
-  const preference = paintings ? uiPaintingsSidebar : uiSidebar
-  const storedCollapsed = useSyncExternalStore(preference.subscribe, preference.get) === 'collapsed'
+  const storedCollapsed = useSyncExternalStore(uiSidebar.subscribe, uiSidebar.get) === 'collapsed'
   const [settingsExpanded, setSettingsExpanded] = useState(false)
+  const [paintingsExpanded, setPaintingsExpanded] = useState(false)
   const [lastNonSettingsRoute, setLastNonSettingsRoute] = useState<NonSettingsRoute>(() =>
     settings ? { pathname: '/', search: '' } : { pathname, search }
   )
-  const collapsed = settings ? !settingsExpanded : storedCollapsed
+  const [lastNonPaintingsRoute, setLastNonPaintingsRoute] = useState<NonSettingsRoute>(() =>
+    paintings || settings ? { pathname: '/', search: '' } : { pathname, search }
+  )
+  const collapsed = settings ? !settingsExpanded : paintings ? !paintingsExpanded : storedCollapsed
   const [bodySlot, setBodySlot] = useState<HTMLElement | null>(null)
   const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null)
   const [activeModel, setActiveModel] = useState<ActiveSidebarModel | undefined>(undefined)
@@ -80,8 +85,12 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
       setSettingsExpanded((expanded) => !expanded)
       return
     }
-    preference.set(preference.get() === 'collapsed' ? 'expanded' : 'collapsed')
-  }, [preference, settings])
+    if (paintings) {
+      setPaintingsExpanded((expanded) => !expanded)
+      return
+    }
+    uiSidebar.set(uiSidebar.get() === 'collapsed' ? 'expanded' : 'collapsed')
+  }, [paintings, settings])
 
   useEffect(() => {
     if (!settings) {
@@ -90,11 +99,23 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
         prev.pathname === pathname && prev.search === search ? prev : { pathname, search }
       )
     }
-  }, [pathname, search, settings])
+    if (!paintings) {
+      setPaintingsExpanded(false)
+    }
+    if (!paintings && !settings) {
+      setLastNonPaintingsRoute((prev) =>
+        prev.pathname === pathname && prev.search === search ? prev : { pathname, search }
+      )
+    }
+  }, [paintings, pathname, search, settings])
 
   const exitSettings = useCallback(() => {
     navigate(`${lastNonSettingsRoute.pathname}${lastNonSettingsRoute.search}`)
   }, [lastNonSettingsRoute.pathname, lastNonSettingsRoute.search, navigate])
+
+  const exitPaintings = useCallback(() => {
+    navigate(`${lastNonPaintingsRoute.pathname}${lastNonPaintingsRoute.search}`)
+  }, [lastNonPaintingsRoute.pathname, lastNonPaintingsRoute.search, navigate])
 
   useEffect(() => {
     void window.api.window.setMinimumSize(collapsed ? SECOND_MIN_WINDOW_WIDTH : MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
@@ -165,7 +186,9 @@ export function SidebarSlotProvider({ children }: PropsWithChildren) {
         activeModel,
         setActiveModel,
         lastNonSettingsRoute,
-        exitSettings
+        exitSettings,
+        lastNonPaintingsRoute,
+        exitPaintings
       }}>
       {children}
     </SidebarContext>

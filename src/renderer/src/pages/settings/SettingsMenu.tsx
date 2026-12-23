@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Cloud,
   Command,
-  FileCode,
   HardDrive,
   Info,
   MonitorCog,
@@ -78,28 +77,16 @@ const advanced = [
     aliases: '桌面控制 权限 權限 desktop-control permissions'
   },
   {
-    path: 'websearch',
-    title: 'settings.navigation.webSearch',
-    icon: Search,
-    aliases: '网络搜索 網路搜尋 搜索引擎 搜尋引擎 web search'
-  },
-  {
     path: 'assistant-automation',
     title: 'settings.navigation.automation',
     icon: CalendarClock,
-    aliases: '微信 定时任务 定時任務 排程 wechat schedule tasks'
+    aliases: '自动化 自動化 automation 微信 接入 定时任务 定時任務 排程 wechat schedule tasks'
   },
   {
     path: 'api-server',
     title: 'apiServer.title',
     icon: Server,
     aliases: '端口 連接埠 密钥 金鑰 密鑰 api-key token port'
-  },
-  {
-    path: 'docprocess',
-    title: 'settings.tool.preprocess.title',
-    icon: FileCode,
-    aliases: '文档 文件 解析 pdf ocr document'
   },
   {
     path: 'quickphrase',
