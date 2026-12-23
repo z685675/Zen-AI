@@ -2,7 +2,8 @@ import type { ImageCanvasBridge, ImageCanvasTask } from '@shared/config/imageCan
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { PromptEditorModal } from './PromptEditorModal'
+import { PromptEditorModal } from '../PromptEditorModal'
+import { readPreview } from './AssetThumbnail'
 
 type Props = {
   bridge: ImageCanvasBridge
@@ -16,10 +17,11 @@ type Props = {
   onUseVideo?: (data: string) => void
   onNotice: (message: string) => void
   onError: (error: unknown) => void
+  onEdit?: (task: ImageCanvasTask, id: string) => void
   onRemoveRecord?: () => Promise<void>
 }
 
-export function ResultGallery({
+export function CreationGallery({
   bridge,
   tasks,
   selectedTaskId,
@@ -31,6 +33,7 @@ export function ResultGallery({
   onUseVideo,
   onNotice,
   onError,
+  onEdit,
   onRemoveRecord
 }: Props) {
   const { t } = useTranslation()
@@ -50,6 +53,8 @@ export function ResultGallery({
       0,
       pages.findIndex((page) => page.task.id === selectedTaskId)
     )
+  const [gridMode, setGrid] = useState(!!bridge.assetPreview)
+  const grid = gridMode && pages.length > 1
   const page = pages[index]
   const assetId = page?.assetId
   const assetFailed = !!assetId && failedImages.has(assetId)
@@ -64,8 +69,7 @@ export function ResultGallery({
     setImages((current) => Object.fromEntries(ids.filter((id) => current[id]).map((id) => [id, current[id]])))
     // An unreadable image must not hide the other successfully saved results.
     for (const id of ids) {
-      void bridge
-        .asset(id)
+      void readPreview(bridge, id, 1024)
         .then((value) => {
           if (cancelled) return
           setImages((current) => ({ ...current, [id]: value }))
@@ -94,6 +98,11 @@ export function ResultGallery({
     setSelectedAssetId(value.assetId)
     onSelect(value.task.id)
   }
+  const withOriginal = (action: (data: string) => void) => {
+    if (!assetId || !data) return
+    if (!bridge.assetPreview) action(data)
+    else void bridge.asset(assetId).then(action).catch(onError)
+  }
   const exportImage = async (action: 'save' | 'copy') => {
     if (!page?.assetId || !data) return
     try {
@@ -119,12 +128,13 @@ export function ResultGallery({
       aria-label={t('batchResults')}
       tabIndex={0}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || (event.target as HTMLElement).matches('input,textarea,select')) return
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           event.preventDefault()
           select(index + (event.key === 'ArrowLeft' ? -1 : 1))
         }
       }}>
-      {pages.length > 1 && (
+      {pages.length > 1 && !grid && (
         <div className="gallery-thumbnails" role="group" aria-label={t('thumbnails')}>
           {pages.map((item, position) => (
             <button
@@ -158,12 +168,24 @@ export function ResultGallery({
       <div className="gallery-toolbar">
         <div className="gallery-source">
           <strong>
-            {page.task.importedLegacy
-              ? t('legacyImage')
-              : `${page.task.providerName || page.task.providerId} · ${page.task.modelName || page.task.modelId}`}
+            {page.task.importedLocal
+              ? t('localRoot')
+              : page.task.importedLegacy
+                ? t('legacyImage')
+                : `${page.task.providerName || page.task.providerId} · ${page.task.modelName || page.task.modelId}`}
           </strong>
           <small className="muted">{taskStatus(page.task)}</small>
         </div>
+        {pages.length > 1 && (
+          <div className="gallery-switch">
+            <button type="button" aria-pressed={grid} onClick={() => setGrid(true)}>
+              ⊞ {t('grid')}
+            </button>
+            <button type="button" aria-pressed={!grid} onClick={() => setGrid(false)}>
+              ▭ {t('single')}
+            </button>
+          </div>
+        )}
         <div className="gallery-navigation" aria-label={t('imageNavigation')} role="group">
           <button
             type="button"
@@ -184,12 +206,60 @@ export function ResultGallery({
           </button>
         </div>
       </div>
-      <div className="gallery-stage" aria-live="polite">
-        {data ? (
-          <button type="button" className="image-button" onClick={() => onPreview(data)} aria-label={t('preview')}>
+      <div className={'gallery-stage' + (grid ? ' gallery-grid' : '')} aria-live="polite">
+        {grid ? (
+          pages.map((item, i) => {
+            const id = item.assetId
+            const image = id && images[id]
+            return (
+              <article key={id || item.task.id} className={index === i ? 'selected' : ''}>
+                <button
+                  type="button"
+                  className="gallery-thumbnail"
+                  aria-current={index === i}
+                  aria-label={t('selectResult', {
+                    index: i + 1,
+                    model: item.task.modelName || item.task.modelId,
+                    status: taskStatus(item.task)
+                  })}
+                  onClick={() => select(i)}>
+                  {image ? (
+                    <img src={image} alt={item.task.displayPrompt || item.task.prompt} />
+                  ) : (
+                    <span>{id && failedImages.has(id) ? t('imageUnavailable') : taskStatus(item.task)}</span>
+                  )}
+                </button>
+                <div>
+                  <strong>{item.task.modelName || item.task.modelId}</strong>
+                  {image && id && (
+                    <button
+                      type="button"
+                      aria-label={t('preview')}
+                      onClick={() => {
+                        select(i)
+                        void bridge.asset(id).then(onPreview).catch(onError)
+                      }}>
+                      ⤢
+                    </button>
+                  )}
+                  {id && item.task.status === 'completed' && onEdit && (
+                    <button className="primary" type="button" onClick={() => onEdit(item.task, id)}>
+                      ✧ {t('enterEdit')}
+                    </button>
+                  )}
+                </div>
+              </article>
+            )
+          })
+        ) : data ? (
+          <button
+            type="button"
+            className="image-button"
+            onClick={() => withOriginal(onPreview)}
+            aria-label={t('preview')}>
             <img
               src={data}
-              alt={page.task.prompt}
+              alt={page.task.importedLocal ? t('localRoot') : page.task.displayPrompt || page.task.prompt}
               onError={() => {
                 if (assetId) setFailedImages((current) => new Set([...current, assetId]))
               }}
@@ -229,6 +299,11 @@ export function ResultGallery({
         )}
       </div>
       <div className="gallery-actions" role="group" aria-label={t('imageActions')}>
+        {!grid && assetId && onEdit && page.task.status === 'completed' && (
+          <button type="button" className="primary" onClick={() => onEdit(page.task, assetId)}>
+            ✧ {t('enterEdit')}
+          </button>
+        )}
         {canDownload && (
           <button
             type="button"
@@ -247,7 +322,7 @@ export function ResultGallery({
           {t('copyPrompt')}
         </button>
         {onUseVideo && (
-          <button type="button" disabled={!data} onClick={() => data && onUseVideo(data)}>
+          <button type="button" disabled={!data} onClick={() => withOriginal(onUseVideo)}>
             {t('video.useAsFirstFrame')}
           </button>
         )}
@@ -255,7 +330,7 @@ export function ResultGallery({
           type="button"
           disabled={!data}
           onClick={() => {
-            if (data) onUseReference(data)
+            withOriginal(onUseReference)
           }}>
           {t('useReference')}
         </button>
@@ -265,6 +340,14 @@ export function ResultGallery({
           </button>
         )}
       </div>
+      {data && page.task.prompt.trim() && (
+        <div className="gallery-prompt">
+          <span>{page.task.displayPrompt || page.task.prompt}</span>
+          <button type="button" onClick={() => setViewingPrompt(page.task)}>
+            ⤢ {t('viewFullPrompt')}
+          </button>
+        </div>
+      )}
       {viewingPrompt !== null && (
         <PromptEditorModal
           readOnly

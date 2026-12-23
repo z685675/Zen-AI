@@ -13,7 +13,7 @@ vi.unmock('node:os')
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]) }))
 
 import { readExternalImages } from '../externalImages'
-import { generateCanvasImages, prepareImageEdit } from '../protocol'
+import { generateCanvasImages, prepareImageEdit, validateMaskAlpha } from '../protocol'
 import type { CanvasRemoteJob } from '../studio'
 import { ImageCanvasTaskStore } from '../TaskStore'
 
@@ -450,7 +450,7 @@ describe('image workbench extension transports', () => {
         return value
       })
     ).flat()
-    const tasks = store.submitBatch(
+    const tasks = await store.submitBatch(
       fixtures.map((value) => value.provider),
       fixtures.map((value) => value.input)
     )
@@ -460,7 +460,7 @@ describe('image workbench extension transports', () => {
     expect(maximum).toBe(2)
     expect(request).toHaveBeenCalledTimes(4 * count)
     expect(store.history().every((task) => task.assets.length === 1)).toBe(true)
-    store.submitBatch(
+    await store.submitBatch(
       fixtures.map((value) => value.provider),
       fixtures.map((value) => value.input)
     )
@@ -488,5 +488,46 @@ describe('image workbench extension transports', () => {
     }
     expect(store.history()).toHaveLength(0)
     expect(request).not.toHaveBeenCalled()
+  })
+})
+
+describe('real Sharp alpha plane', () => {
+  it.each([
+    ['transparent white', 255, 0],
+    ['transparent black', 0, 0],
+    ['semi-transparent white', 255, 128]
+  ] as const)('accepts %s independently of RGB', async (_, rgb, alpha) => {
+    const bytes = await sharp(Buffer.from([rgb, rgb, rgb, alpha]), { raw: { width: 1, height: 1, channels: 4 } })
+      .png()
+      .toBuffer()
+    const mask = 'data:image/png;base64,' + bytes.toString('base64')
+    const input = { ...fixture('openai').input, references: [mask], mask }
+    expect(await prepareImageEdit(input)).toBe(input)
+    expect(await validateMaskAlpha(bytes, 1, 1)).toEqual({ min: alpha, max: alpha, transparentPixels: 1 })
+    if (!alpha) await expect(validateMaskAlpha(bytes, 1, 1, true)).rejects.toThrow('invalid_mask')
+  })
+  it('counts mixed alpha without counting opaque pixels', async () => {
+    const bytes = await sharp(Buffer.from([255, 255, 255, 0, 0, 0, 0, 255, 20, 30, 40, 127]), {
+      raw: { width: 3, height: 1, channels: 4 }
+    })
+      .png()
+      .toBuffer()
+    expect(await validateMaskAlpha(bytes, 3, 1, true)).toEqual({ min: 0, max: 255, transparentPixels: 2 })
+  })
+  it.each([
+    ['opaque black', 4, 512, 1],
+    ['no alpha', 3, 512, 1],
+    ['wrong size', 4, 256, 0]
+  ] as const)('rejects %s', async (_, channels, width, alpha) => {
+    const bytes = await sharp({ create: { width, height: 512, channels, background: { r: 0, g: 0, b: 0, alpha } } })
+      .png()
+      .toBuffer()
+    await expect(
+      prepareImageEdit({
+        ...fixture('openai').input,
+        references: [image],
+        mask: 'data:image/png;base64,' + bytes.toString('base64')
+      })
+    ).rejects.toThrow('invalid_mask')
   })
 })

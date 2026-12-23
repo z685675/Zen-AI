@@ -1,3 +1,5 @@
+import './editor/editor.css'
+
 import type {
   ImageCanvasBridge,
   ImageCanvasCatalog,
@@ -12,60 +14,24 @@ import { type ChangeEvent, type ReactNode, useCallback, useEffect, useId, useMem
 import { useTranslation } from 'react-i18next'
 
 import { blobToDataUrl } from './browserImages'
+import { AssetThumbnail } from './creation/AssetThumbnail'
+import { CreationComposer } from './creation/CreationComposer'
+import { CreationGallery } from './creation/CreationGallery'
+import { FieldSelect } from './creation/FieldSelect'
 import { DownloadProgress } from './DownloadProgress'
 import { emptyDraft, readDraft, type WorkbenchDraft } from './draft'
 import { DraftHistoryItem } from './DraftHistoryItem'
-import { dimensionKey, imageDimensionLabel, orderedImageDimensions } from './imageDimensions'
-import { MaskEditor } from './MaskEditor'
+import { EditWorkspace } from './editor/EditWorkspace'
+import { dimensionKey, orderedImageDimensions } from './imageDimensions'
 import { PromptEditorModal } from './PromptEditorModal'
-import { ResultGallery } from './ResultGallery'
 import { TaskDiagnostics } from './TaskDiagnostics'
 import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
+import { writeWorkbench } from './workbenchDatabase'
 
 declare global {
   interface Window {
     imageCanvas?: ImageCanvasBridge
   }
-}
-
-export function FieldSelect({
-  label,
-  value,
-  options,
-  onChange,
-  disabled,
-  className = 'field'
-}: {
-  label: string
-  value: string
-  options: Array<{ value: string; label: string }>
-  onChange: (value: string) => void
-  disabled?: boolean
-  className?: string
-}) {
-  const { t } = useTranslation()
-  const unavailable = value && !options.some((option) => option.value === value)
-  return (
-    <label className={className}>
-      <span>{label}</span>
-      <select
-        aria-label={label}
-        value={value}
-        disabled={disabled || !options.length}
-        onChange={(event) => onChange(event.target.value)}>
-        {unavailable && (
-          <option value={value} disabled>
-            {t('unsupportedValue', { value })}
-          </option>
-        )}
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </label>
-  )
 }
 
 function Configuration({
@@ -285,10 +251,12 @@ export default function Workbench({
   const [selectedId, setSelectedId] = useState<string>()
   const [message, setMessage] = useState('')
   const [notice, setNotice] = useState('')
+  const [editor, setEditor] = useState<{ rootTaskId: string; assetId: string }>()
+  const localFile = useRef<HTMLInputElement>(null)
+  const [importing, setImporting] = useState(false)
   const [history, setHistory] = useState(false)
   const [configuration, setConfiguration] = useState(false)
   const [preview, setPreview] = useState<{ src: string; alt: string }>()
-  const [maskEditor, setMaskEditor] = useState(false)
   const [promptEditorOpen, setPromptEditorOpen] = useState(false)
   const [nextCursor, setNextCursor] = useState<string>()
   const [historyTotal, setHistoryTotal] = useState(0)
@@ -337,7 +305,6 @@ export default function Workbench({
   const capabilities = model?.capabilities
   const maxReferences = capabilities?.maxReferences ?? 0
   const dimension = capabilities?.dimensions.find((item) => dimensionKey(item) === draft.dimension)
-  const dimensions = orderedImageDimensions(capabilities?.dimensions || [], draft.dimension)
 
   const refresh = useCallback(async () => {
     if (!bridge) return
@@ -604,7 +571,6 @@ export default function Workbench({
     selectDraft(next)
     setSelectedId('')
     setPreview(undefined)
-    setMaskEditor(false)
     setConfiguration(false)
     setMessage('')
     setNotice('')
@@ -614,7 +580,6 @@ export default function Workbench({
     if (submittingRef.current || pendingUploads.current) return
     selectDraft(item.value, item.id)
     setSelectedId('')
-    setMaskEditor(false)
     setPreview(undefined)
     setMessage('')
     setNotice('')
@@ -635,24 +600,80 @@ export default function Workbench({
         ? t(value.phase || 'running')
         : t(value.status)
   const status = task ? taskStatus(task) : ''
+  const openLocal = async (file?: File) => {
+    if (!bridge?.importLocal || !file || importing) return
+    setImporting(true)
+    try {
+      if (file.size > 20 * 1024 * 1024) throw new Error('references_too_large')
+      const root = await bridge.importLocal(await blobToDataUrl(file))
+      setMessage('')
+      setNotice('')
+      setHistory(false)
+      setEditor(root)
+    } catch (error) {
+      showError(error)
+    } finally {
+      setImporting(false)
+    }
+  }
   const removeRecord = async () => {
     if (!bridge || !record || !window.confirm(t('deleteConfirm'))) return
     const removed = new Set<string>()
+    const assets = new Set<string>()
+    const trackRemoval = (node: ImageCanvasTask) => {
+      removed.add(node.id)
+      for (const id of node.assets) assets.add(id)
+    }
     try {
+      const chains = new Map<string, ImageCanvasTask[]>()
+      if (bridge.versionTree && bridge.removeChain) {
+        for (const member of record.tasks) {
+          const root = member.rootTaskId ?? member.id
+          const versions = await bridge.versionTree(root)
+          if (versions.some((v) => v.parentTaskId === member.id)) chains.set(root, versions)
+        }
+        if (chains.size && !window.confirm(t('deleteChainConfirm'))) return
+        for (const [root, versions] of chains) {
+          await bridge.removeChain(root)
+          for (const node of versions) trackRemoval(node)
+        }
+      }
       for (const member of record.tasks) {
+        if (removed.has(member.id)) continue
         await bridge.remove(member.id)
-        removed.add(member.id)
+        trackRemoval(member)
       }
     } catch (issue) {
       showError(issue)
     } finally {
+      if (assets.size && bridge.versionTree) {
+        void writeWorkbench('editDrafts', (store) => {
+          for (const id of assets) store.delete(id)
+        }).catch(showError)
+      }
       setTasks((items) => items.filter((item) => !removed.has(item.id)))
       setSelectedId((id) =>
         id && removed.has(id) ? (record.tasks.find((item) => !removed.has(item.id))?.id ?? '') : id
       )
-      if (removed.size === record.tasks.length) setHistoryTotal((total) => Math.max(0, total - 1))
+      const deleted = records.filter((r) => r.tasks.every((v) => removed.has(v.id))).length
+      if (deleted) setHistoryTotal((total) => Math.max(0, total - deleted))
     }
   }
+  if (editor && bridge)
+    return (
+      <EditWorkspace
+        bridge={bridge}
+        initial={editor}
+        catalog={catalog}
+        active={active}
+        preferred={{ providerId: draft.providerId, modelId: draft.modelId }}
+        onBack={(current, tree) => {
+          setTasks((items) => [...tree, ...items.filter((t) => !tree.some((v) => v.id === t.id))])
+          setSelectedId(current?.id ?? editor.rootTaskId)
+          setEditor(undefined)
+        }}
+      />
+    )
   return (
     <div
       className="workbench"
@@ -661,7 +682,10 @@ export default function Workbench({
       }}
       onDrop={(event) => {
         event.preventDefault()
-        void addImages(Array.from(event.dataTransfer.files))
+        const files = Array.from(event.dataTransfer.files)
+        if (bridge?.importLocal && files.length === 1 && !(event.target as HTMLElement).closest('.composer'))
+          void openLocal(files[0])
+        else void addImages(files)
       }}
       onPaste={(event) => {
         const files = Array.from(event.clipboardData.files)
@@ -691,6 +715,13 @@ export default function Workbench({
           </div>
         </div>
         <div className="actions">
+          {bridge?.importLocal && (
+            <>
+              <button type="button" disabled={importing} onClick={() => localFile.current?.click()}>
+                ↥ {t('importLocal')}
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="primary"
@@ -750,16 +781,23 @@ export default function Workbench({
                     key={value.id}
                     aria-current={value.id === record?.id ? 'true' : undefined}
                     onClick={() => setSelectedId(value.tasks[0].id)}>
+                    {bridge && value.latest.assets[0] && <AssetThumbnail bridge={bridge} id={value.latest.assets[0]} />}
                     <span className={`status-dot ${value.status}`} />
                     <div>
-                      <strong>{value.latest.prompt}</strong>
+                      <strong>
+                        {value.latest.importedLocal
+                          ? t('localRoot')
+                          : value.latest.displayPrompt || value.latest.prompt}
+                      </strong>
                       <small>
                         {[
                           ...new Set(
                             value.tasks.map((task) =>
-                              task.importedLegacy
-                                ? t('legacyImage')
-                                : `${task.providerName || task.providerId} · ${task.modelName || task.modelId}`
+                              task.importedLocal
+                                ? t('localRoot')
+                                : task.importedLegacy
+                                  ? t('legacyImage')
+                                  : `${task.providerName || task.providerId} · ${task.modelName || task.modelId}`
                             )
                           )
                         ].join(' / ')}
@@ -789,7 +827,16 @@ export default function Workbench({
         )}
         <main>
           {task && record && bridge ? (
-            <ResultGallery
+            <CreationGallery
+              onEdit={
+                bridge.versionTree && bridge.submitEdit
+                  ? (value, id) => {
+                      setEditor({ rootTaskId: value.rootTaskId ?? value.id, assetId: id })
+                      setMessage('')
+                      setNotice('')
+                    }
+                  : undefined
+              }
               key={record.id}
               bridge={bridge}
               tasks={record.tasks}
@@ -835,7 +882,9 @@ export default function Workbench({
                 <span className={`status-dot ${task.status}`} />
                 <strong role="status">{status}</strong>
                 <span className="muted">
-                  {task.providerName || task.providerId} · {task.modelName || task.modelId}
+                  {task.importedLocal
+                    ? t('localRoot')
+                    : [task.providerName || task.providerId, task.modelName || task.modelId].join(' · ')}
                 </span>
               </div>
               {task.status === 'running' && <p>{t('runningHint')}</p>}
@@ -865,276 +914,41 @@ export default function Workbench({
             </section>
           )}
         </main>
-        <section className="composer">
-          <div className="mode-line">
-            <span className="mode-badge">{t(draft.references.length ? 'imageMode' : 'textMode')}</span>
-          </div>
-          <div className="reference-header">
-            <strong>{t('references')}</strong>
-            <small className="muted">
-              {draft.references.length} / {capabilities?.maxReferences ?? 0}
-            </small>
-          </div>
-          {readingImages && (
-            <small role="status" className="muted">
-              {t('readingImages')}
-            </small>
-          )}
-          <div className="reference-grid">
-            {draft.references.map((reference, index) => (
-              <div className="reference" key={`${index}-${reference.slice(-24)}`}>
-                <button
-                  type="button"
-                  className="reference-preview"
-                  aria-label={`${t('preview')} · ${t('references')} ${index + 1}`}
-                  title={t('preview')}
-                  onClick={() => setPreview({ src: reference, alt: `${t('references')} ${index + 1}` })}>
-                  <img src={reference} alt={`${t('references')} ${index + 1}`} />
-                </button>
-                <button
-                  type="button"
-                  className="reference-remove"
-                  aria-label={t('removeImage', { index: index + 1 })}
-                  onClick={() =>
-                    setDraft((current) => ({
-                      ...current,
-                      references: current.references.filter((_, i) => i !== index),
-                      mask: undefined,
-                      expansion: undefined
-                    }))
-                  }>
-                  ×
-                </button>
-                <span>{index + 1}</span>
-              </div>
-            ))}
-            <button
-              type="button"
-              className="upload"
-              disabled={draft.references.length >= maxReferences}
-              onClick={() => fileInput.current?.click()}>
-              <span>＋</span>
-              {t('addImages')}
-            </button>
-          </div>
-          <small className="muted upload-hint">{t('uploadHint')}</small>
-          {(draft.mask || draft.expansion) && (
-            <div className="actions">
-              <small>{t(draft.mask ? 'maskApplied' : 'expansionApplied')}</small>
-              <button
-                type="button"
-                onClick={() => setDraft((value) => ({ ...value, mask: undefined, expansion: undefined }))}>
-                {t('clearMask')}
-              </button>
-            </div>
-          )}
-          <input
-            ref={fileInput}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            multiple
-            hidden
-            onChange={onFiles}
-          />
-          <div className="field prompt-field">
-            <div className="prompt-header">
-              <label htmlFor="image-prompt">{t('prompt')}</label>
-              <button
-                type="button"
-                className={`prompt-expand-btn${draft.prompt.length > 90 || draft.prompt.includes('\n') ? ' emphasized' : ''}`}
-                title={t('expandPrompt')}
-                disabled={!hydrated}
-                onClick={() => setPromptEditorOpen(true)}>
-                <span aria-hidden="true">⤢</span>
-                <span>{t('expandPrompt')}</span>
-              </button>
-            </div>
-            <textarea
-              id="image-prompt"
-              ref={promptInput}
-              value={draft.prompt}
-              disabled={!hydrated}
-              maxLength={32000}
-              placeholder={t('promptPlaceholder')}
-              onChange={(event) => setDraft((current) => ({ ...current, prompt: event.target.value }))}
-              onKeyDown={(event) => {
-                if (
-                  (event.ctrlKey || event.metaKey) &&
-                  event.key === 'Enter' &&
-                  !event.nativeEvent.isComposing &&
-                  !event.repeat
-                ) {
-                  event.preventDefault()
-                  void generate()
-                }
-              }}
-            />
-          </div>
-          {capabilities && (
-            <div className="settings-grid">
-              <div className="image-size-field">
-                <FieldSelect
-                  label={t('imageSize')}
-                  value={dimension ? draft.dimension : ''}
-                  options={[
-                    ...(!dimension ? [{ value: '', label: t('chooseDimension') }] : []),
-                    ...dimensions.map((item) => ({ value: dimensionKey(item), label: imageDimensionLabel(item, t) }))
-                  ]}
-                  onChange={(value) => setDraft((current) => ({ ...current, dimension: value }))}
-                />
-              </div>
-            </div>
-          )}
-          {capabilities && (
-            <small className="muted">
-              {t(capabilities.source)} ·{' '}
-              {t('referenceLimit', { min: capabilities.minReferences, max: capabilities.maxReferences })}
-            </small>
-          )}
-          <section id="image-advanced" className="advanced" aria-label={t('more')}>
-            <h2>{t('more')}</h2>
-            {capabilities?.supportsMask && draft.references.length === 1 && (
-              <section className="editing-settings" aria-label={t('advancedEditing')}>
-                <h3>{t('advancedEditing')}</h3>
-                <button type="button" onClick={() => setMaskEditor(true)}>
-                  {t('maskEditor')}
-                </button>
-                <p className="muted">{t('expansionHint')}</p>
-                <div className="settings-grid">
-                  {(['top', 'right', 'bottom', 'left'] as const).map((edge) => (
-                    <label className="field" key={edge}>
-                      <span>{t('edge.' + edge)}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={2048}
-                        step={16}
-                        value={draft.expansion?.[edge] || 0}
-                        onChange={(event) => {
-                          const expansion = {
-                            top: 0,
-                            right: 0,
-                            bottom: 0,
-                            left: 0,
-                            ...draft.expansion,
-                            [edge]: Number(event.target.value)
-                          }
-                          setDraft((value) => ({
-                            ...value,
-                            mask: undefined,
-                            expansion: Object.values(expansion).some((value) => value > 0) ? expansion : undefined
-                          }))
-                        }}
-                      />
-                    </label>
-                  ))}
-                </div>
-              </section>
-            )}
-            <div className="settings-grid">
-              {(!!capabilities?.qualities.length || draft.quality !== 'auto') && (
-                <FieldSelect
-                  label={t('quality')}
-                  value={draft.quality}
-                  options={[...new Set(['auto', ...(capabilities?.qualities || [])])].map((value) => ({
-                    value,
-                    label: t(value, { defaultValue: value })
-                  }))}
-                  onChange={(value) => setDraft((current) => ({ ...current, quality: value }))}
-                />
-              )}
-              {(!!capabilities?.backgrounds.length || draft.background !== 'auto') && (
-                <FieldSelect
-                  label={t('background')}
-                  value={draft.background}
-                  options={[...new Set(['auto', ...(capabilities?.backgrounds || [])])].map((value) => ({
-                    value,
-                    label: t(value, { defaultValue: value })
-                  }))}
-                  onChange={(value) => setDraft((current) => ({ ...current, background: value }))}
-                />
-              )}
-              {((capabilities?.maxImages || 0) > 1 || draft.count > (capabilities?.maxImages || 1)) && (
-                <FieldSelect
-                  label={t('count')}
-                  value={String(draft.count)}
-                  options={Array.from({ length: capabilities?.maxImages || 1 }, (_, i) => ({
-                    value: String(i + 1),
-                    label: String(i + 1)
-                  }))}
-                  onChange={(value) => setDraft((current) => ({ ...current, count: Number(value) }))}
-                />
-              )}
-            </div>
-            {model && capabilities?.source !== 'server' && (
-              <button type="button" onClick={() => setConfiguration(true)}>
-                {t('configure')}
-              </button>
-            )}
-            <section className="model-comparison" aria-label={t('comparison')}>
-              <h3>{t('comparison')}</h3>
-              <p className="muted">{t('comparisonHint')}</p>
-              <div className="comparison-models">
-                {catalog
-                  .flatMap((provider) => provider.models.map((model) => ({ provider, model })))
-                  .filter((value) => value.provider.id !== draft.providerId || value.model.id !== draft.modelId)
-                  .map((value) => {
-                    const checked = (draft.comparisons || []).some(
-                      (target) => target.providerId === value.provider.id && target.modelId === value.model.id
-                    )
-                    return (
-                      <label className="check-field" key={JSON.stringify([value.provider.id, value.model.id])}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={!checked && (draft.comparisons?.length || 0) >= 3}
-                          onChange={() =>
-                            setDraft((current) => ({
-                              ...current,
-                              comparisons: checked
-                                ? current.comparisons?.filter(
-                                    (target) =>
-                                      target.providerId !== value.provider.id || target.modelId !== value.model.id
-                                  )
-                                : [
-                                    ...(current.comparisons || []),
-                                    { providerId: value.provider.id, modelId: value.model.id }
-                                  ]
-                            }))
-                          }
-                        />
-                        {value.provider.name} · {value.model.name}
-                      </label>
-                    )
-                  })}
-              </div>
-            </section>
-          </section>
-          {!catalog.length && !loadingCatalog && (
-            <div className="callout">
-              <strong>{t('noProviders')}</strong>
-              <p>{t('noProvidersHint')}</p>
-            </div>
-          )}
-          {provider?.error && (
-            <p className="error">{t('errors.' + provider.error, { defaultValue: t('errors.catalog_unavailable') })}</p>
-          )}
-          {provider && !model && <p className="error">{t('noModel')}</p>}
-          {model && capabilities && !dimension && <p className="error">{t('chooseDimension')}</p>}
-          {incompatible && <p className="error">{t('unsupported')}</p>}
-          {requestCount > 1 && <p className="callout">{t('batchBilling', { count: requestCount })}</p>}
-          <button
-            type="button"
-            className="primary generate"
-            aria-keyshortcuts="Control+Enter Meta+Enter"
-            disabled={!valid}
-            onClick={() => void generate()}>
-            {submitting
-              ? t('submitting')
-              : `${targets.length > 1 ? t('generateComparison', { count: targets.length }) : t('generate')} ↑`}
-          </button>
-        </section>
+        <CreationComposer
+          {...{
+            draft,
+            setDraft,
+            catalog,
+            readingImages,
+            fileInput,
+            promptInput,
+            onFiles,
+            setPreview,
+            setPromptEditorOpen,
+            setConfiguration,
+            hydrated,
+            valid,
+            incompatible,
+            submitting,
+            loadingCatalog,
+            generate,
+            requestCount
+          }}
+        />
       </div>
+      {bridge?.importLocal && (
+        <input
+          type="file"
+          aria-label={t('importLocal')}
+          hidden
+          ref={localFile}
+          accept="image/png,image/jpeg,image/webp"
+          onChange={(event) => {
+            void openLocal(event.target.files?.[0])
+            event.target.value = ''
+          }}
+        />
+      )}
       {message && (
         <div role="alert" className="toast error">
           <span>{message}</span>
@@ -1165,18 +979,6 @@ export default function Workbench({
       {preview && (
         <Modal title={t('preview')} onClose={() => setPreview(undefined)}>
           <img className="full-preview" src={preview.src} alt={preview.alt} />
-        </Modal>
-      )}
-      {maskEditor && draft.references[0] && (
-        <Modal title={t('maskEditor')} onClose={() => setMaskEditor(false)}>
-          <MaskEditor
-            image={draft.references[0]}
-            onError={showError}
-            onApply={(image, mask) => {
-              setDraft((current) => ({ ...current, references: [image], mask, expansion: undefined }))
-              setMaskEditor(false)
-            }}
-          />
         </Modal>
       )}
       {promptEditorOpen && (

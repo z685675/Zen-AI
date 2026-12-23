@@ -106,6 +106,129 @@ async function finish(
   return resolveImageResults(values, request, progress)
 }
 
+async function validateDashscope(model: ImageCanvasModel, input: ImageCanvasRequest) {
+  const profile = dashscopeImageProfile(model.id)
+  if (!profile) throw new Error('dashscope_model_unsupported')
+  const editing = profile === 'wan-edit'
+  const qwen = profile.startsWith('qwen-')
+  if (
+    (input.mask && !editing) ||
+    (editing && input.references.length !== 1) ||
+    (qwen && input.references.length > defaultImageCapabilities(model).maxReferences) ||
+    (['qwen-edit', 'qwen-edit-auto'].includes(profile) && !input.references.length) ||
+    (!editing && !qwen && input.references.length)
+  )
+    throw new Error('image_reference_or_count_unsupported')
+  const promptLimit = qwen ? 32000 : /^wan2\.5/i.test(model.id) ? 2000 : 500
+  if ([...input.prompt].length > promptLimit) throw new Error('invalid_request')
+  if (
+    [...input.references, ...(input.mask ? [input.mask] : [])].some(
+      (image) => decodeImage(image).bytes.length > 10 * 1024 * 1024
+    )
+  )
+    throw new Error('references_too_large')
+  if (editing) {
+    const meta = await sharp(decodeImage(input.references[0]).bytes).metadata()
+    if (!meta.width || !meta.height || meta.width < 512 || meta.height < 512 || meta.width > 4096 || meta.height > 4096)
+      throw new Error('image_dimensions_unsupported')
+    if (input.size !== 'auto' && input.size !== `${meta.width}x${meta.height}`)
+      throw new Error('image_dimensions_unsupported')
+  } else if (input.size !== 'auto') {
+    const [width, height] = input.size.split('x').map(Number)
+    const area = width * height
+    const valid =
+      profile === 'qwen-fixed'
+        ? dashscopeFixedSizes.includes(input.size)
+        : profile === 'qwen-edit-auto'
+          ? false
+          : profile === 'qwen-edit'
+            ? width >= 512 && height >= 512 && width <= 2048 && height <= 2048
+            : qwen
+              ? area >= 512 ** 2 && area <= 2048 ** 2 && width / height >= 0.125 && width / height <= 8
+              : /^wan2\.5/i.test(model.id)
+                ? area >= 1280 ** 2 && area <= 1440 ** 2 && width / height >= 0.25 && width / height <= 4
+                : width >= 512 && height >= 512 && width <= 1440 && height <= 1440
+    if (!valid) throw new Error('image_dimensions_unsupported')
+  }
+  return { profile, qwen }
+}
+
+function renderWorkflow(
+  model: ImageCanvasModel,
+  input: ImageCanvasRequest,
+  workflow: string,
+  uploaded: string[],
+  width: number,
+  height: number
+) {
+  const values: Record<string, string | number> = {
+    prompt: input.prompt,
+    model: model.id,
+    width,
+    height,
+    seed: randomInt(0, 2147483647),
+    image: uploaded[0] || '',
+    mask: input.mask ? uploaded.at(-1)! : ''
+  }
+  uploaded.forEach((image, index) => {
+    values[`image:${index + 1}`] = image
+  })
+  const replace = (value: unknown): unknown => {
+    if (typeof value === 'string') {
+      const exact = /^\{\{([^{}]+)\}\}$/.exec(value)
+      if (exact) {
+        if (!Object.hasOwn(values, exact[1]) || values[exact[1]] === '') throw new Error('invalid_workflow')
+        return values[exact[1]]
+      }
+      return value.replace(/\{\{([^{}]+)\}\}/g, (_match, key) => {
+        if (!Object.hasOwn(values, key) || values[key] === '') throw new Error('invalid_workflow')
+        return String(values[key])
+      })
+    }
+    if (Array.isArray(value)) return value.map(replace)
+    if (value && typeof value === 'object')
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, replace(item)]))
+    return value
+  }
+  return replace(JSON.parse(workflow))
+}
+
+function validateComfy(model: ImageCanvasModel, input: ImageCanvasRequest) {
+  const workflow = model.configuration?.workflow?.trim()
+  const [width, height] = input.size.split('x').map(Number)
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width % 8 || height % 8)
+    throw new Error('image_dimensions_unsupported')
+  if (input.references.length > 1 && !workflow) throw new Error('invalid_workflow')
+  if (workflow) {
+    if (['prompt', 'model', 'width', 'height'].some((key) => !workflow.includes(`{{${key}}}`)))
+      throw new Error('invalid_workflow')
+    for (let index = 0; index < input.references.length; index++) {
+      if (!workflow.includes(`{{image:${index + 1}}}`) && !(index === 0 && workflow.includes('{{image}}')))
+        throw new Error('invalid_workflow')
+    }
+    if (input.mask && !workflow.includes('{{mask}}')) throw new Error('invalid_workflow')
+    // Resolve every placeholder before even the first upload.
+    try {
+      renderWorkflow(
+        model,
+        input,
+        workflow,
+        input.references.map(() => 'image').concat(input.mask ? ['mask'] : []),
+        width,
+        height
+      )
+    } catch {
+      throw new Error('invalid_workflow')
+    }
+  }
+  return { workflow, width, height }
+}
+
+export async function validateExternalInput(model: ImageCanvasModel, input: ImageCanvasRequest) {
+  if (model.protocol === 'dashscope') await validateDashscope(model, input)
+  if (model.protocol === 'comfyui') validateComfy(model, input)
+}
+
 export async function generateExternalImages(
   provider: ImageCanvasProvider,
   model: ImageCanvasModel,
@@ -155,52 +278,7 @@ export async function generateExternalImages(
     return finish(provider, input, chatResults(payload), request, accepted, progress)
   }
   if (model.protocol === 'dashscope') {
-    const profile = dashscopeImageProfile(model.id)
-    if (!profile) throw new Error('dashscope_model_unsupported')
-    const editing = profile === 'wan-edit'
-    const qwen = profile.startsWith('qwen-')
-    if (
-      (input.mask && !editing) ||
-      (editing && input.references.length !== 1) ||
-      (qwen && input.references.length > defaultImageCapabilities(model).maxReferences) ||
-      (['qwen-edit', 'qwen-edit-auto'].includes(profile) && !input.references.length) ||
-      (!editing && !qwen && input.references.length)
-    )
-      throw new Error('image_reference_or_count_unsupported')
-    const promptLimit = qwen ? 32000 : /^wan2\.5/i.test(model.id) ? 2000 : 500
-    if ([...input.prompt].length > promptLimit) throw new Error('invalid_request')
-    if (input.references.some((image) => decodeImage(image).bytes.length > 10 * 1024 * 1024))
-      throw new Error('references_too_large')
-    if (editing) {
-      const meta = await sharp(decodeImage(input.references[0]).bytes).metadata()
-      if (
-        !meta.width ||
-        !meta.height ||
-        meta.width < 512 ||
-        meta.height < 512 ||
-        meta.width > 4096 ||
-        meta.height > 4096
-      )
-        throw new Error('image_dimensions_unsupported')
-      if (input.size !== 'auto' && input.size !== `${meta.width}x${meta.height}`)
-        throw new Error('image_dimensions_unsupported')
-    } else if (input.size !== 'auto') {
-      const [width, height] = input.size.split('x').map(Number)
-      const area = width * height
-      const valid =
-        profile === 'qwen-fixed'
-          ? dashscopeFixedSizes.includes(input.size)
-          : profile === 'qwen-edit-auto'
-            ? false
-            : profile === 'qwen-edit'
-              ? width >= 512 && height >= 512 && width <= 2048 && height <= 2048
-              : qwen
-                ? area >= 512 ** 2 && area <= 2048 ** 2 && width / height >= 0.125 && width / height <= 8
-                : /^wan2\.5/i.test(model.id)
-                  ? area >= 1280 ** 2 && area <= 1440 ** 2 && width / height >= 0.25 && width / height <= 4
-                  : width >= 512 && height >= 512 && width <= 1440 && height <= 1440
-      if (!valid) throw new Error('image_dimensions_unsupported')
-    }
+    const { qwen, profile } = await validateDashscope(model, input)
     if (qwen) {
       const asyncJob = profile === 'qwen-unified'
       const payload = await jsonRequest(
@@ -271,20 +349,7 @@ export async function generateExternalImages(
     return readExternalImages(provider, remote, request, progress)
   }
   if (model.protocol !== 'comfyui') throw new Error('model_unavailable')
-  const workflow = model.configuration?.workflow?.trim()
-  const [width, height] = input.size.split('x').map(Number)
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width % 8 || height % 8)
-    throw new Error('image_dimensions_unsupported')
-  if (input.references.length > 1 && !workflow) throw new Error('invalid_workflow')
-  if (workflow) {
-    if (['prompt', 'model', 'width', 'height'].some((key) => !workflow.includes(`{{${key}}}`)))
-      throw new Error('invalid_workflow')
-    for (let index = 0; index < input.references.length; index++) {
-      if (!workflow.includes(`{{image:${index + 1}}}`) && !(index === 0 && workflow.includes('{{image}}')))
-        throw new Error('invalid_workflow')
-    }
-    if (input.mask && !workflow.includes('{{mask}}')) throw new Error('invalid_workflow')
-  }
+  const { workflow, width, height } = validateComfy(model, input)
   const uploaded: string[] = []
   for (const [index, image] of [...input.references, ...(input.mask ? [input.mask] : [])].entries()) {
     const value = decodeImage(image)
@@ -324,36 +389,9 @@ export async function generateExternalImages(
       throw new Error('external_job_invalid')
     uploaded.push(name)
   }
-  const values: Record<string, string | number> = {
-    prompt: input.prompt,
-    model: model.id,
-    width,
-    height,
-    seed: randomInt(0, 2147483647),
-    image: uploaded[0] || '',
-    mask: input.mask ? uploaded.at(-1)! : ''
-  }
-  uploaded.forEach((image, index) => {
-    values[`image:${index + 1}`] = image
-  })
-  const replace = (value: unknown): unknown => {
-    if (typeof value === 'string') {
-      const exact = /^\{\{([^{}]+)\}\}$/.exec(value)
-      if (exact) {
-        if (!(exact[1] in values) || values[exact[1]] === '') throw new Error('invalid_workflow')
-        return values[exact[1]]
-      }
-      return value.replace(/\{\{([^{}]+)\}\}/g, (_match, key) => {
-        if (!(key in values) || values[key] === '') throw new Error('invalid_workflow')
-        return String(values[key])
-      })
-    }
-    if (Array.isArray(value)) return value.map(replace)
-    if (value && typeof value === 'object')
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, replace(item)]))
-    return value
-  }
-  const prompt = workflow ? replace(JSON.parse(workflow)) : basicWorkflow(model.id, input, uploaded, width, height)
+  const prompt = workflow
+    ? renderWorkflow(model, input, workflow, uploaded, width, height)
+    : basicWorkflow(model.id, input, uploaded, width, height)
   const payload = await jsonRequest(provider, 'comfyui', '/prompt', request, { prompt, client_id: input.id })
   if (
     typeof payload.prompt_id !== 'string' ||

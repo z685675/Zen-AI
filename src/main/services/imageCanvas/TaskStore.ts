@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { loggerService } from '@logger'
 import type {
   ImageCanvasHistoryPage,
+  ImageCanvasLocalRoot,
   ImageCanvasProgress,
   ImageCanvasProvider,
   ImageCanvasRequest,
@@ -17,19 +18,21 @@ import { groupImageCanvasTasks } from '@shared/config/imageRecords'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import sharp from 'sharp'
 
-import { readExternalImages } from './externalImages'
+import { digest, preflightImages, type PreparedTask, type Submission, validateBatch } from './edit/preflight'
 import {
-  decodeImage,
-  generateCanvasImages,
-  type ImageFetch,
-  validateCanvasModel,
-  validateCanvasRequest
-} from './protocol'
-import { type CanvasRemoteJob, readStudioImages } from './studio'
+  type CompiledEntry,
+  type ProtectionProcessor,
+  type StoredTask,
+  taskAssetIds,
+  validateStoredTasks
+} from './edit/storedTask'
+import { canvasErrorCode } from './errors'
+import { readExternalImages } from './externalImages'
+import { decodeImage, generateCanvasImages, type ImageFetch, validCanvasId } from './protocol'
+import { readStudioImages } from './studio'
 import { StudioAssetCache } from './StudioAssetCache'
 import { ImageStudioRequestError } from './studioRequest'
 
-type StoredTask = ImageCanvasTask & { fingerprint: string; remote?: CanvasRemoteJob; providerBinding?: string }
 const logger = loggerService.withContext('ImageCanvas')
 
 function legacyId(parts: Array<string | number>): string {
@@ -56,6 +59,8 @@ function providerBinding(provider: ImageCanvasProvider): string {
 // Separate storage: this integration does not change Zen-AI's Redux or Dexie schema.
 export class ImageCanvasTaskStore {
   private tasks: StoredTask[] = []
+  // Legacy callers poll task(id) immediately, before asynchronous image preflight finishes.
+  private readonly preparing = new Map<string, StoredTask>()
   private active = 0
   private pending: Array<() => void> = []
   private activePhases = new Map<string, { phase: NonNullable<ImageCanvasTask['phase']>; started: number }>()
@@ -66,7 +71,8 @@ export class ImageCanvasTaskStore {
 
   constructor(
     private readonly directory: string,
-    private readonly request: ImageFetch
+    private readonly request: ImageFetch,
+    private readonly processProtection?: ProtectionProcessor
   ) {
     mkdirSync(directory, { recursive: true })
     this.studioAssets = new StudioAssetCache(directory)
@@ -74,23 +80,13 @@ export class ImageCanvasTaskStore {
     this.legacyIndex = join(directory, 'legacy-imports.json')
     if (existsSync(this.index)) {
       // A corrupt index must not silently discard billing/deduplication evidence.
-      const records: StoredTask[] = JSON.parse(readFileSync(this.index, 'utf8'))
-      if (!Array.isArray(records)) throw new Error('invalid_task_index')
-      const validId = (id: unknown) => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id)
-      if (
-        records.some(
-          (task) =>
-            !task ||
-            !validId(task.id) ||
-            !Array.isArray(task.assets) ||
-            task.assets.some((id) => !validId(id)) ||
-            (task.referenceAssets !== undefined &&
-              (!Array.isArray(task.referenceAssets) || task.referenceAssets.some((id) => !validId(id)))) ||
-            (task.maskAsset !== undefined && !validId(task.maskAsset)) ||
-            (task.batchId !== undefined && !validId(task.batchId))
-        )
-      )
+      let records: StoredTask[]
+      try {
+        records = JSON.parse(readFileSync(this.index, 'utf8'))
+        validateStoredTasks(records)
+      } catch {
         throw new Error('invalid_task_index')
+      }
       this.tasks = records.map((task) => {
         if (task.status !== 'running') return task
         const notSubmitted =
@@ -148,7 +144,7 @@ export class ImageCanvasTaskStore {
   }
 
   task(id: string): ImageCanvasTask | undefined {
-    const task = this.tasks.find((item) => item.id === id)
+    const task = this.tasks.find((item) => item.id === id) ?? this.preparing.get(id)
     return task ? this.publicTask(task) : undefined
   }
 
@@ -161,6 +157,17 @@ export class ImageCanvasTaskStore {
     }
     return {
       ...(task.importedLegacy ? { importedLegacy: true } : {}),
+      importedLocal: task.importedLocal,
+      rootTaskId: task.rootTaskId,
+      parentTaskId: task.parentTaskId,
+      parentAssetId: task.parentAssetId,
+      batchIndex: task.batchIndex,
+      displayPrompt: task.displayPrompt,
+      protectOutsideState:
+        task.postProcess?.processingState === 'applied' || task.postProcess?.processingState === 'skipped_mismatch'
+          ? task.postProcess.processingState
+          : undefined,
+      editMeta: task.editMeta ? structuredClone(task.editMeta) : undefined,
       id: task.id,
       providerId: task.providerId,
       modelId: task.modelId,
@@ -169,7 +176,7 @@ export class ImageCanvasTaskStore {
       status: task.status,
       assets: [...task.assets],
       outputSizes: task.outputSizes ? [...task.outputSizes] : undefined,
-      error: task.error,
+      error: task.error ? canvasErrorCode(new Error(task.error)) : undefined,
       recoverable: !!task.remote && task.error !== 'studio_server_image_resolution_unavailable',
       phase: task.phase,
       diagnostics,
@@ -258,66 +265,196 @@ export class ImageCanvasTaskStore {
     return missing
   }
 
-  async asset(id: string): Promise<string> {
-    if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('asset_unavailable')
-    if (this.tasks.some((task) => task.assets.includes(id)))
-      return `data:image/png;base64,${readFileSync(join(this.directory, `${id}.png`)).toString('base64')}`
-    if (!this.tasks.some((task) => task.referenceAssets?.includes(id) || task.maskAsset === id))
+  private readonly previews = new Map<string, Promise<string>>()
+
+  private assetPath(id: string): string {
+    if (!validCanvasId(id) || !this.tasks.some((t) => taskAssetIds(t).includes(id)))
       throw new Error('asset_unavailable')
-    const bytes = readFileSync(join(this.directory, `${id}.reference`))
+    // An asset may remain referenced solely by a post-process descriptor.
+    const png = join(this.directory, id + '.png')
+    return existsSync(png) ? png : join(this.directory, id + '.reference')
+  }
+
+  async asset(id: string): Promise<string> {
+    const bytes = readFileSync(this.assetPath(id))
     const mime = bytes[0] === 137 ? 'image/png' : bytes[0] === 255 ? 'image/jpeg' : 'image/webp'
-    return `data:${mime};base64,${bytes.toString('base64')}`
+    return 'data:' + mime + ';base64,' + bytes.toString('base64')
   }
 
-  submitBatch(providers: ImageCanvasProvider[], inputs: ImageCanvasRequest[]): ImageCanvasTask[] {
-    if (
-      inputs.length < 2 ||
-      inputs.length > imageCanvasMaxBatchTasks ||
-      providers.length !== inputs.length ||
-      this.active + this.pending.length + inputs.length > imageCanvasMaxBatchTasks
-    )
-      throw new Error('too_many_tasks')
-    if (
-      !inputs[0].batchId ||
-      inputs.some((input) => input.batchId !== inputs[0].batchId) ||
-      new Set(inputs.map((input) => input.id)).size !== inputs.length
-    )
-      throw new Error('invalid_request')
-    const modelTasks = new Map<string, ImageCanvasRequest[]>()
-    for (const input of inputs) {
-      const key = JSON.stringify([input.providerId, input.modelId])
-      const tasks = modelTasks.get(key) ?? []
-      tasks.push(input)
-      modelTasks.set(key, tasks)
+  private clearPreviews(id: string) {
+    for (const key of this.previews.keys()) if (key.startsWith(id + ':')) this.previews.delete(key)
+  }
+
+  async assetPreview(id: string, maxEdge: number): Promise<string> {
+    if (!Number.isInteger(maxEdge) || maxEdge < 256 || maxEdge > 1024) throw new Error('invalid_preview_size')
+    const path = this.assetPath(id)
+    const key = id + ':' + maxEdge
+    const cached = this.previews.get(key)
+    if (cached) return cached
+    const preview = sharp(path, { limitInputPixels: 100_000_000 })
+      .rotate()
+      .resize(maxEdge, maxEdge, { fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 80 })
+      .toBuffer()
+      .then((bytes) => 'data:image/webp;base64,' + bytes.toString('base64'))
+      .catch(() => {
+        if (this.previews.get(key) === preview) this.previews.delete(key)
+        throw new Error('asset_unavailable')
+      })
+    if (this.previews.size >= 32) this.previews.delete(this.previews.keys().next().value!)
+    this.previews.set(key, preview)
+    return preview
+  }
+
+  sourceBuffer(id: string): Buffer {
+    if (!validCanvasId(id) || !this.tasks.some((task) => task.assets.includes(id))) throw new Error('asset_unavailable')
+    try {
+      return readFileSync(join(this.directory, id + '.png'))
+    } catch {
+      throw new Error('asset_unavailable')
     }
-    if (
-      modelTasks.size > 4 ||
-      [...modelTasks.values()].some(
-        (tasks) => tasks.length > 4 || (tasks.length > 1 && tasks.some((input) => input.count !== 1))
-      )
-    )
-      throw new Error('invalid_request')
-    inputs.forEach((input, index) => {
-      validateCanvasRequest(input)
-      validateCanvasModel(providers[index], input)
-      const existing = this.tasks.find((task) => task.id === input.id)
-      if (existing && existing.fingerprint !== createHash('sha256').update(JSON.stringify(input)).digest('hex'))
-        throw new Error('request_id_conflict')
-    })
-    return inputs.map((input, index) => this.submit(providers[index], input, true))
   }
 
-  submit(provider: ImageCanvasProvider, input: ImageCanvasRequest, queued = false): ImageCanvasTask {
-    validateCanvasRequest(input)
-    const fingerprint = createHash('sha256').update(JSON.stringify(input)).digest('hex')
-    const existing = this.tasks.find((task) => task.id === input.id)
+  async importLocalImage(dataUrl: string, submissionId?: string): Promise<ImageCanvasLocalRoot> {
+    const { bytes } = decodeImage(dataUrl)
+    const { data, info } = await sharp(bytes, { limitInputPixels: 64_000_000 })
+      .rotate()
+      .png()
+      .toBuffer({ resolveWithObject: true })
+      .catch(() => {
+        throw new Error('invalid_image')
+      })
+    if (data.length > 40 * 1024 * 1024) throw new Error('result_too_large')
+    // Direct data-URL submissions must resolve to the same root on an IPC retry.
+    const rootTaskId = submissionId ? legacyId(['edit-root', submissionId]) : randomUUID()
+    const existing = this.tasks.find((task) => task.id === rootTaskId)
     if (existing) {
-      if (existing.fingerprint !== fingerprint) throw new Error('request_id_conflict')
-      return this.task(input.id)!
+      if (!existing.importedLocal || existing.fingerprint !== digest(data)) throw new Error('request_id_conflict')
+      return { rootTaskId, assetId: existing.assets[0] }
     }
-    validateCanvasModel(provider, input)
-    if (this.active >= 2 && !queued) throw new Error('too_many_tasks')
-    const { references } = input
+    const assetId = randomUUID()
+    const task: StoredTask = {
+      id: rootTaskId,
+      rootTaskId,
+      importedLocal: true,
+      status: 'completed',
+      fingerprint: digest(data),
+      providerId: '',
+      modelId: '',
+      prompt: '',
+      createdAt: new Date().toISOString(),
+      assets: [assetId],
+      outputSizes: [info.width + 'x' + info.height]
+    }
+    this.persistBatch([task], new Map([[assetId + '.png', data]]))
+    return { rootTaskId, assetId }
+  }
+
+  versionTree(rootTaskId: string): ImageCanvasTask[] {
+    return this.chain(rootTaskId).map((task) => this.publicTask(task))
+  }
+
+  private chain(rootTaskId: string): StoredTask[] {
+    const root = this.tasks.find((t) => t.id === rootTaskId && !t.parentTaskId)
+    if (!root) throw new Error('task_unavailable')
+    return this.tasks
+      .filter((t) => t === root || t.rootTaskId === rootTaskId)
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) ||
+          (a.batchIndex ?? -1) - (b.batchIndex ?? -1) ||
+          a.id.localeCompare(b.id)
+      )
+  }
+
+  submitBatch(providers: ImageCanvasProvider[], inputs: ImageCanvasRequest[]) {
+    if (inputs.length < 2 || inputs.length !== providers.length) throw new Error('invalid_request')
+    return this.submitEntries(inputs.map((input, i) => ({ provider: providers[i], input })))
+  }
+
+  submit(provider: ImageCanvasProvider, input: ImageCanvasRequest) {
+    const tasks = this.submitEntries([{ provider, input }])
+    return tasks instanceof Promise ? tasks.then((items) => items[0]) : tasks[0]
+  }
+
+  async submitCompiledBatch(entries: CompiledEntry[]): Promise<ImageCanvasTask[]> {
+    if (entries.length < 1 || entries.length > 4) throw new Error('invalid_edit_input')
+    return this.submitEntries(entries.map((edit) => ({ input: edit.input, provider: edit.provider, edit })))
+  }
+
+  private submitEntries(entries: Submission[]): ImageCanvasTask[] | Promise<ImageCanvasTask[]> {
+    if (entries.length > imageCanvasMaxBatchTasks) throw new Error('too_many_tasks')
+    entries = structuredClone(entries)
+    validateBatch(entries)
+    const createdAt = new Date().toISOString()
+    const shared = entries[0].edit ? new Map<string, { id: string; bytes: Buffer }>() : undefined
+    const prepared = entries.map((entry, index) => this.prepareTask(entry, index, createdAt, shared))
+    // Preserve synchronous submission for text-only requests. No file or queue
+    // mutation may occur while an asynchronous preflight is outstanding.
+    if (
+      entries.some(
+        ({ input, edit, provider }) =>
+          edit ||
+          input.references.length ||
+          provider.models.some((m) => m.id === input.modelId && ['dashscope', 'comfyui'].includes(m.protocol))
+      )
+    ) {
+      if (entries.length !== 1 || entries[0].edit) return this.preflightAll(prepared)
+      const { task } = prepared[0]
+      this.preparing.set(task.id, task)
+      return this.preflightAll(prepared).finally(() => {
+        if (this.preparing.get(task.id) === task) this.preparing.delete(task.id)
+      })
+    }
+    return this.commitPrepared(prepared)
+  }
+
+  private async preflightAll(entries: PreparedTask[]) {
+    const sourceId = entries[0].edit?.sourceAssetId
+    let source
+    if (sourceId !== undefined) {
+      const owner = this.tasks.find((t) => t.assets.includes(sourceId))
+      if (!owner) throw new Error('asset_unavailable')
+      const bytes = readFileSync(this.assetPath(sourceId))
+      const { width, height } = await sharp(bytes, { limitInputPixels: 64_000_000 }).metadata()
+      source = { owner, width, height, sourceDigest: digest(bytes), maskIds: new Map<string, string>() }
+    }
+    for (const entry of entries) {
+      try {
+        await preflightImages(entry, source)
+      } catch (error) {
+        // The original single-image API exposes invalid references as failed history.
+        if (entries.length !== 1 || entry.edit || canvasErrorCode(error) !== 'invalid_image') throw error
+        entry.files.clear()
+        Object.assign(entry.task, {
+          status: 'failed',
+          phase: undefined,
+          error: 'invalid_image',
+          referenceAssets: [],
+          maskAsset: undefined
+        })
+      }
+    }
+    return this.commitPrepared(entries)
+  }
+
+  private prepareTask(
+    entry: Submission,
+    batchIndex: number,
+    createdAt: string,
+    shared?: Map<string, { id: string; bytes: Buffer }>
+  ): PreparedTask {
+    const { input, provider } = entry
+    const fingerprint = digest(JSON.stringify(input))
+    const files = new Map<string, Buffer>()
+    function stage(data: string) {
+      const { id, bytes } = shared?.get(data) ?? { id: randomUUID(), bytes: decodeImage(data).bytes }
+      shared?.set(data, { id, bytes })
+      files.set(id + '.reference', bytes)
+      return id
+    }
+    const referenceAssets = input.references.map(stage)
+    const maskAsset = input.mask ? stage(input.mask) : undefined
     const parameters = {
       size: input.size,
       resolution: input.resolution,
@@ -325,29 +462,7 @@ export class ImageCanvasTaskStore {
       quality: input.quality,
       background: input.background,
       count: input.count,
-      expansion: input.expansion ? { ...input.expansion } : undefined
-    }
-    const referenceAssets: string[] = []
-    let maskAsset: string | undefined
-    try {
-      for (const reference of references) {
-        const id = randomUUID()
-        const path = join(this.directory, `${id}.reference`)
-        writeFileSync(`${path}.tmp`, decodeImage(reference).bytes, { mode: 0o600 })
-        renameSync(`${path}.tmp`, path)
-        referenceAssets.push(id)
-      }
-      if (input.mask) {
-        maskAsset = randomUUID()
-        const path = join(this.directory, `${maskAsset}.reference`)
-        writeFileSync(`${path}.tmp`, decodeImage(input.mask).bytes, { mode: 0o600 })
-        renameSync(`${path}.tmp`, path)
-      }
-    } catch (error) {
-      for (const id of referenceAssets) unlinkSync(join(this.directory, `${id}.reference`))
-      if (maskAsset && existsSync(join(this.directory, `${maskAsset}.reference`)))
-        unlinkSync(join(this.directory, `${maskAsset}.reference`))
-      throw error
+      expansion: input.expansion
     }
     const model = provider.models.find((model) => model.id === input.modelId)!
     const capabilities = model.capabilities || defaultImageCapabilities(model)
@@ -356,7 +471,7 @@ export class ImageCanvasTaskStore {
       providerId: input.providerId,
       modelId: input.modelId,
       prompt: input.prompt,
-      createdAt: new Date().toISOString(),
+      createdAt,
       status: 'running',
       assets: [],
       fingerprint,
@@ -367,6 +482,7 @@ export class ImageCanvasTaskStore {
       referenceAssets,
       maskAsset,
       batchId: input.batchId,
+      batchIndex: input.batchId ? batchIndex : undefined,
       phase: 'preparing',
       diagnostics: {
         protocol: model.protocol,
@@ -383,26 +499,78 @@ export class ImageCanvasTaskStore {
         generationSubmitted: false
       }
     }
-    this.tasks.unshift(task)
+    return { ...entry, task, files }
+  }
+
+  private commitPrepared(entries: PreparedTask[]): ImageCanvasTask[] {
+    // Recheck after all awaits. The remaining check, commit and enqueue are synchronous.
+    const tasks = entries.map((e) => e.task)
+    const batchId = tasks[0].batchId
+    const existing = tasks.map((task) => this.tasks.find((t) => t.id === task.id))
+    existing.forEach((prior, i) => {
+      if (
+        prior &&
+        (prior.fingerprint !== tasks[i].fingerprint ||
+          prior.editFingerprint !== tasks[i].editFingerprint ||
+          (prior.batchIndex !== undefined && prior.batchIndex !== tasks[i].batchIndex))
+      )
+        throw new Error('request_id_conflict')
+    })
+    if (batchId && this.tasks.some((t) => t.batchId === batchId && !existing.includes(t)))
+      throw new Error('batch_id_conflict')
+    if (existing.every(Boolean)) return existing.map((t) => this.publicTask(t!))
+    if (existing.some(Boolean)) throw new Error('batch_id_conflict')
+    if (this.active + this.pending.length + tasks.length > imageCanvasMaxBatchTasks) throw new Error('too_many_tasks')
+    for (const [i, task] of tasks.entries()) {
+      if (
+        task.parentAssetId &&
+        !this.tasks.some((t) => t.id === task.parentTaskId && t.assets.includes(task.parentAssetId!))
+      )
+        throw new Error('asset_unavailable')
+      if (task.status === 'running' && this.active + i >= 2) task.phase = 'queued'
+    }
+    if (entries[0].edit) {
+      if (!this.processProtection && tasks.some((task) => task.postProcess?.protectOutsideRequested))
+        throw new Error('edit_protection_unavailable')
+      validateStoredTasks([...this.tasks, ...tasks])
+    }
+    const files = new Map(entries.flatMap((entry) => [...entry.files]))
+    this.persistBatch(tasks, files)
+    this.enqueueCommittedTasks(entries)
+    return tasks.map((t) => this.publicTask(t))
+  }
+
+  private persistBatch(tasks: StoredTask[], files: Map<string, Buffer>) {
+    const created: string[] = []
+    const previous = this.tasks
     try {
+      for (const [name, bytes] of files) {
+        const path = join(this.directory, name)
+        if (existsSync(path) || existsSync(path + '.tmp')) throw new Error('image_storage_failed')
+        created.push(path + '.tmp')
+        writeFileSync(path + '.tmp', bytes, { flag: 'wx', mode: 0o600 })
+        renameSync(path + '.tmp', path)
+        created.push(path)
+      }
+      this.tasks = [...tasks, ...previous]
       this.persist()
-    } catch (error) {
-      this.tasks.shift()
-      for (const id of referenceAssets) unlinkSync(join(this.directory, `${id}.reference`))
-      if (maskAsset) unlinkSync(join(this.directory, `${maskAsset}.reference`))
-      throw error
+    } catch {
+      this.tasks = previous
+      for (const path of created) this.unlinkAsset(path)
+      throw new Error('image_storage_failed')
     }
-    const start = () => {
-      this.active++
-      void this.run(structuredClone(provider), structuredClone(input), task)
+  }
+
+  private enqueueCommittedTasks(entries: PreparedTask[]) {
+    for (const { provider, input, task } of entries) {
+      if (task.status !== 'running') continue
+      const start = () => {
+        this.active++
+        void this.run(provider, input, task)
+      }
+      if (this.active < 2) start()
+      else this.pending.push(start)
     }
-    if (this.active < 2) start()
-    else {
-      task.phase = 'queued'
-      this.pending.push(start)
-      this.persist()
-    }
-    return this.task(task.id)!
   }
 
   recover(provider: ImageCanvasProvider, id: string, assetId?: string): ImageCanvasTask {
@@ -430,41 +598,93 @@ export class ImageCanvasTaskStore {
   }
 
   remove(id: string): void {
-    const task = this.tasks.find((item) => item.id === id)
+    const task = this.tasks.find((t) => t.id === id)
     if (!task) throw new Error('task_unavailable')
-    if (task.status === 'running') throw new Error('task_running')
-    if (task.importedLegacy) this.markImported(id)
+    this.removeTasks([task])
+  }
+
+  removeChain(rootTaskId: string): void {
+    this.removeTasks(this.chain(rootTaskId))
+  }
+
+  private unlinkAsset(path: string) {
+    try {
+      if (existsSync(path)) unlinkSync(path)
+    } catch {
+      logger.error('Image asset cleanup failed', { code: 'image_storage_failed' })
+    }
+  }
+
+  private removeTasks(removed: StoredTask[]) {
+    const ids = new Set(removed.map((t) => t.id))
     const previous = this.tasks
-    this.tasks = this.tasks.filter((item) => item !== task)
+    const remaining = previous.filter((t) => !ids.has(t.id))
+    if (remaining.some((t) => t.parentTaskId && ids.has(t.parentTaskId))) throw new Error('task_has_descendants')
+    if (removed.some((t) => t.status === 'running')) throw new Error('task_running')
+    const retained = new Set(remaining.flatMap(taskAssetIds))
+    const assets = new Set(removed.flatMap(taskAssetIds))
+    for (const task of removed) if (task.importedLegacy) this.markImported(task.id)
+    this.tasks = remaining
     try {
       this.persist()
     } catch (error) {
       this.tasks = previous
       throw error
     }
-    if (task.providerBinding && /^[a-f0-9]{64}$/.test(task.providerBinding)) {
+    for (const asset of assets) {
+      if (retained.has(asset)) continue
+      this.clearPreviews(asset)
+      for (const extension of ['.png', '.reference']) this.unlinkAsset(join(this.directory, asset + extension))
+    }
+    for (const task of removed) {
+      if (!task.providerBinding) continue
       const downloads = this.studioAssets.forScope(task.providerBinding, task.remote?.ownerNode).downloads
       for (const download of task.diagnostics?.downloads || [])
         if (/^[a-f0-9-]{32,64}$/.test(download.assetId)) downloads?.remove(download.assetId)
     }
-    for (const [ids, extension] of [
-      [task.assets, 'png'],
-      [[...(task.referenceAssets || []), ...(task.maskAsset ? [task.maskAsset] : [])], 'reference']
-    ] as const) {
-      for (const asset of ids) {
-        if (
-          this.tasks.some(
-            (item) => item.assets.includes(asset) || item.referenceAssets?.includes(asset) || item.maskAsset === asset
-          )
-        )
-          continue
-        const file = join(this.directory, `${asset}.${extension}`)
-        try {
-          if (existsSync(file)) unlinkSync(file)
-        } catch {
-          /* An orphan can be removed later; the index is already durable. */
-        }
+  }
+
+  // Shared by initial generation, recovery and repair. Only an unchanged
+  // remote PNG may be reused in Studio, never the result of local processing.
+  private async finalizeResult(task: StoredTask, bytes: Buffer) {
+    const image = sharp(bytes, { limitInputPixels: 100_000_000 })
+    const meta = await image.metadata().catch(() => {
+      throw new Error('invalid_result_image')
+    })
+    const normalized = await image
+      .rotate()
+      .png()
+      .toBuffer()
+      .catch(() => {
+        throw new Error('invalid_result_image')
+      })
+    const post = task.postProcess
+    if (task.editMeta?.protectOutside && !post?.protectOutsideRequested)
+      throw new Error('edit_protection_assets_missing')
+    if (post?.protectOutsideRequested) {
+      let source: Buffer, blendMask: Buffer
+      try {
+        source = readFileSync(this.assetPath(post.sourceAssetId))
+        blendMask = readFileSync(this.assetPath(post.blendMaskAssetId))
+        if (digest(source) !== post.sourceDigest || digest(blendMask) !== post.blendMaskDigest)
+          throw new Error('invalid_image')
+      } catch {
+        post.processingState = 'failed_missing_assets'
+        throw new Error('edit_protection_assets_missing')
       }
+      if (!this.processProtection) throw new Error('edit_protection_unavailable')
+      const result = await this.processProtection({ source, blendMask, normalized, context: post })
+      post.processingState = result.state
+      return { buffer: result.buffer, remoteEquivalent: false }
+    }
+    return {
+      buffer: normalized,
+      remoteEquivalent:
+        meta.format === 'png' &&
+        (meta.orientation ?? 1) === 1 &&
+        !meta.hasProfile &&
+        meta.depth === 'uchar' &&
+        (meta.pages ?? 1) === 1
     }
   }
 
@@ -519,15 +739,12 @@ export class ImageCanvasTaskStore {
       this.persist()
     }
     try {
+      const forceSourceUpload =
+        !!task.parentTaskId &&
+        this.tasks.some((t) => t.id === task.parentTaskId && t.postProcess?.processingState === 'applied')
       let studioAssets = isZenManagedApiHost(provider.apiHost)
-        ? this.studioAssets.forScope(providerBinding(provider), task.remote?.ownerNode)
+        ? this.studioAssets.forScope(providerBinding(provider), task.remote?.ownerNode, forceSourceUpload)
         : undefined
-      try {
-        for (const reference of input?.references || [])
-          await sharp(decodeImage(reference).bytes, { limitInputPixels: 100_000_000 }).metadata()
-      } catch {
-        throw new Error('invalid_image')
-      }
       progress(input ? 'preparing' : 'queued')
       const images = input
         ? await generateCanvasImages(
@@ -570,16 +787,8 @@ export class ImageCanvasTaskStore {
         const currentAsset = task.assets[index]
         if (currentAsset && index !== repairIndex) continue
         progress('decoding')
-        let normalized: Buffer
-        try {
-          normalized = await sharp(bytes, { limitInputPixels: 100_000_000 }).rotate().png().toBuffer()
-          // Avoid aliasing an EXIF rotation: the remote original may be interpreted
-          // differently by a provider. Ordinary generated PNGs keep the same pixels.
-          if (studioAssets && ((await sharp(bytes).metadata()).orientation ?? 1) === 1)
-            studioAssets.alias(bytes, normalized)
-        } catch {
-          throw new Error('invalid_result_image')
-        }
+        const { buffer: normalized, remoteEquivalent } = await this.finalizeResult(task, bytes)
+        if (remoteEquivalent) studioAssets?.alias(bytes, normalized)
         if (normalized.length > 40 * 1024 * 1024) throw new Error('result_too_large')
         progress('saving')
         const id = currentAsset || randomUUID()
@@ -587,6 +796,7 @@ export class ImageCanvasTaskStore {
         try {
           writeFileSync(`${path}.tmp`, normalized)
           renameSync(`${path}.tmp`, path)
+          this.clearPreviews(id)
         } catch {
           throw new Error('image_storage_failed')
         }
@@ -628,19 +838,14 @@ export class ImageCanvasTaskStore {
           ? 'failed'
           : 'uncertain'
       // Only stable codes cross the bridge; never include request headers or response bodies.
-      task.error =
-        code === 'studio_model_price_not_configured' ||
-        /^(upstream_http_\d{3}|studio_(?:server_[a-z_]+|http_\d{3}|upgrade_required|model_unavailable|reference_limit|parameters_unsupported|generation_failed|result_pending|download_failed|job_unavailable|invalid_result)|gemini_size_unsupported|no_image_result|invalid_result_image|invalid_result_url|result_too_large|provider_key_missing|background_unsupported|invalid_image|image_dimensions_unsupported|image_reference_or_count_unsupported|references_too_large|invalid_request|image_storage_failed|invalid_mask|invalid_expansion|invalid_workflow|dashscope_model_unsupported|external_job_(?:failed|pending|invalid))$/.test(
-          code
-        )
-          ? code
-          : notSubmitted
-            ? phase === 'configuring'
-              ? 'studio_bootstrap_failed'
-              : phase === 'uploading'
-                ? 'studio_reference_upload_failed'
-                : 'studio_preparation_failed'
-            : 'request_uncertain_check_provider'
+      const fallback = notSubmitted
+        ? phase === 'configuring'
+          ? 'studio_bootstrap_failed'
+          : phase === 'uploading'
+            ? 'studio_reference_upload_failed'
+            : 'studio_preparation_failed'
+        : 'request_uncertain_check_provider'
+      task.error = code === 'studio_unavailable' ? fallback : canvasErrorCode(error, fallback)
       if (task.diagnostics) task.diagnostics.failedPhase = phase
       logger.error('Image task stopped', {
         taskId: task.id,
@@ -670,7 +875,13 @@ export class ImageCanvasTaskStore {
   }
 
   private persist(): void {
-    writeFileSync(`${this.index}.tmp`, JSON.stringify(this.tasks), { mode: 0o600 })
-    renameSync(`${this.index}.tmp`, this.index)
+    const temp = this.index + '.tmp'
+    try {
+      writeFileSync(temp, JSON.stringify(this.tasks), { mode: 0o600 })
+      renameSync(temp, this.index)
+    } catch (error) {
+      this.unlinkAsset(temp)
+      throw error
+    }
   }
 }

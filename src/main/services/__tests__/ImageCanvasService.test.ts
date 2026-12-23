@@ -11,12 +11,20 @@ const mocks = vi.hoisted(() => ({
   views: [] as any[],
   beforeRequest: vi.fn(),
   submit: vi.fn(),
+  removeChain: vi.fn(),
+  importLocalImage: vi.fn(),
+  versionTree: vi.fn(),
+  assetPreview: vi.fn(),
   task: vi.fn(),
   videoPrompt: vi.fn(),
   copyText: vi.fn()
 }))
 vi.mock('../imageCanvas/TaskStore', () => ({
   ImageCanvasTaskStore: class {
+    removeChain = mocks.removeChain
+    importLocalImage = mocks.importLocalImage
+    versionTree = mocks.versionTree
+    assetPreview = mocks.assetPreview
     submit = mocks.submit
     task = mocks.task
     history = () => []
@@ -106,6 +114,44 @@ describe('bundled canvas isolation', () => {
     expect(() => handler({ ...sender, sender: {} })).toThrow('invalid_canvas_sender')
     const copyPrompt = mocks.handlers.get(channels.copyPrompt)!
     const id = '12345678-1234-1234-1234-123456789abc'
+    const preview = mocks.handlers.get(channels.assetPreview)!
+    const tree = mocks.handlers.get(channels.versionTree)!
+    const local = mocks.handlers.get(channels.importLocal)!
+    const edit = mocks.handlers.get(channels.submitEdit)!
+    const removeChain = mocks.handlers.get(channels.removeChain)!
+    for (const invoke of [preview, tree, local, edit, removeChain]) {
+      expect(() => invoke({ ...sender, senderFrame: { ...sender.senderFrame } })).toThrow('invalid_canvas_sender')
+      expect(() => invoke({ ...sender, sender: {} })).toThrow('invalid_canvas_sender')
+      const url = sender.senderFrame.url
+      sender.senderFrame.url = 'https://example.test/'
+      expect(() => invoke(sender)).toThrow('invalid_canvas_sender')
+      sender.senderFrame.url = url
+    }
+    for (const maxEdge of [255, 1025, NaN, 512.5, '512'])
+      expect(() => preview(sender, { id, maxEdge })).toThrow('invalid_preview_size')
+    expect(() => removeChain(sender, '../secret')).toThrow('invalid_id')
+    expect(mocks.removeChain).not.toHaveBeenCalled()
+    removeChain(sender, id)
+    expect(mocks.removeChain).toHaveBeenCalledWith(id)
+    await expect(edit(sender, { targets: [{}, {}, {}, {}, {}] })).rejects.toThrow('invalid_edit_input')
+    await expect(edit(sender, { targets: [{}], annotations: [{}], protectOutside: true })).rejects.toThrow(
+      'invalid_edit_input'
+    )
+    await expect(edit(sender, { targets: [{}], resize: {} })).rejects.toThrow('invalid_edit_input')
+    await expect(edit(sender, { targets: [{}], restyle: {} })).rejects.toThrow('invalid_edit_input')
+    await expect(edit(sender, { targets: [{}], annotations: [{}] })).rejects.toThrow('invalid_edit_input')
+    expect(() => tree(sender, '-'.repeat(36))).toThrow('invalid_id')
+    expect(() => local(sender, 'file:///etc/passwd')).toThrow('invalid_image')
+    expect(mocks.importLocalImage).not.toHaveBeenCalled()
+    expect(mocks.assetPreview).not.toHaveBeenCalled()
+    expect(mocks.versionTree).not.toHaveBeenCalled()
+    mocks.assetPreview.mockRejectedValueOnce(new Error('sharp failed C:\\private\\test.png'))
+    await expect(preview(sender, { id, maxEdge: 512 })).rejects.toThrow(/^canvas_operation_failed$/)
+    expect(mocks.assetPreview).toHaveBeenCalledWith(id, 512)
+    tree(sender, id)
+    expect(mocks.versionTree).toHaveBeenCalledWith(id)
+    local(sender, 'data:image/png;base64,iVBORw0KGgo=')
+    expect(mocks.importLocalImage).toHaveBeenCalledOnce()
     const prompt = 'A peach on a plate.\nKeep the natural colors.'
     mocks.task.mockReturnValueOnce({ prompt })
     expect(() => copyPrompt({ ...sender, senderFrame: {} }, id)).toThrow('invalid_canvas_sender')
@@ -173,6 +219,70 @@ describe('bundled canvas isolation', () => {
     frame.url = frame.url.replace('image-workbench', 'image-canvas')
     expect(() => handler({ sender: view.webContents, senderFrame: frame })).toThrow('invalid_canvas_sender')
     frame.url = frame.url.replace('image-canvas', 'image-workbench')
+    await service.close()
+  })
+  it('exposes visionCatalog independently of image models/bootstrap and enforces sender/input validation on vision IPC', async () => {
+    const host = {
+      once: vi.fn(),
+      isDestroyed: () => false,
+      webContents: { getZoomFactor: () => 1 },
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() }
+    }
+    const service = new ImageCanvasService(host as unknown as BrowserWindow)
+    const pureVisionProvider = {
+      id: 'bailian',
+      name: 'Bailian Vision',
+      apiHost: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      apiKey: 'secret-bailian-key',
+      models: [],
+      visionModels: [{ id: 'qwen3-vl-plus', name: 'Qwen3-VL Plus', protocol: 'chat' as const }]
+    }
+    expect(
+      await service.open({ providers: [pureVisionProvider], bounds: { x: 0, y: 0, width: 640, height: 480 } })
+    ).toEqual({ ok: true })
+    const view = mocks.views.at(-1)
+    const sender = { sender: view.webContents, senderFrame: view.webContents.mainFrame }
+
+    const visionCatalogHandler = mocks.handlers.get(channels.visionCatalog)!
+    const analyzeHandler = mocks.handlers.get(channels.analyzeElements)!
+    const cancelHandler = mocks.handlers.get(channels.cancelAnalyzeElements)!
+
+    for (const invoke of [visionCatalogHandler, analyzeHandler, cancelHandler]) {
+      expect(() => invoke({ ...sender, senderFrame: {} })).toThrow('invalid_canvas_sender')
+      expect(() => invoke({ ...sender, sender: {} })).toThrow('invalid_canvas_sender')
+    }
+
+    const visionCatalog = await visionCatalogHandler(sender)
+    expect(visionCatalog).toEqual([
+      {
+        id: 'bailian',
+        name: 'Bailian Vision',
+        visionModels: [{ id: 'qwen3-vl-plus', name: 'Qwen3-VL Plus', protocol: 'chat' }]
+      }
+    ])
+    expect(JSON.stringify(visionCatalog)).not.toContain('secret-bailian-key')
+    expect(JSON.stringify(visionCatalog)).not.toContain('dashscope.aliyuncs.com')
+
+    await expect(analyzeHandler(sender, { providerId: 'bailian' })).rejects.toThrow('vision_invalid_request')
+    await expect(
+      analyzeHandler(sender, {
+        providerId: 'bailian',
+        modelId: 'missing-model',
+        assetId: '12345678-1234-1234-1234-123456789abc'
+      })
+    ).rejects.toThrow('vision_model_unavailable')
+    expect(() => cancelHandler(sender, 12345)).toThrow('vision_invalid_request')
+    expect(() => cancelHandler(sender, 'req-1')).not.toThrow()
+
+    expect(() =>
+      service.sync([
+        {
+          ...pureVisionProvider,
+          visionModels: [{ id: 'bad', name: 'Bad', protocol: 'openai' as unknown as 'chat' }]
+        }
+      ])
+    ).toThrow('invalid_provider')
+
     await service.close()
   })
 })

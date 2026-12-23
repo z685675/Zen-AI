@@ -9,7 +9,7 @@ import { parsePublicWebUrl } from '../../mcpServers/publicWebNetwork'
 import type { CanvasRemoteJob } from './studio'
 import type { StudioAssets } from './StudioAssetCache'
 
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 export const imageCanvasTimeout = 12 * 60 * 1000
 export type ImageFetch = (
   input: Parameters<typeof fetch>[0],
@@ -17,10 +17,13 @@ export type ImageFetch = (
 ) => Promise<Response>
 
 export function decodeImage(data: string): { mime: string; bytes: Buffer } {
+  if (typeof data !== 'string' || data.length > Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 40)
+    throw new Error('invalid_image')
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(data)
   if (!match || match[2].length > Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 4) throw new Error('invalid_image')
   const bytes = Buffer.from(match[2], 'base64')
-  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error('invalid_image')
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES || bytes.toString('base64') !== match[2])
+    throw new Error('invalid_image')
   const signature =
     match[1] === 'image/png'
       ? bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
@@ -31,13 +34,16 @@ export function decodeImage(data: string): { mime: string; bytes: Buffer } {
   return { mime: match[1], bytes }
 }
 
+// Historical legacyId hashes have UUID grouping but no fixed version/variant bits.
+export function validCanvasId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value)
+}
+
 export function validateCanvasRequest(input: ImageCanvasRequest): void {
-  if (input?.batchId !== undefined && (typeof input.batchId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.batchId)))
-    throw new Error('invalid_request')
+  if (input?.batchId !== undefined && !validCanvasId(input.batchId)) throw new Error('invalid_request')
   if (
     !input ||
-    typeof input.id !== 'string' ||
-    !/^[a-f0-9-]{36}$/.test(input.id) ||
+    !validCanvasId(input.id) ||
     typeof input.providerId !== 'string' ||
     input.providerId.length > 300 ||
     typeof input.modelId !== 'string' ||
@@ -153,6 +159,28 @@ export function validateCanvasModel(provider: ImageCanvasProvider, input: ImageC
   if (!provider.apiKey.trim() && model.protocol !== 'comfyui') throw new Error('provider_key_missing')
   imageEndpoint(provider.apiHost, model.protocol, '')
   if (model.protocol === 'gemini') geminiImageConfig(input)
+  const headers = new Headers(provider.headers)
+  const key = provider.apiKey.split(/(?<!\\),|\r?\n/).find((value) => value.trim())
+  if (!key && model.protocol !== 'comfyui') throw new Error('provider_key_missing')
+  if (key) headers.set('Authorization', 'Bearer ' + key)
+  if (isZenManagedApiHost(provider.apiHost)) {
+    // Bound the serialized job before uploads. Studio asset identifiers are at most 64 bytes.
+    const asset = '0'.repeat(64)
+    const body = JSON.stringify({
+      model: input.modelId,
+      prompt: input.prompt,
+      n: input.count,
+      asset_ids: input.references.map(() => asset),
+      mask_asset_id: input.mask || input.expansion ? asset : undefined,
+      size: input.size,
+      aspect_ratio: input.aspectRatio,
+      quality: input.quality,
+      background: input.background
+    })
+    if (Array.from(input.prompt).length > 16000 || Buffer.byteLength(body) > 65536) throw new Error('invalid_request')
+  } else if (model.protocol === 'openai' || model.protocol === 'seedream') {
+    sizeFor(input, model.protocol === 'seedream')
+  }
 }
 
 export async function generateCanvasImages(
@@ -335,18 +363,40 @@ export async function resolveImageResults(
   )
 }
 
-export async function prepareImageEdit(input: ImageCanvasRequest): Promise<ImageCanvasRequest> {
+export async function validateMaskAlpha(bytes: Buffer, width: number, height: number, rejectFullyTransparent = false) {
+  try {
+    const image = sharp(bytes, { limitInputPixels: 64_000_000 })
+    const mask = await image.metadata()
+    if (mask.format !== 'png' || !mask.hasAlpha || mask.width !== width || mask.height !== height)
+      throw new Error('invalid_mask')
+    // stats() reads the original input, ignoring extractChannel in Sharp 0.34.
+    const alpha = await image.extractChannel('alpha').raw().toBuffer()
+    let min = 255,
+      max = 0,
+      transparentPixels = 0
+    for (const value of alpha) {
+      min = Math.min(min, value)
+      max = Math.max(max, value)
+      if (value < 255) transparentPixels++
+    }
+    if (min === 255 || (rejectFullyTransparent && max === 0)) throw new Error('invalid_mask')
+    return { min, max, transparentPixels }
+  } catch {
+    throw new Error('invalid_mask')
+  }
+}
+
+export async function prepareImageEdit(
+  input: ImageCanvasRequest,
+  rejectFullyTransparent = false
+): Promise<ImageCanvasRequest> {
   if (!input.mask && !input.expansion) return input
   const original = decodeImage(input.references[0])
   const metadata = await sharp(original.bytes, { limitInputPixels: 64_000_000 }).metadata()
   const width = metadata.width,
     height = metadata.height
   if (input.mask) {
-    const mask = await sharp(decodeImage(input.mask).bytes, { limitInputPixels: 64_000_000 }).metadata()
-    if (mask.format !== 'png' || !mask.hasAlpha || mask.width !== width || mask.height !== height)
-      throw new Error('invalid_mask')
-    const alpha = await sharp(decodeImage(input.mask).bytes).extractChannel('alpha').stats()
-    if (alpha.channels[0].min === 255) throw new Error('invalid_mask')
+    await validateMaskAlpha(decodeImage(input.mask).bytes, width, height, rejectFullyTransparent)
     return input
   }
   const padding = input.expansion!

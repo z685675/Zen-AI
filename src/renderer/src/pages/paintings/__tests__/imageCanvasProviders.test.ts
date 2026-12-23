@@ -1,4 +1,5 @@
 import type { Provider } from '@renderer/types'
+import { selectDefaultVisionModel } from '@shared/config/imageCanvas'
 import { describe, expect, it } from 'vitest'
 
 import { imageCanvasProviders } from '../imageCanvasProviders'
@@ -134,5 +135,109 @@ describe('canvas provider catalog', () => {
       { id: 'gemini-nano-banana-3-openai-only', name: 'gemini-nano-banana-3-openai-only', protocol: 'openai' },
       { id: 'gemini-nano-banana-3-explicit-image', name: 'gemini-nano-banana-3-explicit-image', protocol: 'openai' }
     ])
+  })
+  it('retains pure vision providers while excluding dedicated image, video, embedding, rerank and unsupported openai-response models', () => {
+    const pureVision = provider({
+      id: 'dashscope-vision',
+      name: 'DashScope Vision',
+      apiHost: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      models: [
+        { id: 'qwen3-vl-plus', name: 'Qwen3-VL Plus', provider: 'dashscope-vision', group: 'Qwen' },
+        { id: 'qwen3-vl-flash', name: 'Qwen3-VL Flash', provider: 'dashscope-vision', group: 'Qwen' },
+        { id: 'text-embedding-v3', name: 'Embedding', provider: 'dashscope-vision', group: 'Embed' },
+        { id: 'gte-rerank', name: 'Rerank', provider: 'dashscope-vision', group: 'Rerank' }
+      ]
+    })
+    const responsesProvider = provider({
+      id: 'responses-only',
+      name: 'Responses Only',
+      type: 'openai-response',
+      apiHost: 'https://responses.example/v1',
+      models: [
+        { id: 'gpt-4o', name: 'Responses only model', provider: 'responses-only', group: 'OpenAI' },
+        {
+          id: 'gpt-4o-chat',
+          name: 'Explicit chat supported',
+          provider: 'responses-only',
+          group: 'OpenAI',
+          supported_endpoint_types: ['openai']
+        }
+      ]
+    })
+
+    const result = imageCanvasProviders([pureVision, responsesProvider])
+    expect(result).toHaveLength(2)
+    expect(result[0]).toMatchObject({
+      id: 'dashscope-vision',
+      models: [],
+      visionModels: [
+        { id: 'qwen3-vl-plus', name: 'Qwen3-VL Plus', protocol: 'chat' },
+        { id: 'qwen3-vl-flash', name: 'Qwen3-VL Flash', protocol: 'chat' }
+      ]
+    })
+    expect(result[1].visionModels).toEqual([
+      { id: 'gpt-4o-chat', name: 'Explicit chat supported', protocol: 'chat' }
+    ])
+  })
+  it('recommends default vision models according to the defined priority order', () => {
+    expect(
+      selectDefaultVisionModel([
+        {
+          id: 'p1',
+          name: 'P1',
+          visionModels: [
+            { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', protocol: 'gemini' },
+            { id: 'glm-4.6v', name: 'GLM-4.6V', protocol: 'chat' }
+          ]
+        },
+        {
+          id: 'p2',
+          name: 'P2',
+          visionModels: [{ id: 'qwen3-vl-flash', name: 'Qwen3-VL Flash', protocol: 'chat' }]
+        }
+      ])
+    ).toEqual({ providerId: 'p2', modelId: 'qwen3-vl-flash' })
+
+    expect(
+      selectDefaultVisionModel([
+        {
+          id: 'p1',
+          name: 'P1',
+          visionModels: [
+            { id: 'qwen3-vl-flash', name: 'Qwen3-VL Flash', protocol: 'chat' },
+            { id: 'qwen3-vl-plus', name: 'Qwen3-VL Plus', protocol: 'chat' }
+          ]
+        }
+      ])
+    ).toEqual({ providerId: 'p1', modelId: 'qwen3-vl-plus' })
+
+    expect(
+      selectDefaultVisionModel([
+        {
+          id: 'p1',
+          name: 'P1',
+          visionModels: [{ id: 'custom-multimodal', name: 'Custom', protocol: 'chat' }]
+        }
+      ])
+    ).toEqual({ providerId: 'p1', modelId: 'custom-multimodal' })
+  })
+  it('retains enabled Zen-API provider with valid apiKey even when image, video and vision model lists are empty', () => {
+    const zenGeminiEmpty = provider({
+      id: 'zen-managed-only',
+      type: 'gemini',
+      apiHost: 'https://zenai.925636.xyz/v1',
+      apiKey: 'sk-zen-valid',
+      models: []
+    })
+    const zenKeyless = provider({
+      id: 'zen-keyless',
+      type: 'gemini',
+      apiHost: 'https://zenai.925636.xyz/v1',
+      apiKey: '   ',
+      models: []
+    })
+    const result = imageCanvasProviders([zenGeminiEmpty, zenKeyless])
+    expect(result).toHaveLength(1)
+    expect(result[0].id).toBe('zen-managed-only')
   })
 })

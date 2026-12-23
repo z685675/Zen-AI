@@ -1,10 +1,54 @@
-import { isImageGenerationEndpointModel } from '@renderer/config/models'
-import type { Provider } from '@renderer/types'
-import type { ImageCanvasProtocol, ImageCanvasProvider } from '@shared/config/imageCanvas'
+import {
+  isDedicatedImageModel,
+  isEmbeddingModel,
+  isImageGenerationEndpointModel,
+  isRerankModel,
+  isVisionModel
+} from '@renderer/config/models'
+import type { Model, Provider } from '@renderer/types'
+import type {
+  ImageCanvasProtocol,
+  ImageCanvasProvider,
+  ImageCanvasVisionModel,
+  ImageCanvasVisionProtocol
+} from '@shared/config/imageCanvas'
 import { isVideoEndpointModel } from '@shared/config/videoGeneration'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 
 const GEMINI_NATIVE_IMAGE_MODEL_REGEX = /(?:gemini.*image|nano[-_.]?banana)/i
+const NON_VISION_IMAGE_GEN_REGEX =
+  /(?:gpt-image|gptimage|dall-e|seedream|grok-imagine-image|qwen.*image|wan.*(?:t2i|i2i|image))/i
+
+function resolveVisionProtocol(model: Model, provider: Provider, nativeGemini: boolean): ImageCanvasVisionProtocol | undefined {
+  if (
+    isDedicatedImageModel(model) ||
+    isImageGenerationEndpointModel(model, provider) ||
+    isVideoEndpointModel(model) ||
+    isEmbeddingModel(model) ||
+    isRerankModel(model) ||
+    GEMINI_NATIVE_IMAGE_MODEL_REGEX.test(model.id) ||
+    NON_VISION_IMAGE_GEN_REGEX.test(model.id) ||
+    !isVisionModel(model)
+  ) {
+    return undefined
+  }
+  if (nativeGemini) return 'gemini'
+  if (
+    model.endpoint_type === 'gemini' &&
+    (!model.supported_endpoint_types?.length || model.supported_endpoint_types.includes('gemini'))
+  ) {
+    return 'gemini'
+  }
+  if (provider.type === 'openai-response') {
+    const supportsChat =
+      model.endpoint_type === 'openai' || Boolean(model.supported_endpoint_types?.includes('openai'))
+    return supportsChat ? 'chat' : undefined
+  }
+  if (model.endpoint_type === 'openai-response' && !model.supported_endpoint_types?.includes('openai')) {
+    return undefined
+  }
+  return 'chat'
+}
 
 export function imageCanvasProviders(providers: Provider[]): ImageCanvasProvider[] {
   return providers
@@ -33,12 +77,20 @@ export function imageCanvasProviders(providers: Provider[]): ImageCanvasProvider
       if (nativeGemini) protocol = 'gemini'
       else if (nativeSeedream) protocol = 'seedream'
       else if (nativeDashscope) protocol = 'dashscope'
+      const visionModels: ImageCanvasVisionModel[] = []
+      for (const model of provider.models) {
+        const visionProtocol = resolveVisionProtocol(model, provider, nativeGemini)
+        if (visionProtocol) {
+          visionModels.push({ id: model.id, name: model.name || model.id, protocol: visionProtocol })
+        }
+      }
       return {
         id: provider.id,
         name: provider.name,
         apiHost: provider.apiHost,
         apiKey: provider.apiKey,
         headers: provider.extra_headers,
+        ...(visionModels.length ? { visionModels } : {}),
         ...(!nativeGemini && {
           videoModels: provider.models.filter(isVideoEndpointModel).map(({ id, name }) => ({ id, name: name || id }))
         }),
@@ -77,8 +129,9 @@ export function imageCanvasProviders(providers: Provider[]): ImageCanvasProvider
         !!provider &&
         !!(
           provider.models.length ||
+          provider.visionModels?.length ||
           provider.videoModels?.length ||
-          (provider.videoModels && isZenManagedApiHost(provider.apiHost))
+          (isZenManagedApiHost(provider.apiHost) && (Boolean(provider.apiKey?.trim()) || Boolean(provider.videoModels)))
         )
     )
 }

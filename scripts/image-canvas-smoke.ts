@@ -43,7 +43,21 @@ app.whenReady().then(async () => {
   const image = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#dce4ff"/><stop offset="1" stop-color="#f7e8dd"/></linearGradient></defs><rect width="960" height="640" fill="url(#g)"/><circle cx="690" cy="190" r="90" fill="#f8f6ef"/><path d="M0 480L260 220 510 480 690 300 960 540V640H0Z" fill="#a3b2d5"/><path d="M0 580L300 420 590 550 780 440 960 520V640H0Z" fill="#788da9"/><text x="46" y="66" font-family="Arial" font-size="24" fill="#425272">OFFLINE TEST IMAGE</text></svg>')).png().toBuffer()
   let calls=0
   let videoCalls=0
+  let visionCalls=0
+  const variants=await Promise.all(['#f7c673','#84c3ea'].map(color=>sharp(image).composite([{input:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640"><circle cx="690" cy="190" r="90" fill="'+color+'"/><path d="M0 480L260 220 510 480" fill="'+color+'"/></svg>')}]).png().toBuffer()))
   server=createServer((req,res)=>{
+   if(req.headers.authorization==='Bearer offline-test-key' && req.url==='/v1/chat/completions' && req.method==='POST'){
+    const chunks=[];
+    req.on('data',chunk=>chunks.push(chunk));
+    req.on('end',()=>{
+     const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+     if(body.model!=='qwen3-vl-plus'||body.enable_thinking!==false||req.headers['x-image-studio']){res.writeHead(400).end();return}
+     visionCalls++;
+     res.setHeader('Content-Type','application/json');
+     res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({elements:[{label:'太阳',category:'lighting',description:'右上角圆日',box:{x1:610,y1:140,x2:820,y2:450}},{label:'远山',category:'background',description:'蓝色山脉',box:{x1:40,y1:340,x2:540,y2:820}}]})}}]}))
+    });
+    return
+   }
    if(req.headers.authorization==='Bearer offline-test-key' && req.url==='/v1/videos' && req.method==='POST'){
     const chunks=[];
     req.on('data',chunk=>chunks.push(chunk));
@@ -64,13 +78,13 @@ app.whenReady().then(async () => {
     res.setHeader('Content-Type','video/mp4');res.end(Buffer.from('00000014667479706d70343200000000','hex'));return
    }
    if(!['/v1/images/generations','/v1/images/edits'].includes(req.url) || req.headers.authorization!=='Bearer offline-test-key'){res.writeHead(400);res.end();return}
-   calls++;req.resume();res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[{b64_json:image.toString('base64')}]}))
+   calls++;req.resume();res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[{b64_json:(variants[calls-6]||image).toString('base64')}]}))
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   const window = new BrowserWindow({show:false,width:1000,height:760,webPreferences:{sandbox:true}})
   const service = new ImageCanvasService(window)
   // The bundled service resolves these paths relative to out/main in production.
-  const providers=[{id:'offline',name:'Offline smoke',apiHost:'http://127.0.0.1:'+server.address().port,apiKey:'offline-test-key',videoModels:[{id:'test/custom-alias',name:'Custom video'}],models:[{id:'gpt-image-test',name:'Image',protocol:'openai'},{id:'gpt-image-alternate',name:'Image alternate',protocol:'openai'}]}]
+  const providers=[{id:'offline',name:'Offline smoke',apiHost:'http://127.0.0.1:'+server.address().port,apiKey:'offline-test-key',visionModels:[{id:'qwen3-vl-plus',name:'Qwen3-VL Plus',protocol:'chat'}],videoModels:[{id:'test/custom-alias',name:'Custom video'}],models:[{id:'gpt-image-test',name:'Image',protocol:'openai'},{id:'gpt-image-alternate',name:'Image alternate',protocol:'openai'}]}]
   if(${JSON.stringify(benchmark)}) {
    const samples=[]
    for(let trial=0;trial<5;trial++) {
@@ -267,18 +281,7 @@ app.whenReady().then(async () => {
    await contents.executeJavaScript('(()=>{const data=Uint8Array.from(atob('+JSON.stringify(image.toString('base64'))+'),c=>c.charCodeAt(0));const transfer=new DataTransfer();transfer.items.add(new File([data],"offline.png",{type:"image/png"}));const input=document.querySelector("input[type=file]");input.files=transfer.files;input.dispatchEvent(new Event("change",{bubbles:true}))})()')
    await waitFor('document.querySelectorAll(".reference img").length===1')
    if(!(await contents.executeJavaScript('(()=>{const settings=document.querySelector("#image-advanced"),size=document.querySelector("select[aria-label=图片尺寸]");return !!settings && !settings.querySelector("details") && settings.lastElementChild.classList.contains("model-comparison") && !!size && size.options[0].textContent==="自动（智能匹配）" && !document.querySelector(".more-button")})()')))throw Error('expanded_settings_or_size_selector_invalid')
-   await clickText('涂抹需要重绘的区域')
-   await waitFor('document.querySelector(".mask-stage canvas")?.width===960')
-   const bounds=await contents.executeJavaScript('(()=>{const canvas=document.querySelector(".mask-stage canvas"),a=canvas.getBoundingClientRect(),b=document.querySelector(".mask-stage img").getBoundingClientRect();return {x:a.x+a.width/2,y:a.y+a.height/2,aligned:Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1}})()')
-   if(!bounds.aligned)throw Error('mask_overlay_misaligned')
-   contents.sendInputEvent({type:'mouseMove',x:Math.round(bounds.x),y:Math.round(bounds.y)})
-   contents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,x:Math.round(bounds.x),y:Math.round(bounds.y)})
-   contents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x:Math.round(bounds.x),y:Math.round(bounds.y)})
-   await waitFor('!document.querySelector("dialog button.primary").disabled')
-   await contents.executeJavaScript('document.querySelector("dialog button.primary").click()')
-   await waitFor('!document.querySelector("dialog") && !document.querySelector("button.generate").disabled')
-   await contents.executeJavaScript('document.querySelector("button.generate").click()')
-   await waitFor('window.imageCanvas.history().then(items=>items.some(task=>task.maskAsset&&task.status==="completed"))')
+   if(!(await contents.executeJavaScript('document.querySelectorAll(".editing-settings input[type=number]").length===4')))throw Error('missing_expansion_edges')
    await clickText('Offline smoke · Image alternate')
    await waitFor('document.querySelector("button.generate").textContent.includes("2") && !document.querySelector("button.generate").disabled')
    await contents.executeJavaScript('document.querySelector("button.generate").click()')
@@ -290,16 +293,156 @@ app.whenReady().then(async () => {
    service.resize({x:0,y:0,width:1000,height:760})
    await new Promise(resolve=>setTimeout(resolve,800))
    require('node:fs').writeFileSync(${JSON.stringify(resolve(artifacts, 'image-workbench-comparison.png'))},(await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG())
-   if(calls!==6)throw Error('advanced_generation_count:'+calls)
-   process.stdout.write('PASS: real pointer mask painting, aligned overlay, masked task persistence, two-model batch and result cards; six local generation requests total\\n')
+   if(calls!==5)throw Error('creation_generation_count:'+calls)
+   const run=code=>contents.executeJavaScript(code)
+   const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+   const capture=async name=>{
+    service.resize({x:0,y:0,width:999,height:760})
+    await pause(100)
+    service.resize({x:0,y:0,width:1000,height:760})
+    await pause(500)
+    require('node:fs').writeFileSync(${JSON.stringify(resolve(artifacts))}+'/'+name+'.png',(await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG())
+   }
+   const enter=async()=>{
+    await waitFor('!!document.querySelector(".result-gallery button.primary")')
+    await run('document.querySelector(".result-gallery button.primary").click()')
+    await waitFor('document.querySelector(".canvas-image img")?.naturalWidth===960 && !!document.querySelector(".tool-dock")')
+    await pause(250)
+   }
+   await enter()
+   const bounds=await run('(()=>{const a=document.querySelector(".markup-layer").getBoundingClientRect(),b=document.querySelector(".canvas-image img").getBoundingClientRect();return {x:a.x,y:a.y,w:a.width,h:a.height,aligned:Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1}})()')
+   if(!bounds.aligned)throw Error('mask_overlay_misaligned')
+   const drag=async(x,y,dx,dy)=>{
+    const move=(type,i)=>contents.sendInputEvent({type,button:'left',modifiers:type==='mouseMove'&&i>0?['leftButtonDown']:[],clickCount:1,x:Math.round(x+dx*i),y:Math.round(y+dy*i)})
+    move('mouseMove',0);move('mouseDown',0)
+    for(let i=1;i<=8;i++){move('mouseMove',i/8);await pause(20)}
+    move('mouseUp',1);await pause(120)
+   }
+   const draw=(x,y,dx,dy)=>drag(bounds.x+bounds.w*x,bounds.y+bounds.h*y,bounds.w*dx,bounds.h*dy)
+   await clickText('魔法消除')
+   await clickText('画笔涂抹')
+   await draw(.24,.38,.18,.2)
+   await waitFor('!!document.querySelector(".markup-layer polyline")')
+   await clickText('矩形框选')
+   await draw(.60,.14,.24,.33)
+   await waitFor('!!document.querySelector(".markup-layer rect") && document.querySelectorAll(".pin-row").length===2')
+   await run('document.querySelector(".extra-models input").click();document.querySelector(".rail-scroll").scrollTop=10000')
+   await waitFor('document.querySelector(".protect-settings input").checked && document.querySelector(".execution-rail button.generate").textContent.includes("2") && !document.querySelector(".execution-rail button.generate").disabled')
+   await capture('image-workbench-protection')
+   await run('document.querySelector(".execution-rail button.generate").click()')
+   await waitFor('window.imageCanvas.history().then(items=>items.filter(v=>v.protectOutsideState==="applied"&&v.maskAsset&&v.status==="completed").length===2)')
+   await waitFor('document.querySelectorAll(".batch-switch button:enabled").length===3')
+   if(!(await run('document.querySelectorAll(".pin-row").length===2 && document.querySelector(".version-strip button").getAttribute("aria-current")==="true"')))throw Error('branch_stole_canvas')
+   await run('document.querySelector(".batch-switch button").click()')
+   await waitFor('!!document.querySelector(".tool-dock") && !!document.querySelector(".edit-workspace .actions button[aria-pressed]")')
+   await run('document.querySelector(".edit-workspace .actions button[aria-pressed]").click()')
+   await waitFor('!!document.querySelector(".split-line button")')
+   await pause(300)
+   const handle=await run('(()=>{const b=document.querySelector(".split-line button").getBoundingClientRect();return [b.x+b.width/2,b.y+b.height/2]})()')
+   await drag(handle[0],handle[1],-75,0)
+   if(!(await run('parseFloat(document.querySelector(".split-line").style.left)<document.querySelector(".canvas-viewport").clientWidth/2-40')))throw Error('split_drag_failed:'+handle+':'+await run('document.querySelector(".split-line").style.left'))
+   await capture('image-workbench-split')
+   await run('document.querySelector(".batch-switch button:last-child").click()')
+   await waitFor('document.querySelectorAll(".batch-grid img").length===2')
+   if(!(await run('getComputedStyle(document.querySelector(".batch-grid article button")).backgroundImage!=="none" || getComputedStyle(document.querySelector(".batch-grid article button")).backgroundColor!=="rgba(0, 0, 0, 0)"')))throw Error('picker_action_invisible')
+   await capture('image-workbench-pick')
+   await run('document.querySelectorAll(".batch-grid article button")[1].click()')
+   await waitFor('document.querySelectorAll(".version-strip button")[2]?.getAttribute("aria-current")==="true" && !!document.querySelector(".tool-dock")')
+   await new Promise(resolve=>{contents.once('did-finish-load',resolve);contents.reload()})
+   await enter()
+   await waitFor('document.querySelectorAll(".version-strip button").length===3 && !document.querySelector(".edit-workspace .actions button").disabled')
+   const hold=await run('(()=>{const b=document.querySelector(".edit-workspace .actions button").getBoundingClientRect();return {x:Math.round(b.x+b.width/2),y:Math.round(b.y+b.height/2)}})()')
+   contents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...hold})
+   await waitFor('document.querySelector(".before-image")?.naturalWidth===960')
+   contents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...hold})
+   await waitFor('!document.querySelector(".before-image")')
+   // Phase 3/5 smoke: no vision engine dropdown -> manual vision detection -> spotlight hover -> click element -> PinPopover
+   if(visionCalls!==0)throw Error('vision_auto_triggered:'+visionCalls)
+   if(await run('!!document.querySelector(".vision-engine-select")'))throw Error('vision_engine_select_still_present')
+   await clickText('识元素')
+   await pause(120)
+   if(visionCalls!==0)throw Error('vision_triggered_on_tool_switch:'+visionCalls)
+   // Phase 4: verify .canvas-subbar button.primary rendered contrast >= 4.5 in all 4 themes (supports gradient --cta-bg)
+   const lum=(rgb)=>rgb.map(c=>{const v=c/255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4}).reduce((t,v,i)=>t+v*[0.2126,0.7152,0.0722][i],0)
+   for(const [tp,tm] of [['codex','light'],['codex','dark'],['zen-paper','light'],['zen-paper','dark']]){
+    service.setAppearance({theme:tm,themePreset:tp})
+    await pause(150)
+    const target=await run('(()=>{const b=document.querySelector(".canvas-subbar button.primary");return {width:innerWidth,height:innerHeight,rect:b.getBoundingClientRect().toJSON(),color:getComputedStyle(b).color}})()')
+    const hideKey=await contents.insertCSS('.canvas-subbar button.primary{color:transparent!important;text-shadow:none!important}')
+    let bgBuf
+    try{
+     service.resize({x:0,y:0,width:999,height:760})
+     await pause(80)
+     service.resize({x:0,y:0,width:1000,height:760})
+     await pause(250)
+     const cap=await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})
+     bgBuf=await sharp(cap.toPNG()).removeAlpha().raw().toBuffer({resolveWithObject:true})
+    }finally{await contents.removeInsertedCSS(hideKey)}
+    const [r,g,b,a=1]=target.color.match(/[0-9.]+/g).map(Number)
+    const ratios=[]
+    for(const hx of [0.25,0.5,0.75]){
+     for(const vy of [0.25,0.5,0.75]){
+      const px=Math.floor((target.rect.left+target.rect.width*hx)*bgBuf.info.width/target.width)
+      const py=Math.floor((target.rect.top+target.rect.height*vy)*bgBuf.info.height/target.height)
+      const off=(py*bgBuf.info.width+px)*bgBuf.info.channels
+      const pixel=[...bgBuf.data.subarray(off,off+3)]
+      const fg=[r,g,b].map((ch,idx)=>a*ch+(1-a)*pixel[idx])
+      const l1=lum(fg),l2=lum(pixel)
+      ratios.push((Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05))
+     }
+    }
+    const minRatio=Math.min(...ratios)
+    if(minRatio<4.5)throw Error('subbar_primary_low_contrast:'+tp+':'+tm+':'+minRatio.toFixed(2))
+   }
+   service.setAppearance({theme:'light',themePreset:'codex'})
+   await pause(120)
+   await run('document.querySelector(".canvas-subbar button.primary").click()')
+   await waitFor('document.querySelectorAll(".element-overlay-svg .element-box").length===2')
+   if(visionCalls!==1)throw Error('vision_call_count:'+visionCalls)
+   const elCenter=await run('(()=>{const b=document.querySelector(".element-overlay-svg .element-box").getBoundingClientRect();return {x:Math.round(b.x+b.width/2),y:Math.round(b.y+b.height/2)}})()')
+   contents.sendInputEvent({type:'mouseMove',x:elCenter.x,y:elCenter.y})
+   await waitFor('!!document.querySelector(".element-tooltip")')
+   await capture('image-workbench-vision-highlight')
+   contents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,x:elCenter.x,y:elCenter.y})
+   contents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x:elCenter.x,y:elCenter.y})
+   await waitFor('!!document.querySelector(".pin-popover") && document.querySelector(".pin-popover").textContent.includes("太阳")')
+   await capture('image-workbench-vision-popover')
+   // Phase 4 smoke: 3-tier restyle flyout + My Styles persistence + submit
+   await run('document.querySelector(".execution-rail header button").click()')
+   await waitFor('document.querySelectorAll(".pin-row").length===0')
+   await clickText('风格重塑')
+   await waitFor('!!document.querySelector(".restyle-flyout")')
+   await clickText('电影感胶片')
+   await waitFor('!document.querySelector(".execution-rail button.generate").disabled')
+   await clickText('我的风格')
+   await run('(()=>{const i=document.querySelector(".restyle-flyout input[type=text]");const d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;d.call(i,"我的电影感");i.dispatchEvent(new Event("input",{bubbles:true}))})()')
+   await clickText('保存风格')
+   await waitFor('document.querySelector(".restyle-flyout").textContent.includes("我的电影感")')
+   const myStyleSmallContrast=await run('(()=>{const btn=document.querySelector(".my-style-apply[aria-pressed=true]");const sm=btn?.querySelector("small");if(!btn||!sm)return null;const bc=getComputedStyle(btn);const sc=getComputedStyle(sm);return {fg:sc.color,btnFg:bc.color,bg:bc.backgroundColor,opacity:Number(sc.opacity)}})()')
+   if(!myStyleSmallContrast||myStyleSmallContrast.fg!==myStyleSmallContrast.btnFg||myStyleSmallContrast.opacity<0.75)throw Error('my_style_small_contrast_missing:'+JSON.stringify(myStyleSmallContrast))
+   await capture('image-workbench-restyle')
+   await run('document.querySelector(".execution-rail button.generate").click()')
+   await waitFor('window.imageCanvas.history().then(items=>items.filter(v=>v.editMeta?.strategy==="restyle"&&v.status==="completed").length===1)')
+   // Phase 4 smoke: visual resize flyout (16:9) + live preview frame + submit
+   await clickText('改比例')
+   await waitFor('!!document.querySelector(".resize-flyout")')
+   await run('([...document.querySelectorAll(".resize-flyout button")].find(b=>b.textContent.includes("16:9"))).click()')
+   await waitFor('!!document.querySelector(".resize-preview-frame") && !document.querySelector(".execution-rail button.generate").disabled')
+   await capture('image-workbench-resize')
+   await run('document.querySelector(".execution-rail button.generate").click()')
+   await waitFor('window.imageCanvas.history().then(items=>items.filter(v=>(v.editMeta?.strategy==="outpaint-mask"||v.editMeta?.strategy==="reframe")&&v.status==="completed").length===1)')
+   await run('document.querySelector(".edit-workspace .topbar-left button").click()')
+   await waitFor('!!document.querySelector(".topbar button.primary")')
+   if(calls!==9||visionCalls!==1)throw Error('advanced_generation_count:'+calls+':vision:'+visionCalls)
+   process.stdout.write('PASS: phase 4 subbar contrast, restyle flyout + my styles, resize 16:9 preview + submit, vision detection, protected edits, split drag, branch picker, reload; nine mock generation + one vision request total\\n')
    const historyBefore=(await service.store().history()).length
    await contents.executeJavaScript('document.querySelector(".topbar button.primary").click()')
    const blank='!document.querySelector(".result-gallery, .reference img, .task-info") && document.querySelector("textarea").value === "" && document.querySelector("select").value === "offline"'
    await waitFor(blank)
    await new Promise(resolve=>setTimeout(resolve,2200))
    if(!(await contents.executeJavaScript(blank)))throw Error('new_image_restored_old_result')
-   if((await service.store().history()).length!==historyBefore||calls!==6)throw Error('new_image_changed_tasks')
-   require('node:fs').writeFileSync(${JSON.stringify(resolve(artifacts, 'image-workbench-new-image.png'))},(await contents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG())
+   if((await service.store().history()).length!==historyBefore||calls!==9)throw Error('new_image_changed_tasks')
+   await capture('image-workbench-new-image')
    process.stdout.write('PASS: new image clears canvas, references and comparisons, preserves provider and history, stays blank after polling, and creates no generation request\\n')
   }
   const blocked=await service.view.webContents.executeJavaScript('fetch("http://127.0.0.1:'+server.address().port+'/forbidden").then(()=>false,()=>true)')
@@ -357,7 +500,7 @@ app.whenReady().then(async () => {
         child.kill()
         reject(new Error('Electron smoke timed out'))
       },
-      benchmark ? 90000 : 45000
+      benchmark ? 90000 : 75000
     )
     child.on('error', reject)
     child.on('exit', (code) => {

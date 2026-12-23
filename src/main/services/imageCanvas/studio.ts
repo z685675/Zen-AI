@@ -268,7 +268,10 @@ export async function generateStudioImages(
   if (input.references.length || input.mask) progress('uploading')
   for (const reference of [...input.references, ...(input.mask ? [input.mask] : [])]) {
     const image = decodeImage(reference)
-    const cached = capabilities.asset_reuse === true ? studioAssets?.find(image.bytes) : undefined
+    // The first reference of a protected descendant is the exact local frame.
+    // Never substitute an upstream asset, even on an apparent digest hit.
+    const freshSource = assetIds.length === 0 && studioAssets?.forceSourceUpload
+    const cached = !freshSource && capabilities.asset_reuse === true ? studioAssets?.find(image.bytes) : undefined
     if (cached) {
       if (await reusableAsset(request, root, cached, auth)) {
         assetIds.push(cached)

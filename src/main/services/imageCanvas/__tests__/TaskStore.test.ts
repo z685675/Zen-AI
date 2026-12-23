@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -12,6 +12,8 @@ vi.unmock('node:os')
 
 import { installClientConnectionRouter, routeManagedFetch } from '../../modelTransport/apiFetch'
 import { ClientConnectionRouter } from '../../modelTransport/routes'
+import { pixelBlend } from '../edit/pixelBlend'
+import { renderProtectionMask } from '../edit/renderEditMask'
 import { ImageCanvasTaskStore } from '../TaskStore'
 
 const directories: string[] = []
@@ -652,4 +654,426 @@ it.each([404, 401, 403, 429, 500, 0])('locates legacy image jobs only for an exp
   expect(seen).toEqual(status === 404 ? [nas, cloud, cloud] : [nas])
   expect(owner()).toBe(status === 404 ? 'cloud' : undefined)
   if (status === 404) expect(store.task(id)?.status).toBe('completed')
+})
+
+describe('phase zero preflight and asset ownership', () => {
+  const png = async (color = 'blue') =>
+    sharp({ create: { width: 4, height: 3, channels: 4, background: color } })
+      .png()
+      .toBuffer()
+  const url = (bytes: Buffer) => 'data:image/png;base64,' + bytes.toString('base64')
+  const response = (bytes: Buffer) => Response.json({ data: [{ b64_json: bytes.toString('base64') }] })
+  const compiled = (asset: string, reference: string) => ({
+    provider,
+    input: { ...input(), references: [reference], batchId: randomUUID() },
+    sourceAssetId: asset,
+    editFingerprint: 'a'.repeat(64),
+    displayPrompt: 'display only',
+    editMeta: { strategy: 'native-mask' as const, annotationCount: 1, protectOutside: false }
+  })
+  it('preserves legacy hashes and isolates malformed optional display fields without rewriting damaged indexes', () => {
+    const path = directory(),
+      file = join(path, 'tasks.json')
+    const id = '12345678-0000-ffff-0000-123456789abc'
+    const task = {
+      ...input(),
+      id,
+      assets: [randomUUID()],
+      createdAt: new Date().toISOString(),
+      status: 'completed',
+      fingerprint: id,
+      importedLegacy: true,
+      batchIndex: -1,
+      displayPrompt: 123,
+      editMeta: { strategy: 'unknown', secret: 'private' }
+    }
+    writeFileSync(file, JSON.stringify([task]))
+    const store = new ImageCanvasTaskStore(path, vi.fn())
+    expect(store.task(id)).toMatchObject({
+      id,
+      importedLegacy: true,
+      batchIndex: undefined,
+      displayPrompt: undefined,
+      editMeta: undefined
+    })
+    for (const patch of [
+      { parentAssetId: '../secret' },
+      { batchId: '-'.repeat(36) },
+      { postProcess: { sourceAssetId: 'oops' } },
+      { rootTaskId: randomUUID() }
+    ]) {
+      const contents = JSON.stringify([{ ...task, ...patch }])
+      writeFileSync(file, contents)
+      expect(() => new ImageCanvasTaskStore(path, vi.fn())).toThrow('invalid_task_index')
+      expect(readFileSync(file, 'utf8')).toBe(contents)
+    }
+  })
+  it('rejects the entire batch for an invalid late reference or opaque black mask', async () => {
+    const path = directory(),
+      request = vi.fn(),
+      store = new ImageCanvasTaskStore(path, request)
+    const batchId = randomUUID(),
+      image = url(await png('black'))
+    for (const second of [
+      { references: ['data:image/png;base64,iVBORw0KGgo='] },
+      { references: [image], mask: image }
+    ]) {
+      await expect(
+        store.submitBatch(
+          [provider, provider],
+          [
+            { ...input(), batchId },
+            { ...input(), batchId, ...second }
+          ]
+        )
+      ).rejects.toThrow()
+    }
+    expect(request).not.toHaveBeenCalled()
+    expect(store.history()).toEqual([])
+    expect(readdirSync(path)).toHaveLength(0)
+  })
+  it('rolls back all staged files and memory on index write failure, leaving zero POSTs', async () => {
+    const path = directory(),
+      request = vi.fn(),
+      store = new ImageCanvasTaskStore(path, request)
+    const image = url(await png()),
+      mask = url(await png('transparent'))
+    const root = await store.importLocalImage(image)
+    const batchId = randomUUID()
+    mkdirSync(join(path, 'tasks.json.tmp'))
+    const before = readdirSync(path),
+      index = readFileSync(join(path, 'tasks.json'), 'utf8')
+    await expect(
+      store.submitBatch(
+        [provider, provider],
+        [
+          { ...input(), batchId, references: [image] },
+          { ...input(), batchId, references: [image], mask }
+        ]
+      )
+    ).rejects.toThrow('image_storage_failed')
+    expect(readdirSync(path)).toEqual(before)
+    expect(readFileSync(join(path, 'tasks.json'), 'utf8')).toBe(index)
+    expect(store.history().map((task) => task.id)).toEqual([root.rootTaskId])
+    expect(request).not.toHaveBeenCalled()
+  })
+  it('rejects normalized PNGs over 40 MiB before storing any asset', async () => {
+    const path = directory(),
+      request = vi.fn()
+    const store = new ImageCanvasTaskStore(path, request)
+    const image = url(await png())
+    const output = vi
+      .spyOn(sharp.prototype, 'toBuffer')
+      .mockResolvedValueOnce({ data: Buffer.alloc(40 * 1024 * 1024 + 1), info: { width: 4096, height: 4096 } } as never)
+    try {
+      await expect(store.importLocalImage(image)).rejects.toThrow('result_too_large')
+      expect(readdirSync(path)).toEqual([])
+      expect(store.history()).toEqual([])
+      expect(request).not.toHaveBeenCalled()
+    } finally {
+      output.mockRestore()
+    }
+  })
+  it('normalizes EXIF imports and caches only owned bounded previews', async () => {
+    const path = directory(),
+      request = vi.fn(),
+      store = new ImageCanvasTaskStore(path, request)
+    const bytes = await sharp({ create: { width: 800, height: 400, channels: 3, background: 'red' } })
+      .jpeg()
+      .withMetadata({ orientation: 6 })
+      .toBuffer()
+    const { rootTaskId, assetId } = await store.importLocalImage('data:image/jpeg;base64,' + bytes.toString('base64'))
+    expect(store.task(rootTaskId)).toMatchObject({
+      rootTaskId,
+      importedLocal: true,
+      status: 'completed',
+      recoverable: false,
+      outputSizes: ['400x800']
+    })
+    const preview = await store.assetPreview(assetId, 256)
+    expect(preview).toMatch(/^data:image\/webp;base64,/)
+    expect(await sharp(Buffer.from(preview.split(',')[1], 'base64')).metadata()).toMatchObject({
+      width: 128,
+      height: 256
+    })
+    expect(await store.assetPreview(assetId, 256)).toBe(preview)
+    await expect(store.assetPreview(assetId, 1025)).rejects.toThrow('invalid_preview_size')
+    await expect(store.assetPreview(randomUUID(), 256)).rejects.toThrow('asset_unavailable')
+    store.remove(rootTaskId)
+    expect(store['previews'].size).toBe(0)
+    await expect(store.assetPreview(assetId, 256)).rejects.toThrow('asset_unavailable')
+    expect(request).not.toHaveBeenCalled()
+  })
+  it('binds edit retries to intent and assets, persists private context and protects the chain', async () => {
+    const path = directory(),
+      bytes = await png(),
+      image = url(bytes)
+    const request = vi.fn(async () => response(bytes))
+    const store = new ImageCanvasTaskStore(path, request)
+    const root = await store.importLocalImage(image)
+    const blendMask = await sharp(bytes).removeAlpha().toColourspace('b-w').png().toBuffer()
+    const edit = {
+      ...compiled(root.assetId, image),
+      protection: { blendMask, featherPx: 2, protectOutsideRequested: false }
+    }
+    const [[task], [retry]] = await Promise.all([store.submitCompiledBatch([edit]), store.submitCompiledBatch([edit])])
+    expect(task.id).toBe(retry.id)
+    await vi.waitFor(() => expect(store.task(task.id)?.status).toBe('completed'))
+    const restored = new ImageCanvasTaskStore(path, request)
+    const [previous] = await restored.submitCompiledBatch([edit])
+    expect(previous).toMatchObject({
+      parentTaskId: root.rootTaskId,
+      parentAssetId: root.assetId,
+      rootTaskId: root.rootTaskId,
+      batchIndex: 0,
+      displayPrompt: 'display only',
+      editMeta: edit.editMeta
+    })
+    expect(previous).not.toHaveProperty('postProcess')
+    expect(previous).not.toHaveProperty('editFingerprint')
+    const stored = JSON.parse(readFileSync(join(path, 'tasks.json'), 'utf8')).find((t: any) => t.id === task.id)
+    expect(stored.postProcess).toMatchObject({
+      sourceAssetId: root.assetId,
+      sourceWidth: 4,
+      sourceHeight: 3,
+      featherPx: 2,
+      algorithmVersion: 1,
+      processingState: 'pending'
+    })
+    expect(await restored.asset(stored.postProcess.blendMaskAssetId)).toBe(url(blendMask))
+    await expect(restored.submitCompiledBatch([{ ...edit, editFingerprint: 'b'.repeat(64) }])).rejects.toThrow(
+      'request_id_conflict'
+    )
+    await expect(
+      restored.submitCompiledBatch([{ ...edit, protection: { ...edit.protection, protectOutsideRequested: true } }])
+    ).rejects.toThrow('request_id_conflict')
+    await expect(
+      restored.submitCompiledBatch([{ ...edit, input: { ...edit.input, id: randomUUID() } }])
+    ).rejects.toThrow('batch_id_conflict')
+    expect(request).toHaveBeenCalledOnce()
+    const [leaf] = await restored.submitCompiledBatch([compiled(previous.assets[0], image)])
+    expect(() => restored.removeChain(root.rootTaskId)).toThrow('task_running')
+    expect(() => restored.remove(root.rootTaskId)).toThrow('task_has_descendants')
+    expect(() => restored.remove(previous.id)).toThrow('task_has_descendants')
+    await vi.waitFor(() => expect(restored.task(leaf.id)?.status).toBe('completed'))
+    expect(restored.versionTree(root.rootTaskId).map((t) => t.id)).toEqual([root.rootTaskId, previous.id, leaf.id])
+    restored.removeChain(root.rootTaskId)
+    expect(restored.history()).toEqual([])
+    expect(readdirSync(path)).toEqual(['tasks.json'])
+  })
+  it('preflights protocol-specific failures before any member can submit', async () => {
+    const request = vi.fn(),
+      store = new ImageCanvasTaskStore(directory(), request)
+    const batchId = randomUUID()
+    for (const protocol of ['dashscope', 'comfyui'] as const) {
+      const bad = { ...provider, models: [{ ...provider.models[0], protocol, id: 'bad' }] }
+      await expect(
+        store.submitBatch(
+          [provider, bad],
+          [
+            { ...input(), batchId },
+            { ...input(), modelId: 'bad', batchId }
+          ]
+        )
+      ).rejects.toThrow()
+    }
+    const zen = { ...provider, apiHost: 'https://zenai.925636.xyz' }
+    expect(() =>
+      store.submitBatch(
+        [provider, zen],
+        [
+          { ...input(), batchId },
+          { ...input(), batchId, prompt: '\u0001'.repeat(16000) }
+        ]
+      )
+    ).toThrow('invalid_request')
+    expect(request).not.toHaveBeenCalled()
+  })
+  it('commits protection assets before scheduling and only accepts derived pixels from an installed processor', async () => {
+    const path = directory(),
+      raw = await png(),
+      result = await png('green'),
+      image = url(raw)
+    const blendMask = await sharp(raw).removeAlpha().toColourspace('b-w').png().toBuffer()
+    const snapshots: unknown[] = []
+    const request = vi.fn(async () => {
+      const records = JSON.parse(readFileSync(join(path, 'tasks.json'), 'utf8'))
+      snapshots.push(records[0].postProcess.processingState)
+      return response(raw)
+    })
+    const store = new ImageCanvasTaskStore(path, request)
+    const root = await store.importLocalImage(image)
+    const edit = compiled(root.assetId, image)
+    edit.editMeta.protectOutside = true
+    const entry = { ...edit, protection: { blendMask, featherPx: 1, protectOutsideRequested: true } }
+    await expect(store.submitCompiledBatch([entry])).rejects.toThrow('edit_protection_unavailable')
+    expect(request).not.toHaveBeenCalled()
+    const processor = vi.fn(async () => ({ buffer: result, state: 'applied' as const }))
+    const ready = new ImageCanvasTaskStore(path, request, processor)
+    const [task] = await ready.submitCompiledBatch([entry])
+    await vi.waitFor(() => expect(ready.task(task.id)?.status).toBe('completed'))
+    expect(snapshots).toEqual(['pending'])
+    expect(processor).toHaveBeenCalledWith(expect.objectContaining({ source: raw, blendMask }))
+    expect(await ready.asset(ready.task(task.id)!.assets[0])).toBe(url(result))
+    const stored = JSON.parse(readFileSync(join(path, 'tasks.json'), 'utf8'))[0]
+    expect(stored.postProcess.processingState).toBe('applied')
+    expect((await ready['finalizeResult'](stored, raw)).remoteEquivalent).toBe(false)
+    const rotated = await sharp(raw).withMetadata({ orientation: 6 }).png().toBuffer()
+    const missing = { ...stored, postProcess: undefined }
+    await expect(ready['finalizeResult'](missing, rotated)).rejects.toThrow('edit_protection_assets_missing')
+    const unprotected = { ...missing, editMeta: { ...stored.editMeta, protectOutside: false } }
+    expect((await ready['finalizeResult'](unprotected, rotated)).remoteEquivalent).toBe(false)
+    writeFileSync(join(path, stored.postProcess.blendMaskAssetId + '.reference'), 'corrupt')
+    await expect(ready['finalizeResult'](stored, raw)).rejects.toThrow('edit_protection_assets_missing')
+  })
+  it('blends identically on completion, restart and repair, never aliases derived pixels, and fails closed on loss', async () => {
+    const path = directory(),
+      zen = { ...provider, apiHost: 'https://zenai.925636.xyz' }
+    const source = await png('red'),
+      remote = await png('blue')
+    const json = (data: unknown) => Response.json({ success: true, data })
+    const request = vi.fn(async (endpoint: string, init?: RequestInit) => {
+      if (endpoint.endsWith('/bootstrap'))
+        return json({
+          submission_lookup: true,
+          asset_reuse: true,
+          models: [
+            {
+              id: 'gpt-image-test',
+              protocol: 'images',
+              sizes: ['auto'],
+              qualities: [],
+              backgrounds: [],
+              max_references: 4,
+              max_images: 1
+            }
+          ]
+        })
+      if (init?.method === 'HEAD') return new Response(null)
+      if (endpoint.endsWith('/assets')) return json({ id: randomUUID() })
+      if (endpoint.includes('/jobs')) return json({ job: { state: 'succeeded' }, assets: ['c'.repeat(64)] })
+      return new Response(new Uint8Array(remote))
+    })
+    const routed = routeManagedFetch(async (target, init) => request(String(target), init))
+    const store = new ImageCanvasTaskStore(path, routed, pixelBlend)
+    const root = await store.importLocalImage(url(source))
+    const blendMask = await renderProtectionMask(
+      [
+        {
+          number: 1,
+          operation: 'erase',
+          color: '#ffffff',
+          geometry: { type: 'box', x: 0.25, y: 0, width: 0.5, height: 1 }
+        }
+      ],
+      4,
+      3
+    )
+    const entry = {
+      ...compiled(root.assetId, url(source)),
+      provider: zen,
+      protection: { blendMask, featherPx: 2, protectOutsideRequested: true }
+    }
+    entry.editMeta.protectOutside = true
+    const [{ id }] = await store.submitCompiledBatch([entry])
+    await vi.waitFor(() => expect(store.task(id)?.protectOutsideState).toBe('applied'))
+    const result = store.sourceBuffer(store.task(id)!.assets[0])
+    expect(result.equals(remote)).toBe(false)
+    const file = join(path, 'tasks.json')
+    const index = JSON.parse(readFileSync(file, 'utf8'))
+    const saved = index.find((v: { id: string }) => v.id === id)
+    Object.assign(saved, { status: 'running', assets: [], outputSizes: [] })
+    writeFileSync(file, JSON.stringify(index))
+    const restarted = new ImageCanvasTaskStore(path, routed, pixelBlend)
+    restarted.recover(zen, id)
+    await vi.waitFor(() => expect(restarted.task(id)?.status).toBe('completed'))
+    const asset = restarted.task(id)!.assets[0]
+    expect(restarted.sourceBuffer(asset)).toEqual(result)
+    writeFileSync(join(path, asset + '.png'), 'damaged')
+    restarted.recover(zen, id, asset)
+    await vi.waitFor(() => expect(restarted.task(id)?.status).toBe('completed'))
+    expect(restarted.sourceBuffer(asset)).toEqual(result)
+    expect(request.mock.calls.filter(([endpoint]) => endpoint.endsWith('/jobs'))).toHaveLength(1)
+    request.mockClear()
+    const [child] = await restarted.submitCompiledBatch([{ ...compiled(asset, url(result)), provider: zen }])
+    await vi.waitFor(() => expect(restarted.task(child.id)?.status).toBe('completed'))
+    expect(request.mock.calls.filter(([endpoint]) => endpoint.endsWith('/assets'))).toHaveLength(1)
+    expect(request.mock.calls.some(([, init]) => init?.method === 'HEAD')).toBe(false)
+    // Now even the exact protected bytes are in the upload cache. Another
+    // branch must still upload its own source, not trust a prior alias.
+    request.mockClear()
+    const [again] = await restarted.submitCompiledBatch([{ ...compiled(asset, url(result)), provider: zen }])
+    await vi.waitFor(() => expect(restarted.task(again.id)?.status).toBe('completed'))
+    expect(request.mock.calls.filter(([endpoint]) => endpoint.endsWith('/assets'))).toHaveLength(1)
+    expect(request.mock.calls.some(([, init]) => init?.method === 'HEAD')).toBe(false)
+    for (const filename of [saved.postProcess.blendMaskAssetId + '.reference', root.assetId + '.png']) {
+      const original = readFileSync(join(path, filename))
+      rmSync(join(path, filename))
+      restarted.recover(zen, id, asset)
+      await vi.waitFor(() =>
+        expect(restarted.task(id)).toMatchObject({ status: 'uncertain', error: 'edit_protection_assets_missing' })
+      )
+      expect(restarted.sourceBuffer(asset)).toEqual(result)
+      writeFileSync(join(path, filename), original)
+    }
+  })
+  it('retains shared source and protection files until the last owner is removed', async () => {
+    const path = directory(),
+      bytes = await png()
+    const sourceAssetId = randomUUID(),
+      blendMaskAssetId = randomUUID()
+    const shared = {
+      sourceAssetId,
+      blendMaskAssetId,
+      sourceDigest: 'a'.repeat(64),
+      blendMaskDigest: 'b'.repeat(64),
+      sourceWidth: 4,
+      sourceHeight: 3,
+      featherPx: 1,
+      algorithmVersion: 1,
+      protectOutsideRequested: false,
+      processingState: 'pending'
+    }
+    const records = [0, 1].map(() => ({
+      ...input(),
+      assets: [],
+      createdAt: new Date().toISOString(),
+      status: 'completed',
+      fingerprint: 'old',
+      postProcess: shared
+    }))
+    writeFileSync(join(path, 'tasks.json'), JSON.stringify(records))
+    writeFileSync(join(path, sourceAssetId + '.png'), bytes)
+    writeFileSync(join(path, blendMaskAssetId + '.reference'), bytes)
+    const store = new ImageCanvasTaskStore(path, vi.fn())
+    store.remove(records[0].id)
+    expect(await store.asset(sourceAssetId)).toBe(url(bytes))
+    expect(await store.asset(blendMaskAssetId)).toBe(url(bytes))
+    store.remove(records[1].id)
+    expect(readdirSync(path)).toEqual(['tasks.json'])
+  })
+  it('reads a full tree beyond the history page, sorting same-time siblings by batch index', () => {
+    const path = directory()
+    const root = {
+      ...input(),
+      assets: [randomUUID()],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      status: 'completed',
+      fingerprint: 'old'
+    }
+    const nodes = Array.from({ length: 34 }, (_, i) => ({
+      ...root,
+      id: randomUUID(),
+      assets: [randomUUID()],
+      parentTaskId: root.id,
+      parentAssetId: root.assets[0],
+      rootTaskId: root.id,
+      createdAt: new Date(1800000000000 + Math.floor(i / 2)).toISOString(),
+      batchIndex: i % 2
+    }))
+    writeFileSync(join(path, 'tasks.json'), JSON.stringify([root, ...[...nodes].reverse()]))
+    const store = new ImageCanvasTaskStore(path, vi.fn())
+    expect(store.historyPage().items).toHaveLength(30)
+    expect(store.versionTree(root.id).map((t) => t.id)).toEqual([root, ...nodes].map((t) => t.id))
+  })
 })

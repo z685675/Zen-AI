@@ -10,11 +10,19 @@ import { contextBridge, ipcRenderer } from 'electron'
 // filesystem paths, arbitrary HTTP requests, provider URLs or API keys are exposed.
 const bridge: ImageCanvasBridge = {
   catalog: () => ipcRenderer.invoke(channels.catalog),
+  visionCatalog: () => ipcRenderer.invoke(channels.visionCatalog),
+  analyzeElements: (input) => ipcRenderer.invoke(channels.analyzeElements, input),
+  cancelAnalyzeElements: (requestId) => ipcRenderer.invoke(channels.cancelAnalyzeElements, requestId),
   submit: (input) => ipcRenderer.invoke(channels.submit, input),
   submitBatch: (inputs) => ipcRenderer.invoke(channels.submitBatch, inputs),
   task: (id) => ipcRenderer.invoke(channels.task, id),
   history: () => ipcRenderer.invoke(channels.history),
   historyPage: (cursor, limit) => ipcRenderer.invoke(channels.historyPage, { cursor, limit }),
+  submitEdit: (input) => ipcRenderer.invoke(channels.submitEdit, input),
+  removeChain: (rootTaskId) => ipcRenderer.invoke(channels.removeChain, rootTaskId),
+  importLocal: (dataUrl) => ipcRenderer.invoke(channels.importLocal, dataUrl),
+  versionTree: (rootTaskId) => ipcRenderer.invoke(channels.versionTree, rootTaskId),
+  assetPreview: (id, maxEdge) => ipcRenderer.invoke(channels.assetPreview, { id, maxEdge }),
   asset: (id) => ipcRenderer.invoke(channels.asset, id),
   recover: (id, assetId) => ipcRenderer.invoke(channels.recover, assetId ? { id, assetId } : id),
   configure: (providerId, modelId, settings) =>

@@ -13,6 +13,8 @@ import {
   imageCanvasProtocols,
   type ImageCanvasProvider,
   type ImageCanvasRequest,
+  type ImageCanvasVisionCatalog,
+  imageCanvasVisionProtocols,
   imageViewBounds,
   type LegacyImageRecord
 } from '@shared/config/imageCanvas'
@@ -32,14 +34,19 @@ import {
 } from 'electron'
 
 import { fetchPublicHttpsResult } from '../mcpServers/publicWebNetwork'
+import { compileEditBatch, validateEditPhase } from './imageCanvas/edit/compileEditRequest'
+import { pixelBlend } from './imageCanvas/edit/pixelBlend'
+import { validateEditInput } from './imageCanvas/edit/validateEditInput'
+import { canvasErrorCode } from './imageCanvas/errors'
 import { importLegacyImages } from './imageCanvas/legacyImages'
 import { ImageModelConfiguration } from './imageCanvas/ModelConfiguration'
-import type { ImageFetch } from './imageCanvas/protocol'
+import { decodeImage, type ImageFetch, validCanvasId } from './imageCanvas/protocol'
 import { studioModels } from './imageCanvas/studio'
 import { createStudioDownloadFetch } from './imageCanvas/studioTransport'
 import { ImageCanvasTaskStore } from './imageCanvas/TaskStore'
 import { videoCatalog, videoProvider } from './imageCanvas/videoCatalog'
 import { VideoTasks } from './imageCanvas/VideoTasks'
+import { VisionElementDetector } from './imageCanvas/vision/elementDetector'
 import { pendingAvailability } from './ModelAvailabilityService'
 import { routeManagedFetch } from './modelTransport/apiFetch'
 
@@ -57,6 +64,7 @@ let videos: VideoTasks | undefined
 
 export class ImageCanvasService {
   private view?: WebContentsView
+  private language = 'zh-CN'
   private providers: ImageCanvasProvider[] = []
   private closing?: Promise<void>
   private importing = Promise.resolve(0)
@@ -68,6 +76,7 @@ export class ImageCanvasService {
     (url) => session.defaultSession.resolveProxy(url)
   )
   private readonly apiRequest = routeManagedFetch(this.downloadFetch)
+  private readonly vision = new VisionElementDetector(this.apiRequest)
   private readonly request: ImageFetch = (input, init) => {
     if (init?.publicImageResult) {
       if (typeof input !== 'string' && !(input instanceof URL)) throw new Error('invalid_result_url')
@@ -86,7 +95,16 @@ export class ImageCanvasService {
       ipcMain.removeHandler(channel)
       ipcMain.handle(channel, (event, input) => {
         if (!authorized(event)) throw new Error('invalid_canvas_sender')
-        return handler(input)
+        try {
+          const result = handler(input)
+          return result instanceof Promise
+            ? result.catch((error) => {
+                throw new Error(canvasErrorCode(error))
+              })
+            : result
+        } catch (error) {
+          throw new Error(canvasErrorCode(error))
+        }
       })
     }
     const copyPrompt = (prompt?: string) => {
@@ -96,6 +114,16 @@ export class ImageCanvasService {
     handle(channels.catalog, () => {
       this.catalogs.clear()
       return this.catalog()
+    })
+    handle(channels.visionCatalog, () => this.visionCatalog())
+    handle(channels.analyzeElements, (input: unknown) =>
+      this.vision.analyze(this.providers, this.store(), input, this.language)
+    )
+    handle(channels.cancelAnalyzeElements, (requestId: unknown) => {
+      if (requestId !== undefined && (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 128)) {
+        throw new Error('vision_invalid_request')
+      }
+      this.vision.cancel(requestId?.trim())
     })
     handle(channels.submit, async (input: ImageCanvasRequest) => {
       const provider = await this.readyProvider(input?.providerId)
@@ -110,6 +138,29 @@ export class ImageCanvasService {
     handle(channels.task, (id) => this.store().task(this.validId(id)))
     handle(channels.history, () => this.store().history())
     handle(channels.historyPage, (input) => this.store().historyPage(input?.cursor, input?.limit))
+    handle(channels.removeChain, (id) => this.store().removeChain(this.validId(id)))
+    handle(channels.submitEdit, async (value: unknown) => {
+      validateEditPhase(value)
+      const edit = await validateEditInput(value, this.providers)
+      const providers = await Promise.all(
+        [...new Set(edit.targets.map((t) => t.providerId))].map((id) => this.readyProvider(id))
+      )
+      const store = this.store()
+      const entries = await compileEditBatch(store, providers, edit, this.language)
+      return store.submitCompiledBatch(entries)
+    })
+    handle(channels.importLocal, (dataUrl) => {
+      decodeImage(dataUrl)
+      return this.store().importLocalImage(dataUrl)
+    })
+    handle(channels.versionTree, (id) => this.store().versionTree(this.validId(id)))
+    handle(channels.assetPreview, (input) => {
+      const id = this.validId(input?.id)
+      const edge = input.maxEdge
+      if (!Number.isInteger(edge) || edge < 256 || edge > 1024 || Object.keys(input).length !== 2)
+        throw new Error('invalid_preview_size')
+      return this.store().assetPreview(id, edge)
+    })
     handle(channels.asset, (id) => this.store().asset(this.validId(id)))
     handle(channels.recover, (input) => {
       const id = this.validId(typeof input === 'string' ? input : input?.id)
@@ -202,12 +253,12 @@ export class ImageCanvasService {
   private resolveFlush?: () => void
 
   private validId(id: unknown): string {
-    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('invalid_id')
+    if (!validCanvasId(id)) throw new Error('invalid_id')
     return id
   }
 
   private store(): ImageCanvasTaskStore {
-    tasks ??= new ImageCanvasTaskStore(join(app.getPath('userData'), 'Data', 'image-canvas'), this.request)
+    tasks ??= new ImageCanvasTaskStore(join(app.getPath('userData'), 'Data', 'image-canvas'), this.request, pixelBlend)
     return tasks
   }
 
@@ -271,6 +322,23 @@ export class ImageCanvasService {
     )
   }
 
+  private visionCatalog(): ImageCanvasVisionCatalog {
+    return this.providers
+      .filter((provider) => {
+        const managed = isZenManagedApiHost(provider.apiHost) && Boolean(provider.apiKey.trim())
+        return managed || Boolean(provider.visionModels?.length)
+      })
+      .map((provider) => {
+        const managed = isZenManagedApiHost(provider.apiHost) && Boolean(provider.apiKey.trim())
+        return {
+          id: provider.id,
+          name: provider.name,
+          ...(managed ? { managed: true } : {}),
+          visionModels: (provider.visionModels ?? []).map(({ id, name, protocol }) => ({ id, name, protocol }))
+        }
+      })
+  }
+
   sync(input: ImageCanvasProvider[]): void {
     if (!Array.isArray(input) || input.length > 300) throw new Error('invalid_providers')
     for (const provider of input) {
@@ -298,6 +366,19 @@ export class ImageCanvasService {
                 typeof model.name !== 'string' ||
                 model.name.length > 500
             ))) ||
+        (provider.visionModels !== undefined &&
+          (!Array.isArray(provider.visionModels) ||
+            provider.visionModels.length > 2000 ||
+            provider.visionModels.some(
+              (model) =>
+                !model ||
+                typeof model.id !== 'string' ||
+                !model.id.trim() ||
+                model.id.length > 300 ||
+                typeof model.name !== 'string' ||
+                model.name.length > 500 ||
+                !imageCanvasVisionProtocols.includes(model.protocol)
+            ))) ||
         provider.models.some(
           (model) =>
             !model ||
@@ -321,9 +402,13 @@ export class ImageCanvasService {
     // The renderer supplies configured identities, never trusted capability data.
     this.providers = input.map((provider) => ({
       ...structuredClone(provider),
-      models: provider.models.map(({ id, name, protocol }) => ({ id, name, protocol }))
+      models: provider.models.map(({ id, name, protocol }) => ({ id, name, protocol })),
+      ...(provider.visionModels
+        ? { visionModels: provider.visionModels.map(({ id, name, protocol }) => ({ id, name, protocol })) }
+        : {})
     }))
     this.catalogs.clear()
+    this.vision.clearCache()
     try {
       if (videos || this.providers.some((provider) => provider.videoModels?.length))
         this.videoStore().resume(this.providers)
@@ -372,6 +457,7 @@ export class ImageCanvasService {
       })
       this.resize(input.bounds)
       const { userFontFamily: fontFamily, ...appearance } = canvasAppearance(input)
+      this.language = appearance.language
       await view.webContents.loadFile(this.page, {
         hash: new URLSearchParams({
           ...appearance,
@@ -410,10 +496,13 @@ export class ImageCanvasService {
   setAppearance(input: ImageCanvasAppearance): void {
     const view = this.view
     if (!view || view.webContents.isDestroyed() || !input || typeof input !== 'object') return
-    view.webContents.send(channels.appearance, canvasAppearance(input))
+    const appearance = canvasAppearance(input)
+    this.language = appearance.language
+    view.webContents.send(channels.appearance, appearance)
   }
 
   async close(): Promise<void> {
+    this.vision.cancel()
     if (this.closing) return this.closing
     const view = this.view
     if (!view) return

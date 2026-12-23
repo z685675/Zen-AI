@@ -7,13 +7,16 @@ import { commonImageSizePresets } from '@shared/config/imageSizePresets'
 import type { VideoBridge, VideoTask } from '@shared/config/videoGeneration'
 import { parseVideoProfile } from '@shared/config/videoProfile'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { IDBFactory } from 'fake-indexeddb'
 import i18next from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as DraftModule from '../../../../../../packages/image-workbench/src/draft'
 import { emptyDraft, emptyVideoDraft } from '../../../../../../packages/image-workbench/src/draft'
+import { canvasTransform } from '../../../../../../packages/image-workbench/src/editor/canvasTransform'
 import { VideoWorkbench } from '../../../../../../packages/image-workbench/src/VideoWorkbench'
 import Workbench from '../../../../../../packages/image-workbench/src/Workbench'
+import { readWorkbench, writeWorkbench } from '../../../../../../packages/image-workbench/src/workbenchDatabase'
 
 const storedDrafts = new Map<string, DraftModule.DraftHistory<unknown>>()
 
@@ -1037,5 +1040,611 @@ describe('image workbench workflows', () => {
     fireEvent.change(screen.getByLabelText('Background'), { target: { value: 'auto' } })
     fireEvent.change(screen.getByLabelText('Images'), { target: { value: '1' } })
     expect(screen.getByRole('button', { name: /Generate image/ })).not.toBeDisabled()
+  })
+})
+
+describe('refinement workspace', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+  it('uses grid thumbnails with per-image fallback, switches modes and confirms deletion of descendants', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    const bridge = window.imageCanvas!
+    const roots: ImageCanvasTask[] = ['left', 'right'].map((id) => ({
+      id,
+      batchId: 'grid',
+      assets: [id + '-asset'],
+      modelId: model.id,
+      providerId: id,
+      prompt: 'a lake',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed'
+    }))
+    const child = {
+      ...roots[0],
+      id: 'child',
+      batchId: 'other',
+      assets: ['descendant'],
+      rootTaskId: 'left',
+      parentTaskId: 'left'
+    }
+    await writeWorkbench('editDrafts', (store) => {
+      store.put({}, 'descendant')
+      store.put({}, 'unrelated')
+    })
+    bridge.history = vi.fn(async () => roots)
+    bridge.versionTree = vi.fn(async (id) => (id === 'left' ? [roots[0], child] : [roots[1]]))
+    bridge.removeChain = vi.fn()
+    bridge.submitEdit = vi.fn()
+    bridge.assetPreview = vi.fn(async (id) => {
+      if (id === 'right-asset') throw new Error('preview_failed')
+      return 'data:image/webp;base64,' + id
+    })
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true)
+    render(<Workbench />)
+    const gallery = await screen.findByRole('region', { name: 'Batch results' })
+    const button = (name: RegExp) => within(gallery).getByRole('button', { name })
+    await waitFor(() => expect(within(gallery).getAllByRole('img')).toHaveLength(2))
+    expect(bridge.assetPreview).toHaveBeenCalledWith('left-asset', 1024)
+    expect(bridge.asset).toHaveBeenCalledExactlyOnceWith('right-asset')
+    expect(within(gallery).getAllByRole('button', { name: /Refine image/ })).toHaveLength(2)
+    fireEvent.click(button(/Single image/))
+    fireEvent.keyDown(gallery, { key: 'ArrowRight' })
+    expect(within(gallery).getByText('2 / 2')).toBeInTheDocument()
+    fireEvent.click(button(/Side by side/))
+    fireEvent.click(screen.getByRole('button', { name: /Recent images/ }))
+    await waitFor(() => expect(bridge.assetPreview).toHaveBeenCalledWith(expect.any(String), 512))
+    fireEvent.click(button(/Delete record/))
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2))
+    expect(bridge.removeChain).not.toHaveBeenCalled()
+    expect(bridge.remove).not.toHaveBeenCalled()
+    fireEvent.click(button(/Delete record/))
+    await waitFor(() => expect(bridge.remove).toHaveBeenCalledExactlyOnceWith('right'))
+    expect(bridge.removeChain).toHaveBeenCalledExactlyOnceWith('left')
+    expect(
+      await readWorkbench('editDrafts', (store) => {
+        const req = store.getAllKeys()
+        return () => req.result
+      })
+    ).toEqual(['unrelated'])
+  })
+  it('keeps live annotations during partial completion and failure, then forks from the chosen result', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 400))
+    const bridge = window.imageCanvas!
+    const root: ImageCanvasTask = {
+      id: 'root',
+      rootTaskId: 'root',
+      assets: ['original'],
+      providerId: 'a',
+      modelId: model.id,
+      prompt: 'lake',
+      status: 'completed',
+      createdAt: new Date().toISOString()
+    }
+    const more = ['Second', 'Third', 'Fourth', 'Fifth'].map((name) => ({
+      ...model,
+      id: name,
+      name,
+      capabilities: { ...defaultImageCapabilities(model), supportsMask: false }
+    }))
+    bridge.catalog = vi.fn(async () => [{ ...catalog[0], models: [...catalog[0].models, ...more] }])
+    let nodes = [root]
+    bridge.history = vi.fn(async () => [root])
+    bridge.versionTree = vi.fn(async () => nodes)
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+    bridge.submitEdit = vi.fn<NonNullable<typeof bridge.submitEdit>>(async (input) => {
+      const tasks: ImageCanvasTask[] = input.targets.map((v, i) => ({
+        ...root,
+        id: v.taskId,
+        modelId: v.modelId,
+        batchIndex: i,
+        batchId: input.batchId,
+        parentTaskId: 'root',
+        parentAssetId: input.sourceAssetId,
+        assets: [],
+        status: 'running'
+      }))
+      nodes = [...nodes, ...tasks]
+      return tasks
+    })
+    render(<Workbench />)
+    fireEvent.click(await screen.findByRole('button', { name: /Refine image/ }))
+    const click = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }))
+    const draw = async () => {
+      await screen.findByRole('toolbar')
+      const img = screen.getByAltText('Current version')
+      Object.defineProperties(img, {
+        naturalWidth: { value: 600, configurable: true },
+        naturalHeight: { value: 400, configurable: true }
+      })
+      fireEvent.load(img)
+      click(/^Erase$/)
+      click(/^Brush$/)
+      const area = screen.getByLabelText('Refinement canvas')
+      fireEvent.pointerDown(area, { button: 0, clientX: 120, clientY: 120 })
+      fireEvent.pointerUp(area, { clientX: 150, clientY: 160 })
+    }
+    await draw()
+    const protect = screen.getByLabelText('Protect pixels outside selections')
+    expect(protect).toBeChecked()
+    fireEvent.click(protect)
+    fireEvent.change(screen.getByLabelText('Output resolution'), { target: { value: '2K' } })
+    for (const name of [/Second/, /Third/, /Fourth/]) fireEvent.click(screen.getByRole('checkbox', { name }))
+    expect(screen.getByRole('checkbox', { name: /Fifth/ })).toBeDisabled()
+    click(/Refine with 4 models/)
+    await screen.findByText(/Submitted. Choose/)
+    expect(bridge.submitEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resolution: '2K',
+        protectOutside: false,
+        targets: expect.arrayContaining([expect.objectContaining({ modelId: 'Second' })])
+      })
+    )
+    expect(nodes).toHaveLength(5)
+    await draw()
+    nodes = nodes.map((v, i) =>
+      i === 0 || i === 4 ? v : i === 1 ? { ...v, status: 'failed' } : { ...v, status: 'completed', assets: [v.modelId] }
+    )
+    await screen.findByRole('button', { name: 'Second' }, { timeout: 3000 })
+    expect(screen.getByAltText('Current version')).toHaveAttribute('src', 'data:image/png;base64,original')
+    expect(screen.getByRole('button', { name: 'Region 2' })).toBeInTheDocument()
+    click(/Compare versions/)
+    const pick = screen.getAllByRole('button', { name: 'Continue editing this version' })
+    expect(pick).toHaveLength(2)
+    fireEvent.click(pick[0])
+    await draw()
+    expect(screen.getByAltText('Current version')).toHaveAttribute('src', 'data:image/png;base64,Second')
+    click(/Apply edits/)
+    await waitFor(() =>
+      expect(bridge.submitEdit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sourceAssetId: 'Second', protectOutside: true })
+      )
+    )
+  })
+  it('round trips source pixels at fractional scale and keeps the zoom anchor stationary', () => {
+    const size = { width: 4032, height: 3024 },
+      view = { width: 801.25, height: 777 }
+    const fit = canvasTransform(size, view)
+    expect(fit.top).toBeGreaterThan(0)
+    const anchor = { x: 325.25, y: 321.5 }
+    const transform = canvasTransform(size, view, fit.zoomAt(anchor, 1.75))
+    const p = transform.toView(fit.toUnit(anchor))
+    expect(p.x).toBeCloseTo(anchor.x, 10)
+    expect(p.y).toBeCloseTo(anchor.y, 10)
+    const source = { x: 3726.3, y: 1901.8 }
+    const pixels = transform.toPixels(transform.toUnit(transform.toView(transform.fromPixels(source))))
+    expect(pixels.x).toBeCloseTo(source.x, 10)
+    expect(pixels.y).toBeCloseTo(source.y, 10)
+    expect(transform.zoomAt(anchor, 10).zoom).toBe(2.6)
+    expect(transform.zoomAt(anchor, 0.1).zoom).toBe(0.45)
+  })
+  it('imports, draws, restores drafts, applies, switches versions, compares and reopens from history', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 400))
+    const bridge = window.imageCanvas!
+    const root: ImageCanvasTask = {
+      id: 'root',
+      rootTaskId: 'root',
+      assets: ['base'],
+      status: 'completed',
+      importedLocal: true,
+      providerId: '',
+      modelId: '',
+      prompt: '',
+      createdAt: '2026-01-01T00:00:00Z'
+    }
+    const leaf: ImageCanvasTask = {
+      ...root,
+      id: 'edited',
+      assets: ['after'],
+      parentAssetId: 'base',
+      parentTaskId: 'root',
+      importedLocal: false,
+      createdAt: '2026-01-02T00:00:00Z',
+      prompt: 'internal',
+      displayPrompt: 'brighter'
+    }
+    let tree = [root]
+    bridge.importLocal = vi.fn(async () => ({ rootTaskId: root.id, assetId: 'base' }))
+    bridge.versionTree = vi.fn(async () => tree)
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+    bridge.submitEdit = vi.fn(async () => {
+      tree = [root, leaf]
+      return [leaf]
+    })
+    const page = render(<Workbench />)
+    await waitFor(() => expect(screen.getByLabelText('Model')).toHaveValue(model.id))
+    fireEvent.change(screen.getByLabelText('Import to refine'), {
+      target: { files: [new File([png], 'image.png', { type: 'image/png' })] }
+    })
+    await screen.findByRole('toolbar')
+    const load = () => {
+      const img = screen.getByAltText('Current version')
+      Object.defineProperties(img, {
+        naturalWidth: { value: 1200, configurable: true },
+        naturalHeight: { value: 800, configurable: true }
+      })
+      fireEvent.load(img)
+    }
+    load()
+    expect(bridge.importLocal).toHaveBeenCalledOnce()
+    const area = screen.getByLabelText('Refinement canvas')
+    const down = () => fireEvent.pointerDown(area, { button: 0, clientX: 120, clientY: 100 })
+    const move = () => fireEvent.pointerMove(area, { clientX: 290, clientY: 115 })
+    const up = () => fireEvent.pointerUp(area, { clientX: 240, clientY: 250 })
+    const button = (name: string | RegExp) => screen.getByRole('button', { name })
+    const click = (name: string | RegExp) => fireEvent.click(button(name))
+    down()
+    move()
+    fireEvent.pointerCancel(area)
+    expect(screen.queryByRole('button', { name: 'Region 1' })).toBeNull()
+    down()
+    move()
+    up()
+    const field = screen.getByRole('textbox', { name: 'Region instruction' })
+    fireEvent.change(field, { target: { value: 'blue' } })
+    field.focus()
+    fireEvent.keyDown(field, { key: 'e' })
+    expect(button('Markup')).toHaveAttribute('aria-pressed', 'true')
+    field.blur()
+    fireEvent.keyDown(window, { key: 'e', isComposing: true })
+    expect(button('Markup')).toHaveAttribute('aria-pressed', 'true')
+    click('Done')
+    click('Rectangle')
+    down()
+    move()
+    fireEvent.lostPointerCapture(area)
+    up()
+    expect(button('Region 2')).toBeInTheDocument()
+    click('Brighten')
+    click('Done')
+    fireEvent.keyDown(window, { key: 'e' })
+    click('Brush')
+    down()
+    move()
+    up()
+    expect(button('Region 3')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Region instruction' })).toBeNull()
+    click(/Back to creation/)
+    await screen.findByRole('button', { name: /Refine image/ })
+    click(/Refine image/)
+    await screen.findByRole('button', { name: 'Region 3' })
+    click(/Apply edits/)
+    await waitFor(() =>
+      expect(screen.getByAltText('Current version')).toHaveAttribute('src', 'data:image/png;base64,after')
+    )
+    expect(bridge.submitEdit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        sourceAssetId: 'base',
+        targets: [expect.objectContaining({ modelId: model.id })],
+        annotations: [
+          expect.objectContaining({ geometry: expect.objectContaining({ type: 'polygon' }) }),
+          expect.objectContaining({ geometry: expect.objectContaining({ type: 'box' }) }),
+          expect.objectContaining({ geometry: expect.objectContaining({ type: 'stroke' }), operation: 'erase' })
+        ]
+      })
+    )
+    expect(bridge.versionTree).toHaveBeenCalledWith('root')
+    click(/^v1/)
+    await waitFor(() =>
+      expect(screen.getByAltText('Current version')).toHaveAttribute('src', 'data:image/png;base64,base')
+    )
+    page.unmount()
+    bridge.history = vi.fn(async () => [leaf])
+    render(<Workbench />)
+    await screen.findByRole('button', { name: /Refine image/ })
+    click(/Refine image/)
+    await screen.findByRole('button', { name: /^v1/ })
+    await waitFor(() => expect(button(/Hold for original/)).toBeEnabled())
+    fireEvent.pointerDown(button(/Hold for original/))
+    expect(screen.getByAltText('Before')).toHaveAttribute('src', 'data:image/png;base64,base')
+    fireEvent.pointerUp(button(/Hold for original/))
+    expect(screen.queryByAltText('Before')).toBeNull()
+    click(/Split comparison/)
+    expect(button('Drag comparison divider')).toBeInTheDocument()
+    expect(bridge.submitEdit).toHaveBeenCalledOnce()
+  })
+
+  it('manually triggers vision detection, converts clicked elements to pins & erase marks, discards stale responses on version switch, and keeps manual drawing working when vision fails', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 400))
+    const bridge = window.imageCanvas!
+    const root: ImageCanvasTask = {
+      id: 'root-v',
+      rootTaskId: 'root-v',
+      importedLocal: true,
+      providerId: 'local',
+      modelId: 'local',
+      prompt: '',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed',
+      assets: ['base-v'],
+      outputSizes: ['1200x800']
+    }
+    const v2: ImageCanvasTask = {
+      ...root,
+      id: 'leaf-v',
+      assets: ['after-v'],
+      parentAssetId: 'base-v',
+      parentTaskId: 'root-v',
+      importedLocal: false,
+      createdAt: '2026-01-02T00:00:00Z',
+      prompt: 'internal',
+      displayPrompt: 'v2'
+    }
+    bridge.history = vi.fn(async () => [v2])
+    bridge.versionTree = vi.fn(async () => [root, v2])
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+    bridge.visionCatalog = vi.fn(async () => [
+      {
+        id: 'zen-api',
+        name: 'Zen API',
+        managed: true,
+        visionModels: []
+      }
+    ])
+    bridge.cancelAnalyzeElements = vi.fn(async () => undefined)
+    bridge.submitEdit = vi.fn(async () => [v2])
+
+    let resolveStale!: (value: any) => void
+    let callIdx = 0
+    bridge.analyzeElements = vi.fn(async (req) => {
+      callIdx++
+      if (callIdx === 1) {
+        return {
+          requestId: req.requestId || 'r1',
+          sourceDigest: 'd1',
+          providerId: 'zen-api',
+          modelId: 'qwen3-vl-plus',
+          analysisVersion: 1,
+          cached: false,
+          durationMs: 42,
+          elements: [
+            {
+              id: 'el-1',
+              label: 'Wooden Table',
+              category: 'furniture',
+              box: { x: 0.2, y: 0.4, width: 0.4, height: 0.3 }
+            },
+            {
+              id: 'el-2',
+              label: 'Ceiling Lamp',
+              category: 'lighting',
+              box: { x: 0.4, y: 0.05, width: 0.2, height: 0.2 }
+            }
+          ]
+        }
+      }
+      if (callIdx === 2) {
+        return new Promise((resolve) => {
+          resolveStale = resolve
+        })
+      }
+      throw new Error('vision_service_disabled')
+    })
+
+    const { container } = render(<Workbench />)
+    await screen.findByRole('button', { name: /Refine image/ })
+    fireEvent.click(screen.getByRole('button', { name: /Refine image/ }))
+    await screen.findByRole('toolbar')
+    const img = screen.getByAltText('Current version')
+    Object.defineProperties(img, {
+      naturalWidth: { value: 1200, configurable: true },
+      naturalHeight: { value: 800, configurable: true }
+    })
+    fireEvent.load(img)
+
+    // Strictly manual & zero engine picker: no Vision engine select in topbar, and switching to Detect never calls analyzeElements
+    await waitFor(() => expect(bridge.visionCatalog).toHaveBeenCalled())
+    expect(screen.queryByLabelText('Vision engine')).toBeNull()
+    expect(container.querySelector('.vision-engine-select')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Detect' }))
+    expect(bridge.analyzeElements).not.toHaveBeenCalled()
+
+    // Click Detect elements button -> calls analyzeElements without providerId/modelId and renders 2 SVG element boxes
+    fireEvent.click(screen.getAllByRole('button', { name: /Detect elements/ })[0])
+    await waitFor(() => expect(container.querySelectorAll('.element-overlay-svg .element-box')).toHaveLength(2))
+    expect(bridge.analyzeElements).toHaveBeenCalledTimes(1)
+    expect(bridge.analyzeElements).toHaveBeenCalledWith(
+      expect.not.objectContaining({ providerId: expect.anything(), modelId: expect.anything() })
+    )
+
+    // Hover first element -> plain-text tooltip appears
+    const boxes = container.querySelectorAll('.element-overlay-svg .element-box')
+    fireEvent.mouseEnter(boxes[0])
+    expect(screen.getByRole('status')).toHaveTextContent('Wooden Table · Furniture')
+
+    // Click first element in Detect mode -> converts to numbered pin #1 and opens PinPopover with label
+    fireEvent.click(boxes[0])
+    expect(screen.getByRole('button', { name: 'Region 1' })).toBeInTheDocument()
+    const popover = screen.getByRole('group', { name: 'Region instruction' })
+    expect(within(popover).getByText('Wooden Table')).toBeInTheDocument()
+    fireEvent.change(within(popover).getByRole('textbox'), { target: { value: 'make darker' } })
+    fireEvent.click(within(popover).getByRole('button', { name: 'Done' }))
+
+    // Switch to Erase mode and click second element -> zero-typing erase pin #2 with label
+    fireEvent.click(screen.getByRole('button', { name: 'Erase' }))
+    fireEvent.click(container.querySelectorAll('.element-overlay-svg .element-box')[1])
+    expect(screen.getByRole('button', { name: 'Region 2' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Region instruction' })).toBeNull()
+
+    // Submit edit carries both labeled annotations
+    await waitFor(() => expect(screen.getByRole('button', { name: /Apply edits/ })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: /Apply edits/ }))
+    await waitFor(() => expect(bridge.submitEdit).toHaveBeenCalledTimes(1))
+    expect(bridge.submitEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        annotations: [
+          expect.objectContaining({ number: 1, operation: 'markup', label: 'Wooden Table', prompt: 'make darker' }),
+          expect.objectContaining({ number: 2, operation: 'erase', label: 'Ceiling Lamp' })
+        ]
+      })
+    )
+
+    // Stale response discarded on version switch
+    fireEvent.click(screen.getByRole('button', { name: 'Detect' }))
+    fireEvent.click(screen.getAllByRole('button', { name: /Re-detect/ })[0])
+    await waitFor(() => expect(bridge.analyzeElements).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: /^v1/ }))
+    await waitFor(() =>
+      expect(screen.getByAltText('Current version')).toHaveAttribute('src', 'data:image/png;base64,base-v')
+    )
+    resolveStale({
+      requestId: 'stale',
+      sourceDigest: 'd-old',
+      providerId: 'bailian',
+      modelId: 'qwen3-vl-plus',
+      analysisVersion: 1,
+      cached: false,
+      durationMs: 100,
+      elements: [{ id: 'stale-1', label: 'Stale Box', category: 'object', box: { x: 0.1, y: 0.1, width: 0.3, height: 0.3 } }]
+    })
+    await waitFor(() => expect(container.querySelectorAll('.element-overlay-svg .element-box')).toHaveLength(0))
+
+    // Vision service disabled error shows alert without blocking manual drawing
+    const v1Img = screen.getByAltText('Current version')
+    Object.defineProperties(v1Img, {
+      naturalWidth: { value: 1200, configurable: true },
+      naturalHeight: { value: 800, configurable: true }
+    })
+    fireEvent.load(v1Img)
+    fireEvent.click(screen.getAllByRole('button', { name: /Detect elements/ })[0])
+    expect(await screen.findByRole('alert')).toHaveTextContent('Vision detection service is currently disabled')
+    fireEvent.click(screen.getByRole('button', { name: 'Markup' }))
+    const area = screen.getByLabelText('Refinement canvas')
+    fireEvent.pointerDown(area, { button: 0, clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(area, { clientX: 250, clientY: 110 })
+    fireEvent.pointerUp(area, { clientX: 220, clientY: 220 })
+    expect(screen.getByRole('button', { name: 'Region 1' })).toBeInTheDocument()
+  })
+
+  it('supports 3-tier restyle flyout (curated, style ref, my styles persistence), resize flyout with live preview, and all 6 tool shortcuts with IME protection', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('PointerEvent', MouseEvent)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 400))
+    const bridge = window.imageCanvas!
+    const root: ImageCanvasTask = {
+      id: 'root-p4',
+      rootTaskId: 'root-p4',
+      importedLocal: true,
+      providerId: 'local',
+      modelId: 'local',
+      prompt: '',
+      createdAt: '2026-01-01T00:00:00Z',
+      status: 'completed',
+      assets: ['base-p4'],
+      outputSizes: ['1200x800']
+    }
+    const p4Out: ImageCanvasTask = {
+      ...root,
+      id: 'p4-out',
+      assets: ['p4-out-asset'],
+      parentAssetId: 'base-p4',
+      parentTaskId: 'root-p4'
+    }
+    const versions: ImageCanvasTask[] = [root]
+    bridge.history = vi.fn(async () => [...versions])
+    bridge.versionTree = vi.fn(async () => [...versions])
+    bridge.asset = vi.fn(async (id) => 'data:image/png;base64,' + id)
+    bridge.assetPreview = vi.fn(async (id) => 'data:image/webp;base64,' + id)
+    bridge.submitEdit = vi.fn(async () => {
+      if (!versions.some((v) => v.id === p4Out.id)) versions.push(p4Out)
+      return [p4Out]
+    })
+
+    const view = render(<Workbench />)
+    await screen.findByRole('button', { name: /Refine image/ })
+    fireEvent.click(screen.getByRole('button', { name: /Refine image/ }))
+    await screen.findByRole('toolbar')
+    const img = screen.getByAltText('Current version')
+    Object.defineProperties(img, {
+      naturalWidth: { value: 1200, configurable: true },
+      naturalHeight: { value: 800, configurable: true }
+    })
+    fireEvent.load(img)
+
+    // Verify all 6 tools exist in toolbar & shortcut R opens RestyleFlyout
+    const toolbar = screen.getByRole('toolbar')
+    expect(within(toolbar).getAllByRole('button')).toHaveLength(6)
+    fireEvent.keyDown(window, { key: 'r', isComposing: true })
+    expect(screen.queryByRole('region', { name: 'Restyle' })).toBeNull()
+    fireEvent.keyDown(window, { key: 'r' })
+    const restylePanel = await screen.findByRole('region', { name: 'Restyle' })
+
+    // Tier 1: Curated preset enables Apply edits with zero typing & disables protectOutside in whole mode
+    fireEvent.click(within(restylePanel).getByRole('button', { name: 'Cinematic Film' }))
+    expect(screen.getByLabelText('Protect pixels outside selections')).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: /Apply edits/ })).toBeEnabled())
+
+    // Tier 3: Save to My Styles in IndexedDB
+    fireEvent.click(within(restylePanel).getByRole('tab', { name: /My styles/ }))
+    fireEvent.change(within(restylePanel).getByLabelText('Style name'), { target: { value: 'My Film Look' } })
+    fireEvent.click(within(restylePanel).getByRole('button', { name: 'Save style' }))
+    expect(await within(restylePanel).findByText('My Film Look')).toBeInTheDocument()
+
+    // Shortcut C inside input does NOT switch tool
+    const nameInput = within(restylePanel).getByLabelText('Style name')
+    nameInput.focus()
+    fireEvent.keyDown(nameInput, { key: 'c' })
+    expect(screen.queryByRole('region', { name: 'Resize' })).toBeNull()
+    nameInput.blur()
+
+    // Submit whole-image restyle
+    fireEvent.click(screen.getByRole('button', { name: /Apply edits/ }))
+    await waitFor(() => expect(bridge.submitEdit).toHaveBeenCalledTimes(1))
+    expect(bridge.submitEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        annotations: [],
+        protectOutside: false,
+        restyle: expect.objectContaining({ scope: 'whole', prompt: expect.stringContaining('Kodak Vision3') })
+      })
+    )
+
+    // Switch to Resize via shortcut C -> select 16:9 -> live outpaint preview frame renders
+    await waitFor(() =>
+      expect(screen.getByAltText('Current version')).toHaveAttribute('src', 'data:image/png;base64,p4-out-asset')
+    )
+    await screen.findByRole('toolbar')
+    const img2 = screen.getByAltText('Current version')
+    Object.defineProperties(img2, {
+      naturalWidth: { value: 1200, configurable: true },
+      naturalHeight: { value: 800, configurable: true }
+    })
+    fireEvent.load(img2)
+    fireEvent.keyDown(window, { key: 'c' })
+    const resizePanel = await screen.findByRole('region', { name: 'Resize' })
+    fireEvent.click(within(resizePanel).getByRole('button', { name: /16:9/ }))
+    expect(screen.getByTestId('resize-preview-frame')).toBeInTheDocument()
+    expect(screen.getByLabelText('Protect pixels outside selections')).toBeDisabled()
+
+    // Advanced 4-side pixel expansion
+    fireEvent.change(within(resizePanel).getByLabelText('Expand top'), { target: { value: '128' } })
+    expect(screen.getByTestId('resize-preview-frame')).toHaveTextContent('+128/+0/+0/+0')
+
+    // Unmount and remount to confirm My Styles persisted in IndexedDB
+    view.unmount()
+    render(<Workbench />)
+    await screen.findByRole('button', { name: /Refine image/ })
+    fireEvent.click(screen.getByRole('button', { name: /Refine image/ }))
+    await screen.findByRole('toolbar')
+    fireEvent.keyDown(window, { key: 'r' })
+    const reloaded = await screen.findByRole('region', { name: 'Restyle' })
+    fireEvent.click(within(reloaded).getByRole('tab', { name: /My styles/ }))
+    expect(await within(reloaded).findByText('My Film Look')).toBeInTheDocument()
+    fireEvent.click(within(reloaded).getByRole('button', { name: 'Delete style My Film Look' }))
+    await waitFor(() => expect(within(reloaded).queryByText('My Film Look')).toBeNull())
   })
 })

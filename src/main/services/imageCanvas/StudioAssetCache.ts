@@ -8,6 +8,7 @@ import type { BusinessNode } from '../modelTransport/taskRoute'
 import { type DownloadCheckpoints, StudioDownloadCache } from './StudioDownloadCache'
 
 export type StudioAssets = {
+  forceSourceUpload?: boolean
   forNode?: (node: BusinessNode) => StudioAssets
   find: (bytes: Buffer) => string | undefined
   remember: (bytes: Buffer, id: string) => void
@@ -56,7 +57,7 @@ export class StudioAssetCache {
     }
   }
 
-  forScope(providerScope: string, node?: BusinessNode): StudioAssets {
+  forScope(providerScope: string, node?: BusinessNode, forceSourceUpload = false): StudioAssets {
     // Old unscoped IDs remain available to legacy tasks. Never guess their node.
     const scope = node ? digest(Buffer.from(providerScope + ':' + node)) : providerScope
     const find = (bytes: Buffer) => {
@@ -81,7 +82,8 @@ export class StudioAssetCache {
       this.persist()
     }
     return {
-      forNode: (owner) => this.forScope(providerScope, owner),
+      forceSourceUpload,
+      forNode: (owner) => this.forScope(providerScope, owner, forceSourceUpload),
       downloads: this.downloads.forScope(scope),
       find,
       forget,

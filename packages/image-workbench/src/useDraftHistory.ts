@@ -2,6 +2,7 @@ import type { ImageCanvasBridge } from '@shared/config/imageCanvas'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { type DraftRecord, type DraftSelection, readDraftHistory, writeDraftHistory } from './draft'
+import { flushWorkbenchWrites } from './workbenchDatabase'
 
 export function useDraftHistory<T>(
   media: 'image' | 'video',
@@ -149,6 +150,7 @@ export function useWorkbenchFlush(callback: () => Promise<void>) {
         callbacks,
         stop: bridge.flush(async () => {
           await Promise.allSettled([...callbacks].map((flush) => flush()))
+          await flushWorkbenchWrites()
         })
       }
       flushGroups.set(bridge, group)

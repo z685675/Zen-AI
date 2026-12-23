@@ -66,6 +66,7 @@ export type ImageCanvasProvider = {
   apiKey: string
   headers?: Record<string, string>
   models: ImageCanvasModel[]
+  visionModels?: ImageCanvasVisionModel[]
   videoModels?: Array<{ id: string; name: string }>
 }
 
@@ -76,6 +77,112 @@ export type LegacyImageRecord = {
   assets: Array<{ name?: string; url?: string }>
 }
 export type ImageCanvasCatalog = Array<{ id: string; name: string; models: ImageCanvasModel[]; error?: string }>
+export const imageCanvasVisionProtocols = ['chat', 'gemini'] as const
+export type ImageCanvasVisionProtocol = (typeof imageCanvasVisionProtocols)[number]
+export type ImageCanvasVisionModel = { id: string; name: string; protocol: ImageCanvasVisionProtocol }
+export type ImageCanvasVisionCatalog = Array<{
+  id: string
+  name: string
+  visionModels: ImageCanvasVisionModel[]
+  managed?: boolean
+}>
+export type CanvasPoint = { x: number; y: number }
+export type CanvasBox = CanvasPoint & { width: number; height: number }
+export type DetectedImageElement = {
+  id: string
+  label: string
+  description?: string
+  category: string
+  box: CanvasBox
+  confidence?: number
+}
+export type ImageElementAnalysisRequest = {
+  providerId?: string
+  modelId?: string
+  forceRefresh?: boolean
+  requestId?: string
+} & ({ assetId: string; imageDataUrl?: never } | { assetId?: never; imageDataUrl: string })
+export type ImageElementAnalysisResult = {
+  requestId: string
+  sourceDigest: string
+  providerId: string
+  modelId: string
+  analysisVersion: number
+  cached: boolean
+  durationMs: number
+  elements: DetectedImageElement[]
+}
+
+const VISION_MODEL_PRIORITY: RegExp[] = [
+  /^qwen3-vl-plus(?:[-_.]|$)/i,
+  /^qwen3-vl-flash(?:[-_.]|$)/i,
+  /^qwen2\.5-vl/i,
+  /^glm-5v/i,
+  /^glm-4\.6v/i,
+  /^glm-4\.5v/i,
+  /^glm-4v/i,
+  /^doubao-seed.*vision/i,
+  /^doubao-seed-1[.-]6/i,
+  /^doubao-seed-2[.-]0/i,
+  /^gemini-3-flash/i,
+  /^gemini-2\.5-flash/i,
+  /^gemini-3\.1-pro/i
+]
+
+export function selectDefaultVisionModel(
+  catalog: ImageCanvasVisionCatalog
+): { providerId: string; modelId: string } | undefined {
+  let best: { providerId: string; modelId: string; rank: number } | undefined
+  for (const provider of catalog) {
+    for (const model of provider.visionModels) {
+      const base = model.id.trim().toLowerCase().split('/').pop() || model.id.trim().toLowerCase()
+      const idx = VISION_MODEL_PRIORITY.findIndex((pattern) => pattern.test(base))
+      const rank = idx === -1 ? VISION_MODEL_PRIORITY.length : idx
+      if (!best || rank < best.rank) {
+        best = { providerId: provider.id, modelId: model.id, rank }
+        if (rank === 0) return { providerId: best.providerId, modelId: best.modelId }
+      }
+    }
+  }
+  return best ? { providerId: best.providerId, modelId: best.modelId } : undefined
+}
+// Coordinates are fractions of the original dimensions. Radius is relative to the shorter edge.
+export type CanvasAnnotationGeometry =
+  | ({ type: 'box' } & CanvasBox)
+  | { type: 'polygon'; points: CanvasPoint[] }
+  | { type: 'stroke'; points: CanvasPoint[]; radius: number }
+export type CanvasEditAnnotation = {
+  number: number
+  geometry: CanvasAnnotationGeometry
+  color: string
+  operation: 'markup' | 'erase' | 'selection'
+  prompt?: string
+  label?: string
+  referenceDataUrl?: string
+}
+export type CanvasEditRestyle = {
+  scope: 'whole' | 'selection'
+  prompt?: string
+  referenceDataUrl?: string
+}
+export type CanvasEditResize = { targetRatio: string } | { expansion: ImageCanvasExpansion }
+export type ImageCanvasEditSubmitInput = {
+  batchId: string
+  targets: Array<{ taskId: string; providerId: string; modelId: string }>
+  annotations: CanvasEditAnnotation[]
+  prompt?: string
+  restyle?: CanvasEditRestyle
+  resize?: CanvasEditResize
+  resolution?: 'follow' | '1K' | '2K' | '4K'
+  protectOutside?: boolean
+} & ({ sourceAssetId: string; sourceDataUrl?: never } | { sourceAssetId?: never; sourceDataUrl: string })
+export type ImageCanvasTaskEditMeta = {
+  strategy: 'native-mask' | 'visual-guide' | 'outpaint-mask' | 'reframe' | 'restyle'
+  annotationCount: number
+  protectOutside: boolean
+}
+export type ImageCanvasLocalRoot = { rootTaskId: string; assetId: string }
+
 export type ImageCanvasRequest = {
   id: string
   providerId: string
@@ -179,6 +286,14 @@ export type ImageCanvasProgress = (
 ) => void
 export type ImageCanvasTask = {
   importedLegacy?: boolean
+  importedLocal?: boolean
+  rootTaskId?: string
+  parentTaskId?: string
+  parentAssetId?: string
+  batchIndex?: number
+  displayPrompt?: string
+  protectOutsideState?: 'applied' | 'skipped_mismatch'
+  editMeta?: ImageCanvasTaskEditMeta
   outputSizes?: string[]
   id: string
   providerId: string
@@ -217,11 +332,19 @@ export type ImageCanvasModelConfiguration = {
 export type ImageCanvasHistoryPage = { items: ImageCanvasTask[]; total: number; nextCursor?: string }
 export type ImageCanvasBridge = {
   catalog: () => Promise<ImageCanvasCatalog>
+  visionCatalog?: () => Promise<ImageCanvasVisionCatalog>
+  analyzeElements?: (input: ImageElementAnalysisRequest) => Promise<ImageElementAnalysisResult>
+  cancelAnalyzeElements?: (requestId?: string) => Promise<void>
   submit: (input: ImageCanvasRequest) => Promise<ImageCanvasTask>
   submitBatch?: (inputs: ImageCanvasRequest[]) => Promise<ImageCanvasTask[]>
   task: (id: string) => Promise<ImageCanvasTask | undefined>
   history: () => Promise<ImageCanvasTask[]>
   historyPage?: (cursor?: string, limit?: number) => Promise<ImageCanvasHistoryPage>
+  submitEdit?: (input: ImageCanvasEditSubmitInput) => Promise<ImageCanvasTask[]>
+  removeChain?: (rootTaskId: string) => Promise<void>
+  importLocal?: (dataUrl: string) => Promise<ImageCanvasLocalRoot>
+  versionTree?: (rootTaskId: string) => Promise<ImageCanvasTask[]>
+  assetPreview?: (id: string, maxEdge: number) => Promise<string>
   asset: (id: string) => Promise<string>
   recover: (id: string, assetId?: string) => Promise<ImageCanvasTask>
   configure: (providerId: string, modelId: string, settings: ImageCanvasModelConfiguration | null) => Promise<void>
@@ -245,11 +368,19 @@ export type ImageCanvasOpen = ImageCanvasAppearance & {
 export const imageCanvasChannels = {
   control: 'image-canvas:control',
   catalog: 'image-canvas:catalog',
+  visionCatalog: 'image-canvas:vision-catalog',
+  analyzeElements: 'image-canvas:analyze-elements',
+  cancelAnalyzeElements: 'image-canvas:cancel-analyze-elements',
   submit: 'image-canvas:submit',
   submitBatch: 'image-canvas:submit-batch',
   task: 'image-canvas:task',
   history: 'image-canvas:history',
   historyPage: 'image-canvas:history-page',
+  submitEdit: 'image-canvas:submit-edit',
+  removeChain: 'image-canvas:remove-chain',
+  importLocal: 'image-canvas:import-local',
+  versionTree: 'image-canvas:version-tree',
+  assetPreview: 'image-canvas:asset-preview',
   asset: 'image-canvas:asset',
   recover: 'image-canvas:recover',
   configure: 'image-canvas:configure',
