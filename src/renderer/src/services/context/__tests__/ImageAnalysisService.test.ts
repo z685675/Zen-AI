@@ -264,3 +264,19 @@ it('cleans prose without changing alignment, fences, indentation or line endings
   const protectedText = '甲\t乙 中 文\n甲  乙 中 文\n|中 文|\nconst s = "张 三"\n```js\n张 三\n```'
   expect(cleanChatOcr('今 天 AI 123 中 文\r\n' + protectedText)).toBe('今天 AI 123 中文\r\n' + protectedText)
 })
+it('cleans single-line WinRT prose and CJK punctuation while preserving quotes and code snippets', () => {
+  const winrt =
+    '# 01 订 单 编 号 ： ORD · 01 商 品 名 称 ： 智 能 降 噪 耳 机 01 （ #1D4ED8 ） 已 签 收 ， 支 持 退 换 。 const 名 称 = "张 三"'
+  expect(cleanChatOcr(winrt)).toBe(
+    '# 01 订单编号： ORD · 01 商品名称：智能降噪耳机 01 （ #1D4ED8 ）已签收，支持退换。 const 名 称 = "张 三"'
+  )
+  expect(cleanChatOcr('引 用 文 本 "张 三" 测 试 ： 完 成 。')).toBe('引用文本 "张 三" 测试：完成。')
+})
+it('opens the visual circuit after two consecutive empty/failed batches and falls back cleanly', async () => {
+  visual.mockRejectedValue(new Error('vision route timeout'))
+  const op = operation('system', true)
+  const result = await roundTrip(op)
+  expect(visual).toHaveBeenCalledTimes(2)
+  expect(recognize).toHaveBeenCalledTimes(24)
+  expect(result.checkpoint?.imageCoverage?.every((item) => item.status === 'ocr-success')).toBe(true)
+})

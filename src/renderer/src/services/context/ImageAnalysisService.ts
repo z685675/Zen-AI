@@ -17,7 +17,33 @@ import { escapeContextAttribute, type ImageCoverage } from './ContextAttachmentE
 import { findAnyCachedContextResource, saveCachedTextContextResource } from './ContextResourceService'
 import { recordContextCache, setContextProcessingStatus } from './ContextTelemetryService'
 
+function cleanCjkProse(segment: string) {
+  return segment
+    .replace(/(\p{Script=Han}) (?=\p{Script=Han})/gu, '$1')
+    .replace(/(\p{Script=Han}) (?=[，。！？；：、（）《》「」『』【】])/gu, '$1')
+    .replace(/([，。！？；：、（）《》「」『』【】]) (?=\p{Script=Han})/gu, '$1')
+}
+
+function cleanProtectedSegments(line: string) {
+  const protectedPattern =
+    /("[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|\b(?:const|let|var|return|import|export|def|function|class)\b[^。！？；\r\n]*)/g
+  let out = ''
+  let cursor = 0
+  for (const match of line.matchAll(protectedPattern)) {
+    const start = match.index ?? 0
+    if (start > cursor) out += cleanCjkProse(line.slice(cursor, start))
+    out += match[0]
+    cursor = start + match[0].length
+  }
+  if (cursor < line.length) out += cleanCjkProse(line.slice(cursor))
+  return out
+}
+
 export function cleanChatOcr(text: string) {
+  if (!text.includes('\n')) {
+    if (/\t| {2}|^\s*\|/.test(text)) return text
+    return cleanProtectedSegments(text)
+  }
   let fence = ''
   return text
     .split('\n')
@@ -30,12 +56,12 @@ export function cleanChatOcr(text: string) {
       }
       if (
         fence ||
-        /\t| {2}|[|{}`=;'"<>]|\/\/|^\s*(?:#|\$|const\b|let\b|var\b|return\b|import\b|def\b|function\b)|\w+\s*\(/.test(
+        /\t| {2}|^\s*\|.*\|?\s*$|[{}`;=<>]|\/\/|^\s*(?:#|\$|const\b|let\b|var\b|return\b|import\b|def\b|function\b)|\w+\s*\(/.test(
           line
         )
       )
         return line
-      return line.replace(/(\p{Script=Han}) (?=\p{Script=Han})/gu, '$1')
+      return cleanProtectedSegments(line)
     })
     .join('\n')
 }
@@ -408,6 +434,14 @@ export class ImageAnalysisOperation {
     const batches: Entry[][] = []
     for (let i = 0; i < entries.length; i += 6) batches.push(entries.slice(i, i + 6))
     let completed = 0
+    let visualHits = 0
+    let consecutiveFailures = 0
+    let degraded = false
+    let inFlight = 0
+    const waiters: Array<() => void> = []
+    const notify = () => {
+      for (const wake of waiters.splice(0)) wake()
+    }
     const progress = () =>
       setContextProcessingStatus(this.topicId, 'extracting', '正在分析图片（批次）', {
         processedItems: completed,
@@ -416,20 +450,49 @@ export class ImageAnalysisOperation {
     progress()
     await pool(batches, 2, async (batch) => {
       this.signal.throwIfAborted()
+      while (!degraded && visualHits === 0 && consecutiveFailures >= 1 && inFlight > 0) {
+        await waitFor(
+          new Promise<void>((resolve) => {
+            waiters.push(resolve)
+          }),
+          this.signal
+        )
+      }
+      this.signal.throwIfAborted()
+      if (degraded) return
+      inFlight++
       const started = Date.now()
+      const before = batch.filter((e) => !!e.visual).length
       try {
         await this.sendBatch(batch)
       } catch {
         this.signal.throwIfAborted()
       } finally {
+        inFlight--
         if (!this.signal.aborted) {
+          const gained = batch.filter((e) => !!e.visual).length - before
+          visualHits += gained
+          consecutiveFailures = gained > 0 ? 0 : consecutiveFailures + 1
           completed++
-          progress()
+          if (visualHits === 0 && consecutiveFailures >= 2 && !degraded) {
+            degraded = true
+            recordDiagnostic(this.id, 'context', 'visual-circuit-open', {
+              failedBatches: consecutiveFailures,
+              skippedBatches: Math.max(0, batches.length - completed)
+            })
+            setContextProcessingStatus(this.topicId, 'extracting', '视觉分析不可用，已切换本地识别', {
+              processedItems: 0,
+              totalItems: 0
+            })
+          } else if (!degraded) {
+            progress()
+          }
           recordDiagnostic(this.id, 'context', 'visual-batch', {
             durationMs: Date.now() - started,
             missing: batch.filter((e) => !e.visual).map((e) => e.index)
           })
         }
+        notify()
       }
     })
   }

@@ -64,4 +64,44 @@ describe('SystemOcrService', () => {
     expect(mocks.loadOcrImage).toHaveBeenCalledWith(expect.any(Object), 'auto', undefined)
     expect(result).toEqual({ text: 'Readable OCR result', confidence: 91 })
   })
+
+  it('tiles oversized Windows tall PNGs within WinRT limits and keeps normal PNGs single-shot', async () => {
+    platform.isWin = true
+    try {
+      const sharp = (await import('sharp')).default
+      const tallPng = await sharp({
+        create: { width: 900, height: 12500, channels: 3, background: { r: 255, g: 255, b: 255 } }
+      })
+        .png()
+        .toBuffer()
+      const normalPng = await sharp({
+        create: { width: 2400, height: 1350, channels: 3, background: { r: 255, g: 255, b: 255 } }
+      })
+        .png()
+        .toBuffer()
+      const file = { type: 'image' } as Parameters<SystemOcrService['ocr']>[0]
+      const service = new SystemOcrService()
+
+      mocks.loadOcrImage.mockResolvedValueOnce(tallPng)
+      let tileIndex = 0
+      mocks.recognize.mockImplementation(async (buf: Buffer) => {
+        const meta = await sharp(buf).metadata()
+        expect(meta.width).toBeLessThanOrEqual(2400)
+        expect(meta.height).toBeLessThanOrEqual(2400)
+        return { text: `tile-${++tileIndex}`, confidence: Number.NaN }
+      })
+      const tallResult = await service.ocr(file, { langs: [] })
+      expect(tileIndex).toBe(6)
+      expect(tallResult.text).toBe('tile-1\ntile-2\ntile-3\ntile-4\ntile-5\ntile-6')
+
+      mocks.recognize.mockClear()
+      mocks.loadOcrImage.mockResolvedValueOnce(normalPng)
+      mocks.recognize.mockResolvedValueOnce({ text: 'single', confidence: Number.NaN })
+      const normalResult = await service.ocr(file, { langs: [] })
+      expect(mocks.recognize).toHaveBeenCalledTimes(1)
+      expect(normalResult.text).toBe('single')
+    } finally {
+      platform.isWin = false
+    }
+  })
 })
