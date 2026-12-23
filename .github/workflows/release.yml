@@ -16,6 +16,15 @@ on:
           - all
           - windows
           - mac
+      mac_runner:
+        description: "macOS runner label (default macos-15-intel avoids ARM64 queue congestion)"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
       publish:
         description: "Publish after all platforms and Python runtimes pass (requires platform=all)"
         type: boolean
@@ -36,11 +45,10 @@ jobs:
     strategy:
       matrix:
         os: ${{ fromJSON(
-          github.event_name == 'push' && '["macos-latest", "windows-2022"]' ||
-          github.event.inputs.platform == 'all' && '["macos-latest", "windows-2022"]' ||
+          github.event_name == 'push' && '["macos-15-intel", "windows-2022"]' ||
           github.event.inputs.platform == 'windows' && '["windows-2022"]' ||
-          github.event.inputs.platform == 'mac' && '["macos-latest"]' ||
-          '["macos-latest", "windows-2022"]'
+          github.event.inputs.platform == 'mac' && format('["{0}"]', github.event.inputs.mac_runner || 'macos-15-intel') ||
+          format('["{0}", "windows-2022"]', github.event.inputs.mac_runner || 'macos-15-intel')
           ) }}
       fail-fast: false
 
@@ -73,8 +81,8 @@ jobs:
         with:
           node-version-file: '.node-version'
 
-      - name: macos-latest dependencies fix
-        if: matrix.os == 'macos-latest'
+      - name: macOS dependencies fix
+        if: startsWith(matrix.os, 'macos-')
         run: |
           brew install python-setuptools
 
@@ -135,7 +143,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Check Mac packaging links
-        if: matrix.os == 'macos-latest'
+        if: startsWith(matrix.os, 'macos-')
         run: pnpm exec vitest run --project scripts scripts/__tests__/mac-bundle-links.test.ts scripts/__tests__/opencode-runtime-packaging.test.ts --pool=forks --maxWorkers=1 --no-file-parallelism
 
       - name: Check Windows installer process cleanup
@@ -156,7 +164,7 @@ jobs:
           rm release-history-source.json
 
       - name: Prepare pinned Cua Driver for macOS
-        if: matrix.os == 'macos-latest'
+        if: startsWith(matrix.os, 'macos-')
         run: node scripts/download-cua-driver-binaries.js darwin arm64
 
       - name: Prepare pinned Cua Driver for Windows x64
@@ -164,7 +172,7 @@ jobs:
         run: node scripts/download-cua-driver-binaries.js win32 x64
 
       - name: Build Mac
-        if: matrix.os == 'macos-latest'
+        if: startsWith(matrix.os, 'macos-')
         run: |
           if [ -n "$MAC_CSC_LINK" ]; then
             export CSC_IDENTITY_AUTO_DISCOVERY=true
@@ -207,7 +215,7 @@ jobs:
           RENDERER_VITE_PPIO_APP_SECRET: ${{ secrets.RENDERER_VITE_PPIO_APP_SECRET }}
 
       - name: Verify Mac agent runtimes
-        if: matrix.os == 'macos-latest'
+        if: startsWith(matrix.os, 'macos-')
         env:
           ZEN_REQUIRE_CUA_DRIVER: '1'
         run: |
@@ -249,7 +257,7 @@ jobs:
           exit $process.ExitCode
 
       - name: Remove macOS legacy aliases before release action
-        if: matrix.os == 'macos-latest'
+        if: startsWith(matrix.os, 'macos-')
         shell: bash
         run: |
           shopt -s nullglob
@@ -277,7 +285,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Release Mac
-        if: matrix.os == 'macos-latest'
+        if: startsWith(matrix.os, 'macos-')
         uses: ncipollo/release-action@v1
         with:
           draft: true
