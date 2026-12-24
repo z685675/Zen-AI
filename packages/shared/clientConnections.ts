@@ -147,6 +147,7 @@ export function isRoutableApiRequest(value: string, method = 'GET'): boolean {
       u.pathname === '/v1/vision/enhance-prompt'
     )
       return verb === 'POST'
+    if (u.pathname === '/v1/audio/stream') return verb === 'GET'
     if (
       u.pathname === '/v1/skills/catalog' ||
       /^\/v1\/skills\/archives\/[a-z0-9][a-z0-9-]{0,63}\.zip$/i.test(u.pathname)

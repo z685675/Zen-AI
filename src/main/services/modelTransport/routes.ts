@@ -20,6 +20,23 @@ const LEASE_MS = 30 * 60_000
 const REFRESH_RETRIES = [5000, 15000, 30000, REFRESH_MS]
 const ROUTE_BUDGET = 2500
 
+export type ManagedWebSocketService = 'audio-stream'
+export type ManagedWebSocketOutcome = 'upgraded' | 'network_error' | 'gateway_http' | 'probe_needed'
+
+export interface ManagedWebSocketRoute {
+  readonly url: string
+  readonly routeId: 'nas-direct' | 'cloud-direct' | 'cloudflare'
+  readonly policyVersion: number
+  readonly epoch: number
+  readonly origin: string
+  readonly failureEpoch: number
+  readonly successEpoch: number
+}
+
+const WS_SERVICE_PATHS: Record<ManagedWebSocketService, string> = {
+  'audio-stream': '/v1/audio/stream'
+}
+
 type RouteMetadata = {
   route: 'nas-direct' | 'cloud-direct' | 'cloudflare'
   originNode: BusinessNode
@@ -411,6 +428,75 @@ export class ClientConnectionRouter {
       this.selecting.set(key, pending)
     }
     return pending
+  }
+
+  private findDirectState(origin: string, epoch: number): DirectRouteState | undefined {
+    if (this.orderedSlots) {
+      return this.orderedSlots.find((s) => s.origin === origin && s.epoch === epoch)
+    }
+    if (this.primary && this.primary.origin === origin && this.primary.epoch === epoch) return this.primary
+    if (this.secondary && this.secondary.origin === origin && this.secondary.epoch === epoch) return this.secondary
+    return undefined
+  }
+
+  /**
+   * Resolves a managed WebSocket URL (wss://) for main-process audio streaming using the active
+   * ClientConnectionRouter policy, health leases, and epoch tracking.
+   */
+  async resolveWebSocketRoute(
+    service: ManagedWebSocketService,
+    signal?: AbortSignal
+  ): Promise<ManagedWebSocketRoute> {
+    signal?.throwIfAborted()
+    const path = WS_SERVICE_PATHS[service]
+    const started = this.now()
+    this.activeUntil = started + 120000
+    const selected = await waitForRoute(this.select(), signal)
+    signal?.throwIfAborted()
+    const direct = selected && this.healthy(selected) ? selected : undefined
+    const chosenOrigin = direct?.origin ?? this.orderedSlots?.[0]?.origin ?? CLIENT_CONNECTION_ORIGIN
+    const target = new URL(path, chosenOrigin)
+    target.protocol = 'wss:'
+    const routeId: ManagedWebSocketRoute['routeId'] = direct
+      ? direct.node === 'nas'
+        ? 'nas-direct'
+        : 'cloud-direct'
+      : 'cloudflare'
+    return {
+      url: target.href,
+      routeId,
+      policyVersion: this.policy?.version ?? 0,
+      epoch: direct?.epoch ?? this.policyEpoch,
+      origin: chosenOrigin,
+      failureEpoch: direct?.failureEpoch ?? 0,
+      successEpoch: direct?.successEpoch ?? 0
+    }
+  }
+
+  /**
+   * Reports the transport outcome of a managed WebSocket handshake.
+   * - `upgraded`: records success and refreshes health lease.
+   * - `gateway_http`: gateway responded with 401/403/429/disabled/business error -> NEVER penalizes route health.
+   * - `network_error`: DNS/TLS/TCP failure -> penalizes matching epoch slot.
+   * - `probe_needed`: proxy 502/504 without X-Oneapi-Request-Id -> triggers forced health probe on matching epoch.
+   */
+  reportWebSocketOutcome(route: ManagedWebSocketRoute, outcome: ManagedWebSocketOutcome): void {
+    if (outcome === 'gateway_http') return
+    const slot = this.findDirectState(route.origin, route.epoch)
+    if (!slot || !this.authorized(slot) || slot.failureEpoch !== route.failureEpoch) return
+    if (outcome === 'upgraded') {
+      slot.successEpoch++
+      slot.lastBusinessSuccess = this.now()
+      this.succeed(slot)
+      return
+    }
+    if (slot.successEpoch !== route.successEpoch) return
+    if (outcome === 'probe_needed') {
+      slot.businessConfirmation = true
+      void this.probe(slot, false, true)
+    } else if (outcome === 'network_error') {
+      this.fail(slot)
+    }
   }
 
   async fetch(

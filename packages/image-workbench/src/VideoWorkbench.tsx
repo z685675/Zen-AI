@@ -20,7 +20,9 @@ import { DraftHistoryItem } from './DraftHistoryItem'
 import { PromptEditorModal } from './PromptEditorModal'
 import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
 import { usePromptEnhancement } from './usePromptEnhancement'
+import { type PromptOperation, useWorkbenchVoiceInput } from './useWorkbenchVoiceInput'
 import { resolveSelection, VideoOptions } from './VideoOptions'
+import { WorkbenchVoiceButton, WorkbenchVoiceStatusBars } from './WorkbenchVoiceControls'
 
 declare global {
   interface Window {
@@ -113,6 +115,8 @@ export function VideoWorkbench({
   const uploadVersion = useRef(0)
   const upload = useRef<Promise<void>>(undefined)
   const submitting = useRef(false)
+  const opLockRef = useRef<PromptOperation>('idle')
+  const videoPromptInput = useRef<HTMLTextAreaElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const player = useRef<HTMLVideoElement>(null)
   const historyButton = useRef<HTMLButtonElement>(null)
@@ -172,6 +176,7 @@ export function VideoWorkbench({
     onFrameReceived?.()
   }, [hydrated, incomingFrame, onFrameReceived, setDraft])
   useWorkbenchFlush(async () => {
+    voice.cancel()
     enhancement.cancel()
     await upload.current
     await flushDraft()
@@ -272,7 +277,23 @@ export function VideoWorkbench({
     contextFingerprint: enhanceContextFingerprint,
     visionCatalog,
     visionCatalogLoaded,
+    opLockRef,
     onApplyPrompt: applyEnhancedPrompt
+  })
+  const commitVoicePrompt = useCallback(
+    (nextPrompt: string) => {
+      enhancement.invalidate({ clearUndo: true })
+      setDraft((current) => ({ ...current, prompt: nextPrompt }))
+    },
+    [enhancement, setDraft]
+  )
+  const voice = useWorkbenchVoiceInput({
+    contextId: `video:${activeDraft ?? ''}:${draftSessionCounter}`,
+    prompt,
+    active,
+    hydrated,
+    opLockRef,
+    onCommit: commitVoicePrompt
   })
   const validParameters =
     !loadingCatalog &&
@@ -757,9 +778,12 @@ export function VideoWorkbench({
               !validParameters ||
               reading ||
               action.current ||
-              enhancement.enhancing
+              enhancement.enhancing ||
+              voice.isActive ||
+              opLockRef.current !== 'idle'
             )
               return
+            opLockRef.current = 'submit'
             enhancement.invalidate()
             submitting.current = true
             void perform(async (api) => {
@@ -779,6 +803,7 @@ export function VideoWorkbench({
               setSelected(task.id)
               setConfirmDelete(false)
             }).finally(() => {
+              if (opLockRef.current === 'submit') opLockRef.current = 'idle'
               submitting.current = false
             })
           }}>
@@ -849,7 +874,12 @@ export function VideoWorkbench({
           <div className="prompt-header">
             <label htmlFor="video-prompt">{t('prompt')}</label>
             <div className="prompt-header-actions">
-              {enhancement.canUndo && !enhancement.enhancing && (
+              <WorkbenchVoiceButton
+                voice={voice}
+                disabled={!hydrated || busy || reading || enhancement.enhancing}
+                getTextarea={() => videoPromptInput.current}
+              />
+              {enhancement.canUndo && !enhancement.enhancing && !voice.isActive && (
                 <button type="button" className="prompt-undo-btn" onClick={enhancement.undo}>
                   {t('promptEnhance.undoButton')}
                 </button>
@@ -866,7 +896,7 @@ export function VideoWorkbench({
                 <button
                   type="button"
                   className="prompt-enhance-btn"
-                  disabled={!enhancement.canEnhance}
+                  disabled={!enhancement.canEnhance || voice.isActive}
                   title={enhancement.unavailableHint || undefined}
                   onClick={enhancement.trigger}>
                   {enhancement.buttonLabel}
@@ -925,18 +955,26 @@ export function VideoWorkbench({
               )}
             </div>
           )}
+          <WorkbenchVoiceStatusBars voice={voice} />
           <textarea
             id="video-prompt"
+            ref={videoPromptInput}
             rows={4}
             maxLength={5000}
             className={enhancement.justEnhanced ? 'prompt-just-enhanced' : undefined}
-            value={prompt}
+            value={voice.displayValue(prompt)}
             disabled={!hydrated}
-            readOnly={enhancement.enhancing}
+            readOnly={enhancement.enhancing || voice.isActive}
             onChange={(event) => {
-              if (enhancement.enhancing) return
+              if (enhancement.enhancing || voice.isActive) return
               enhancement.onManualPromptEdit()
               setPrompt(event.target.value)
+            }}
+            onKeyDown={(event) => {
+              if (voice.isActive && event.key === 'Escape') {
+                event.preventDefault()
+                voice.cancel()
+              }
             }}
             placeholder={t('video.promptPlaceholder')}
           />
@@ -1045,6 +1083,7 @@ export function VideoWorkbench({
               busy ||
               reading ||
               enhancement.enhancing ||
+              voice.isActive ||
               !bridge ||
               !model ||
               !prompt.trim() ||
@@ -1061,6 +1100,7 @@ export function VideoWorkbench({
           placeholder={t('video.promptPlaceholder')}
           enhancing={enhancement.enhancing}
           enhancement={enhancement}
+          voice={voice}
           onChange={(value) => {
             enhancement.onManualPromptEdit()
             setPrompt(value)

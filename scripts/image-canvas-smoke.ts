@@ -34,6 +34,7 @@ import { app, BrowserWindow } from 'electron'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
+import { WebSocketServer } from 'ws'
 import { ImageCanvasService } from ${JSON.stringify(resolve('src/main/services/ImageCanvasService.ts').replaceAll('\\', '/'))}
 app.disableHardwareAcceleration()
 app.setPath('userData', ${JSON.stringify(data)})
@@ -95,8 +96,24 @@ app.whenReady().then(async () => {
    if(req.headers.authorization==='Bearer offline-test-key' && req.url==='/v1/videos/fixture-video/content'){
     res.setHeader('Content-Type','video/mp4');res.end(Buffer.from('00000014667479706d70343200000000','hex'));return
    }
+   if(req.headers.authorization==='Bearer offline-test-key' && req.url==='/v1/audio/transcribe' && req.method==='POST'){
+    req.resume();
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({text:'离线语音转写成功',model:'SenseVoiceSmall',duration:1.2,language:'zh'}));
+    return
+   }
    if(!['/v1/images/generations','/v1/images/edits'].includes(req.url) || req.headers.authorization!=='Bearer offline-test-key'){res.writeHead(400);res.end();return}
    calls++;req.resume();res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[{b64_json:(variants[calls-6]||image).toString('base64')}]}))
+  })
+  const wss=new WebSocketServer({server,path:'/v1/audio/stream'})
+  wss.on('connection',(ws)=>{
+   ws.on('message',(data,isBinary)=>{
+    if(!isBinary){
+     const msg=JSON.parse(String(data))
+     if(msg.type==='start') ws.send(JSON.stringify({type:'ready',max_duration_seconds:60}))
+     else if(msg.type==='stop'){ws.send(JSON.stringify({type:'done',text:'离线实时语音测试',complete:true,duration_ms:400}));ws.close(1000,'done')}
+    }
+   })
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   const window = new BrowserWindow({show:false,width:1000,height:760,webPreferences:{sandbox:true}})
@@ -479,6 +496,19 @@ app.whenReady().then(async () => {
    await waitFor('document.querySelector("#image-prompt").value === "橘猫在窗台" && !document.querySelector(".prompt-undo-btn")')
    if(calls!==callsBeforeEnhance)throw Error('prompt_enhance_undo_triggered_generation:'+calls)
    process.stdout.write('PASS: prompt enhancement updates prompt, restores original via undo, and triggers 0 generation POSTs\\n')
+    // Phase 4 voice security smoke: verify audio grant works only for audio, video/mixed permissions are denied, and 0 generation POSTs occur
+    const callsBeforeVoice=calls
+    const audioCaps=await contents.executeJavaScript('window.imageCanvas.audioCapabilities()')
+    if(JSON.stringify(audioCaps).includes('offline-test-key')||JSON.stringify(audioCaps).includes('127.0.0.1'))throw Error('audio_caps_secret_leak')
+    const micPerm=await contents.executeJavaScript('window.imageCanvas.requestMicrophonePermission()')
+    if(micPerm!=='granted')throw Error('audio_mic_permission_failed:'+micPerm)
+    const videoDenied=await contents.executeJavaScript('navigator.mediaDevices.getUserMedia({video:true}).then(()=>false,()=>true)')
+    if(!videoDenied)throw Error('video_permission_not_denied')
+    const mixedDenied=await contents.executeJavaScript('navigator.mediaDevices.getUserMedia({audio:true,video:true}).then(()=>false,()=>true)')
+    if(!mixedDenied)throw Error('mixed_audio_video_not_denied')
+    if(calls!==callsBeforeVoice)throw Error('voice_smoke_triggered_generation:'+calls)
+    await capture('image-workbench-voice-ready')
+    process.stdout.write('PASS: stage 4 voice bridge secret-free, video/mixed media permissions strictly denied, 0 generation POSTs\\n')
   }
   const blocked=await service.view.webContents.executeJavaScript('fetch("http://127.0.0.1:'+server.address().port+'/forbidden").then(()=>false,()=>true)')
   if(!blocked)throw Error('page_network_not_blocked')
@@ -515,7 +545,7 @@ app.whenReady().then(async () => {
       minify: false,
       lib: { entry: resolve(directory, 'entry.ts'), formats: ['cjs'], fileName: () => 'image-canvas-smoke.cjs' },
       rollupOptions: {
-        external: (id) => id.startsWith('node:') || ['electron', 'sharp'].includes(id),
+        external: (id) => id.startsWith('node:') || ['electron', 'sharp', 'ws'].includes(id),
         output: { inlineDynamicImports: true }
       }
     }

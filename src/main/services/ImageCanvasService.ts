@@ -5,6 +5,8 @@ import { pathToFileURL } from 'node:url'
 import { loggerService } from '@logger'
 import {
   type ImageCanvasAppearance,
+  type ImageCanvasAudioStartRequest,
+  type ImageCanvasAudioTranscribeRequest,
   type ImageCanvasCatalog,
   imageCanvasChannels as channels,
   imageCanvasMaxBatchTasks,
@@ -21,6 +23,7 @@ import {
 import { videoChannels, type VideoRequest } from '@shared/config/videoGeneration'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { IpcChannel } from '@shared/IpcChannel'
+import type { AudioCapabilities, AudioStreamControlRequest, MicrophonePermissionStatus } from '@shared/managedAudio'
 import {
   app,
   type BrowserWindow,
@@ -30,6 +33,7 @@ import {
   nativeImage,
   net,
   session,
+  systemPreferences,
   WebContentsView
 } from 'electron'
 
@@ -52,10 +56,22 @@ import {
   validateEnhanceRequestId,
   VisionPromptEnhancer
 } from './imageCanvas/vision/promptEnhancer'
+import { managedAudioStreamManager, type StreamOwner } from './managedAudioStream'
+import { cancelManagedAudioTranscription, transcribeManagedAudio } from './managedAudioTranscription'
 import { pendingAvailability } from './ModelAvailabilityService'
 import { routeManagedFetch } from './modelTransport/apiFetch'
 
 const logger = loggerService.withContext('ImageCanvas')
+const CANVAS_AUDIO_GRANT_TTL_MS = 15_000
+
+function extractFirstAudioApiKey(rawKey?: string): string {
+  if (!rawKey) return ''
+  for (const part of rawKey.split(',')) {
+    const trimmed = part.trim()
+    if (trimmed && !/\s/.test(trimmed)) return trimmed
+  }
+  return ''
+}
 function canvasAppearance(input: ImageCanvasAppearance = {}): Required<ImageCanvasAppearance> {
   return {
     theme: input.theme === 'dark' ? 'dark' : 'light',
@@ -69,6 +85,10 @@ let videos: VideoTasks | undefined
 
 export class ImageCanvasService {
   private view?: WebContentsView
+  private viewVisible = false
+  private accountRevision = 0
+  private audioGrantExpiresAt = 0
+  private readonly activeCanvasTranscribeIds = new Set<string>()
   private language = 'zh-CN'
   private providers: ImageCanvasProvider[] = []
   private closing?: Promise<void>
@@ -136,6 +156,117 @@ export class ImageCanvasService {
     )
     handle(channels.cancelEnhancePrompt, (requestId: unknown) => {
       this.promptEnhancer.cancel(validateEnhanceRequestId(requestId))
+    })
+    handle(channels.audioCapabilities, (): AudioCapabilities => {
+      const gw = this.resolveManagedAudioGateway()
+      return {
+        streamingEnabled: Boolean(gw),
+        maxDurationSeconds: 60,
+        maxBatchBytes: 25 * 1024 * 1024
+      }
+    })
+    handle(channels.audioRequestMicPermission, async (): Promise<MicrophonePermissionStatus> => {
+      if (!this.viewVisible || this.closing) return 'denied'
+      if (process.platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
+        const current = systemPreferences.getMediaAccessStatus('microphone')
+        if (current === 'granted') {
+          this.issueAudioGrant()
+          return 'granted'
+        }
+        if (current === 'not-determined') {
+          const granted = await systemPreferences.askForMediaAccess('microphone')
+          if (!granted || !this.viewVisible || this.closing) return 'denied'
+          this.issueAudioGrant()
+          return 'granted'
+        }
+        return current === 'restricted' ? 'restricted' : 'denied'
+      }
+      this.issueAudioGrant()
+      return 'granted'
+    })
+    handle(channels.audioStreamStart, (input: ImageCanvasAudioStartRequest) => {
+      if (!this.viewVisible || this.closing || !this.view || this.view.webContents.isDestroyed()) {
+        return { ok: false, code: 'invalid_request', message: 'Canvas view is not active' }
+      }
+      const gw = this.resolveManagedAudioGateway()
+      if (!gw) {
+        return { ok: false, code: 'audio_stream_not_configured', cacheUnavailable: true }
+      }
+      if (!input || typeof input !== 'object' || typeof input.sessionId !== 'string') {
+        return { ok: false, code: 'invalid_request' }
+      }
+      this.issueAudioGrant()
+      const wc = this.view.webContents
+      if (typeof wc.once === 'function') {
+        managedAudioStreamManager.attachWebContentsLifecycle(wc)
+      }
+      const frameGeneration = managedAudioStreamManager.getFrameGeneration(wc.id)
+      return managedAudioStreamManager.start(
+        {
+          sessionId: input.sessionId,
+          baseURL: gw.baseURL,
+          apiKey: gw.apiKey,
+          language: typeof input.language === 'string' ? input.language : undefined,
+          accountRevision: this.accountRevision
+        },
+        { webContentsId: wc.id, frameGeneration },
+        (streamEvent) => {
+          if (!wc.isDestroyed()) {
+            wc.send(channels.audioStreamEvent, streamEvent)
+          }
+        }
+      )
+    })
+    handle(channels.audioStreamStop, (payload: AudioStreamControlRequest) => {
+      if (!this.view || !payload || typeof payload !== 'object' || typeof payload.sessionId !== 'string') return false
+      const wc = this.view.webContents
+      return managedAudioStreamManager.stop({
+        sessionId: payload.sessionId,
+        webContentsId: wc.id,
+        frameGeneration: managedAudioStreamManager.getFrameGeneration(wc.id),
+        accountRevision: this.accountRevision
+      })
+    })
+    handle(channels.audioStreamCancel, (payload: AudioStreamControlRequest) => {
+      if (!this.view || !payload || typeof payload !== 'object' || typeof payload.sessionId !== 'string') return false
+      const wc = this.view.webContents
+      return managedAudioStreamManager.cancel({
+        sessionId: payload.sessionId,
+        webContentsId: wc.id,
+        frameGeneration: managedAudioStreamManager.getFrameGeneration(wc.id),
+        accountRevision: this.accountRevision
+      })
+    })
+    handle(channels.audioTranscribe, async (input: ImageCanvasAudioTranscribeRequest) => {
+      if (!this.view || this.view.webContents.isDestroyed()) return { status: 'invalid' }
+      const gw = this.resolveManagedAudioGateway()
+      if (!gw) return { status: 'not_configured' }
+      if (!input || typeof input !== 'object') return { status: 'invalid' }
+      const ownerKey = `canvas:${this.view.webContents.id}`
+      const reqId = typeof input.requestId === 'string' && input.requestId.trim() ? input.requestId.trim() : undefined
+      if (reqId) this.activeCanvasTranscribeIds.add(reqId)
+      try {
+        return await transcribeManagedAudio(
+          {
+            baseURL: gw.baseURL,
+            apiKey: gw.apiKey,
+            audioBase64: input.audioBase64,
+            mimeType: input.mimeType,
+            filename: input.filename,
+            language: input.language,
+            ...(reqId ? { requestId: reqId } : {})
+          },
+          { fetcher: this.apiRequest, ownerKey }
+        )
+      } finally {
+        if (reqId) this.activeCanvasTranscribeIds.delete(reqId)
+      }
+    })
+    handle(channels.audioTranscribeCancel, (requestId: unknown) => {
+      if (!this.view || typeof requestId !== 'string' || !requestId.trim()) return false
+      const id = requestId.trim()
+      this.activeCanvasTranscribeIds.delete(id)
+      return cancelManagedAudioTranscription(id, `canvas:${this.view.webContents.id}`)
     })
     handle(channels.submit, async (input: ImageCanvasRequest) => {
       const provider = await this.readyProvider(input?.providerId)
@@ -249,14 +380,32 @@ export class ImageCanvasService {
       await writeFile(result.filePath, image.toPNG())
       return true
     })
+    const handleAudioStreamChunk = (event: Electron.IpcMainEvent, payload: unknown) => {
+      if (!authorized(event) || !this.view) return
+      if (!payload || typeof payload !== 'object') return
+      const raw = payload as { sessionId?: unknown }
+      if (typeof raw.sessionId !== 'string') return
+      const wc = this.view.webContents
+      const owner: StreamOwner = {
+        sessionId: raw.sessionId,
+        webContentsId: wc.id,
+        frameGeneration: managedAudioStreamManager.getFrameGeneration(wc.id),
+        accountRevision: this.accountRevision
+      }
+      managedAudioStreamManager.sendChunk(payload, owner)
+    }
+    ipcMain.on(channels.audioStreamChunk, handleAudioStreamChunk)
     // Install before the first page is opened; unauthenticated frames cannot acknowledge a flush.
     const acknowledgeFlush = (event: Electron.IpcMainEvent) => {
       if (authorized(event)) this.resolveFlush?.()
     }
     ipcMain.on(channels.flushed, acknowledgeFlush)
     window.once('closed', () => {
+      this.viewVisible = false
+      this.revokeAudioGrantAndCancel()
       this.promptEnhancer.cancelAll()
       ipcMain.off(channels.flushed, acknowledgeFlush)
+      ipcMain.off(channels.audioStreamChunk, handleAudioStreamChunk)
       this.resolveFlush?.()
       this.view?.webContents.close()
       this.view = undefined
@@ -264,6 +413,35 @@ export class ImageCanvasService {
   }
 
   private resolveFlush?: () => void
+
+  private issueAudioGrant(): void {
+    this.audioGrantExpiresAt = Date.now() + CANVAS_AUDIO_GRANT_TTL_MS
+  }
+
+  private revokeAudioGrantAndCancel(): void {
+    this.audioGrantExpiresAt = 0
+    const wcId = this.view?.webContents?.id
+    if (typeof wcId === 'number') {
+      managedAudioStreamManager.cancelAllForWebContents(wcId)
+      const ownerKey = `canvas:${wcId}`
+      for (const reqId of this.activeCanvasTranscribeIds) {
+        cancelManagedAudioTranscription(reqId, ownerKey)
+      }
+    }
+    this.activeCanvasTranscribeIds.clear()
+  }
+
+  private resolveManagedAudioGateway(): { baseURL: string; apiKey: string } | null {
+    for (const provider of this.providers) {
+      const baseURL = provider.apiHost?.trim()
+      const apiKey = extractFirstAudioApiKey(provider.apiKey)
+      if (!baseURL || !apiKey) continue
+      if (isZenManagedApiHost(baseURL) && /^https:\/\//i.test(baseURL)) {
+        return { baseURL, apiKey }
+      }
+    }
+    return null
+  }
 
   private validId(id: unknown): string {
     if (!validCanvasId(id)) throw new Error('invalid_id')
@@ -420,6 +598,8 @@ export class ImageCanvasService {
         ? { visionModels: provider.visionModels.map(({ id, name, protocol }) => ({ id, name, protocol })) }
         : {})
     }))
+    this.accountRevision++
+    this.revokeAudioGrantAndCancel()
     this.catalogs.clear()
     this.vision.clearCache()
     this.promptEnhancer.cancelAll()
@@ -438,8 +618,48 @@ export class ImageCanvasService {
       this.sync(input.providers)
       this.store()
       const isolated = session.fromPartition('persist:zen-image-canvas')
-      isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-      isolated.setPermissionCheckHandler(() => false)
+      const expectedPageUrl = pathToFileURL(this.page).href
+      const isAuthorizedCanvasAudioContents = (webContents: Electron.WebContents | null | undefined) =>
+        Boolean(
+          webContents &&
+            this.view &&
+            webContents === this.view.webContents &&
+            !webContents.isDestroyed() &&
+            this.viewVisible &&
+            !this.closing &&
+            Date.now() <= this.audioGrantExpiresAt &&
+            webContents.mainFrame?.url.split('#')[0] === expectedPageUrl
+        )
+      // Strengthened S1 dual permission handlers (Electron 40.8.0):
+      // 1) setPermissionRequestHandler inspects details.mediaTypes === ['audio'], isMainFrame !== false, exact local URL
+      isolated.setPermissionRequestHandler((webContents, permission, callback, details) => {
+        const reqUrl = typeof details?.requestingUrl === 'string' ? details.requestingUrl.split('#')[0] : ''
+        const isMainFrame = (details as { isMainFrame?: unknown } | undefined)?.isMainFrame
+        const mediaTypes = (details as { mediaTypes?: unknown } | undefined)?.mediaTypes
+        const audioOnly =
+          Array.isArray(mediaTypes) && mediaTypes.length === 1 && mediaTypes[0] === 'audio'
+        const allowed =
+          permission === 'media' &&
+          audioOnly &&
+          isMainFrame !== false &&
+          reqUrl === expectedPageUrl &&
+          isAuthorizedCanvasAudioContents(webContents)
+        callback(allowed)
+      })
+      // 2) setPermissionCheckHandler inspects singular details.mediaType === 'audio' and local origin
+      isolated.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+        const mediaType = (details as { mediaType?: unknown } | undefined)?.mediaType
+        const isMainFrame = (details as { isMainFrame?: unknown } | undefined)?.isMainFrame
+        const originAllowed =
+          !requestingOrigin || requestingOrigin === 'file://' || requestingOrigin === 'null'
+        return (
+          permission === 'media' &&
+          mediaType === 'audio' &&
+          isMainFrame !== false &&
+          originAllowed &&
+          isAuthorizedCanvasAudioContents(webContents)
+        )
+      })
       // The page has no reason to access the network. Generation goes through main.
       isolated.webRequest.onBeforeRequest((details, callback) => {
         const local = details.url.startsWith(pathToFileURL(join(this.page, '..')).href + '/')
@@ -456,9 +676,13 @@ export class ImageCanvasService {
         }
       })
       this.view = view
+      this.viewVisible = false
       view.setVisible(false)
       view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-      view.webContents.on('will-navigate', (event) => event.preventDefault())
+      view.webContents.on('will-navigate', (event) => {
+        event.preventDefault()
+        this.revokeAudioGrantAndCancel()
+      })
       view.webContents.on('will-redirect', (event) => event.preventDefault())
       view.webContents.on('before-input-event', (event, input) => {
         const primaryModifier =
@@ -504,7 +728,11 @@ export class ImageCanvasService {
   }
 
   setVisible(visible: boolean): void {
-    if (typeof visible === 'boolean') this.view?.setVisible(visible)
+    if (typeof visible === 'boolean') {
+      this.viewVisible = visible
+      if (!visible) this.revokeAudioGrantAndCancel()
+      this.view?.setVisible(visible)
+    }
   }
 
   setAppearance(input: ImageCanvasAppearance): void {
@@ -516,6 +744,8 @@ export class ImageCanvasService {
   }
 
   async close(): Promise<void> {
+    this.viewVisible = false
+    this.revokeAudioGrantAndCancel()
     this.vision.cancel()
     this.promptEnhancer.cancelAll()
     if (this.closing) return this.closing

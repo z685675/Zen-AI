@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { transcribeManagedAudio } from '../managedAudioTranscription'
+import { cancelManagedAudioTranscription, transcribeManagedAudio } from '../managedAudioTranscription'
 
 const TINY_WAV_BASE64 = Buffer.from('RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00data\x00\x00\x00\x00').toString('base64')
 
@@ -124,4 +124,42 @@ it('cancels a streaming response immediately at the byte limit', async () => {
   )
   expect(result.status).toBe('unavailable')
   expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('supports active cancellation via AbortSignal and requestId with ownerKey isolation', async () => {
+  // 1. External AbortSignal cancellation returns status=cancelled without reporting network failure
+  const controller = new AbortController()
+  const hangingFetcher = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    })
+  })
+  const p1 = transcribeManagedAudio(
+    {
+      baseURL: 'https://zenai.925636.xyz',
+      apiKey: 'sk-voice-test',
+      audioBase64: TINY_WAV_BASE64,
+      mimeType: 'audio/wav'
+    },
+    { fetcher: hangingFetcher as never, signal: controller.signal }
+  )
+  controller.abort()
+  expect(await p1).toEqual({ status: 'cancelled' })
+
+  // 2. Active cancellation via requestId + ownerKey isolation
+  const p2 = transcribeManagedAudio(
+    {
+      baseURL: 'https://zenai.925636.xyz',
+      apiKey: 'sk-voice-test',
+      audioBase64: TINY_WAV_BASE64,
+      mimeType: 'audio/wav',
+      requestId: 'req-audio-cancel-1'
+    },
+    { fetcher: hangingFetcher as never, ownerKey: 'wc:10' }
+  )
+  // Wrong owner cannot cancel
+  expect(cancelManagedAudioTranscription('req-audio-cancel-1', 'wc:99')).toBe(false)
+  // Matching owner cancels cleanly
+  expect(cancelManagedAudioTranscription('req-audio-cancel-1', 'wc:10')).toBe(true)
+  expect(await p2).toEqual({ status: 'cancelled' })
 })

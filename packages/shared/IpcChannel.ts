@@ -358,7 +358,13 @@ export enum IpcChannel {
 
   // Audio / Voice Input
   Audio_Transcribe = 'audio:transcribe',
+  Audio_Transcribe_Cancel = 'audio:transcribe-cancel',
   Audio_RequestMicrophonePermission = 'audio:request-microphone-permission',
+  Audio_Stream_Start = 'audio:stream-start',
+  Audio_Stream_Chunk = 'audio:stream-chunk',
+  Audio_Stream_Stop = 'audio:stream-stop',
+  Audio_Stream_Cancel = 'audio:stream-cancel',
+  Audio_Stream_Event = 'audio:stream-event',
 
   //Store Sync
   StoreSync_Subscribe = 'store-sync:subscribe',

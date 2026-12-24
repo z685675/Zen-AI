@@ -17,6 +17,7 @@ import type { FileMetadata } from '@renderer/types'
 import { classNames } from '@renderer/utils'
 import { formatQuotedText } from '@renderer/utils/formats'
 import { getSendMessageShortcutLabel, isSendMessageKeyPressed } from '@renderer/utils/input'
+import { commitLiveSpan, renderLiveSpan, type VoiceAnchor } from '@shared/audio'
 import { IpcChannel } from '@shared/IpcChannel'
 import TextArea from 'antd/es/input/TextArea'
 import type { TextAreaRef } from 'antd/lib/input/TextArea'
@@ -88,6 +89,7 @@ export interface InputbarCoreProps {
   enableAttachmentMentionMenu?: boolean
   minimal?: boolean
   sendDisabled?: boolean
+  voiceContextId?: string
 }
 
 /**
@@ -140,7 +142,8 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   enableRootMenuTrigger = true,
   enableAttachmentMentionMenu = false,
   minimal = false,
-  sendDisabled = false
+  sendDisabled = false,
+  voiceContextId
 }) => {
   const config = useMemo(() => getInputbarConfig(scope), [scope])
   const { files, isExpanded } = useInputbarToolsState()
@@ -350,6 +353,40 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
 
   const composing = useRef(false)
   const pendingTranscript = useRef<string[]>([])
+  const effectiveVoiceContextId = voiceContextId ?? scope
+  const voiceContextIdRef = useRef(effectiveVoiceContextId)
+  voiceContextIdRef.current = effectiveVoiceContextId
+  const voiceDraftRevRef = useRef(0)
+  const voiceAnchorRef = useRef<VoiceAnchor | null>(null)
+  const [voiceAnchor, setVoiceAnchor] = useState<VoiceAnchor | null>(null)
+
+  const captureVoiceAnchor = useCallback((): VoiceAnchor => {
+    const textarea = textareaRef.current?.resizableTextArea?.textArea
+    const current = textRef.current
+    const selectionStart = textarea?.selectionStart ?? current.length
+    const selectionEnd = textarea?.selectionEnd ?? selectionStart
+    const selectionDirection =
+      textarea?.selectionDirection === 'backward' || textarea?.selectionDirection === 'forward'
+        ? textarea.selectionDirection
+        : 'none'
+    const anchor: VoiceAnchor = {
+      contextId: voiceContextIdRef.current,
+      draftRevision: ++voiceDraftRevRef.current,
+      originalText: current,
+      selectionStart,
+      selectionEnd,
+      selectionDirection
+    }
+    voiceAnchorRef.current = anchor
+    setVoiceAnchor(anchor)
+    return anchor
+  }, [textareaRef])
+
+  const clearVoiceAnchor = useCallback(() => {
+    voiceAnchorRef.current = null
+    setVoiceAnchor(null)
+  }, [])
+
   const handleVoiceTranscribed = useCallback(
     (transcribed: string) => {
       if (composing.current) {
@@ -357,7 +394,22 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
         return
       }
       const cleaned = transcribed.trim()
+      const anchor = voiceAnchorRef.current
+      clearVoiceAnchor()
       if (!cleaned) return
+
+      if (anchor) {
+        const before = anchor.originalText.slice(0, Math.min(anchor.selectionStart, anchor.originalText.length))
+        const needsLeadingSpace = /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(cleaned)
+        const insertion = needsLeadingSpace ? ` ${cleaned}` : cleaned
+        const commit = commitLiveSpan(anchor, voiceContextIdRef.current, insertion)
+        if (!commit.committed) return
+        mentionCaret.current = { text: commit.nextText, caret: commit.nextCursor }
+        setText(commit.nextText)
+        setTimeoutTimer('voiceResize', () => resizeTextArea(), 0)
+        return
+      }
+
       const textarea = textareaRef.current?.resizableTextArea?.textArea
       const current = textarea ? textarea.value : textRef.current
       const start = textarea ? (textarea.selectionStart ?? current.length) : current.length
@@ -371,7 +423,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       setText(nextText)
       setTimeoutTimer('voiceResize', () => resizeTextArea(), 0)
     },
-    [resizeTextArea, setText, setTimeoutTimer, textareaRef]
+    [clearVoiceAnchor, resizeTextArea, setText, setTimeoutTimer, textareaRef]
   )
 
   const voice = useVoiceRecorder({
@@ -379,17 +431,66 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
     disabled: isTranslating || searching
   })
 
+  const isVoiceActive = Boolean(voice.isActive ?? (voice.status && voice.status !== 'idle'))
+  const voiceConfirmedText = voice.confirmedText ?? ''
+  const voiceInterimText = voice.interimText ?? ''
+  const voicePreservedPartialText = voice.preservedPartialText ?? null
+
+  // Cancel active voice session immediately when topic/session context changes
+  const prevVoiceContextIdRef = useRef(effectiveVoiceContextId)
+  useEffect(() => {
+    if (prevVoiceContextIdRef.current !== effectiveVoiceContextId) {
+      prevVoiceContextIdRef.current = effectiveVoiceContextId
+      if (voiceAnchorRef.current || isVoiceActive) {
+        clearVoiceAnchor()
+        voice.cancelRecording?.()
+      }
+      voice.dismissPreservedPartial?.()
+    }
+  }, [clearVoiceAnchor, effectiveVoiceContextId, isVoiceActive, voice])
+
+  // Clear stale anchor once voice returns to idle
+  useEffect(() => {
+    if (!isVoiceActive && voiceAnchorRef.current) {
+      clearVoiceAnchor()
+    }
+  }, [clearVoiceAnchor, isVoiceActive])
+
+  const handleStartVoice = useCallback(() => {
+    captureVoiceAnchor()
+    void voice.startRecording?.()
+  }, [captureVoiceAnchor, voice])
+
+  const handleCancelVoice = useCallback(() => {
+    clearVoiceAnchor()
+    voice.cancelRecording?.()
+  }, [clearVoiceAnchor, voice])
+
+  const handleToggleVoice = useCallback(() => {
+    if (voice.status === 'idle') {
+      captureVoiceAnchor()
+    }
+    voice.toggleRecording()
+  }, [captureVoiceAnchor, voice])
+
+  const liveSpanRender = useMemo(() => {
+    if (!isVoiceActive || !voiceAnchor) return null
+    return renderLiveSpan(voiceAnchor, voiceConfirmedText, voiceInterimText)
+  }, [isVoiceActive, voiceAnchor, voiceConfirmedText, voiceInterimText])
+
+  const displayedText = liveSpanRender ? liveSpanRender.displayText : text
+
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (
-        (voice.status === 'recording' || voice.status === 'starting') &&
+        isVoiceActive &&
         event.key === 'Escape' &&
         !event.nativeEvent.isComposing &&
         !composing.current
       ) {
         event.preventDefault()
         event.stopPropagation()
-        voice.cancelRecording()
+        handleCancelVoice()
         return
       }
       if (
@@ -402,7 +503,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
         !event.nativeEvent.isComposing
       ) {
         event.preventDefault()
-        if (!event.repeat && !event.nativeEvent.repeat && !composing.current) voice.toggleRecording()
+        if (!event.repeat && !event.nativeEvent.repeat && !composing.current) handleToggleVoice()
         return
       }
       if (attachmentMatches.length && !event.nativeEvent.isComposing) {
@@ -475,6 +576,10 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
 
       const isEnterPressed = event.key === 'Enter' && !event.nativeEvent.isComposing
       if (isEnterPressed) {
+        if (isVoiceActive) {
+          event.preventDefault()
+          return
+        }
         if (isSendMessageKeyPressed(event, sendMessageShortcut) && !isSendDisabled) {
           handleSendMessage()
           event.preventDefault()
@@ -508,12 +613,16 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       isSendDisabled,
       handleSendMessage,
       setFiles,
-      voice
+      voice,
+      isVoiceActive,
+      handleCancelVoice,
+      handleToggleVoice
     ]
   )
 
   const handleTextareaChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      if (isVoiceActive) return
       const newText = e.target.value
       setText(newText)
 
@@ -627,7 +736,8 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       enableAttachmentMentionMenu,
       files.length,
       quickPanel,
-      triggers
+      triggers,
+      isVoiceActive
     ]
   )
 
@@ -851,7 +961,8 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
           )}
           <Textarea
             ref={textareaRef}
-            value={text}
+            value={displayedText}
+            readOnly={isVoiceActive}
             onChange={handleTextareaChange}
             onCompositionStart={() => {
               composing.current = true
@@ -904,31 +1015,53 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             }}
           />
 
+          {isVoiceActive && (voiceConfirmedText || voiceInterimText) && (
+            <VoiceLivePreviewBar aria-live="polite">
+              {voiceConfirmedText && <VoiceConfirmedText>{voiceConfirmedText}</VoiceConfirmedText>}
+              {voiceInterimText && <VoiceInterimText>{voiceInterimText}</VoiceInterimText>}
+            </VoiceLivePreviewBar>
+          )}
+          {!isVoiceActive && voicePreservedPartialText && (
+            <VoiceRecoveryBar role="status">
+              <VoiceRecoveryText>
+                {t('chat.input.voice.incomplete_with_partial')}: “{voicePreservedPartialText}”
+              </VoiceRecoveryText>
+              <VoiceRecoveryActions>
+                <VoiceRecoveryButton type="button" $primary onClick={() => voice.acceptPreservedPartial?.()}>
+                  {t('chat.input.voice.keep_partial')}
+                </VoiceRecoveryButton>
+                <VoiceRecoveryButton type="button" onClick={() => voice.dismissPreservedPartial?.()}>
+                  {t('chat.input.voice.dismiss_partial')}
+                </VoiceRecoveryButton>
+              </VoiceRecoveryActions>
+            </VoiceRecoveryBar>
+          )}
+
           <BottomBar>
             <LeftSection>{leftToolbar}</LeftSection>
             <RightSection>
               {rightToolbar}
-              {(voice.gatewayAvailable || voice.status !== 'idle') && (
+              {(voice.gatewayAvailable || isVoiceActive) && (
                 <VoiceInputButton
                   status={voice.status}
                   elapsedSec={voice.elapsedSec}
                   levels={voice.levels}
                   disabled={isTranslating || searching}
-                  onStart={() => void voice.startRecording()}
-                  onStop={() => void voice.stopAndTranscribe()}
-                  onCancel={voice.cancelRecording}
+                  onStart={handleStartVoice}
+                  onStop={() => void voice.stopAndTranscribe?.()}
+                  onCancel={handleCancelVoice}
                 />
               )}
               <TranslateButton
                 text={text}
-                disabled={isSendDisabled}
+                disabled={isSendDisabled || isVoiceActive}
                 onTranslated={onTranslated}
                 isLoading={isTranslating}
               />
               {(!showStop || allowSendWhileLoading) && (
                 <>
                   <ShortcutHint aria-hidden="true">{shortcut}</ShortcutHint>
-                  <SendMessageButton sendMessage={handleSendMessage} disabled={isSendDisabled} />
+                  <SendMessageButton sendMessage={handleSendMessage} disabled={isSendDisabled || isVoiceActive} />
                 </>
               )}
               {showStop && onPause && <SendMessageButton stop sendMessage={onPause} />}
@@ -1145,4 +1278,78 @@ const ShortcutHint = styled.kbd`
   font-family: var(--code-font-family);
   font-size: 11px;
   white-space: nowrap;
+`
+
+const VoiceLivePreviewBar = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px;
+  margin: 0 18px 4px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--color-background-soft);
+  border: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+  max-height: 64px;
+  overflow-y: auto;
+`
+
+const VoiceConfirmedText = styled.span`
+  color: var(--zen-text-1);
+`
+
+const VoiceInterimText = styled.span`
+  color: var(--zen-text-3);
+  font-style: italic;
+`
+
+const VoiceRecoveryBar = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 18px 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #f59e0b 10%, var(--color-background-soft));
+  border: 1px solid color-mix(in srgb, #f59e0b 35%, transparent);
+  font-size: 12px;
+`
+
+const VoiceRecoveryText = styled.span`
+  color: var(--zen-text-1);
+  flex: 1;
+  min-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+`
+
+const VoiceRecoveryActions = styled.div`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+`
+
+const VoiceRecoveryButton = styled.button<{ $primary?: boolean }>`
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid
+    ${({ $primary }) =>
+      $primary ? 'color-mix(in srgb, var(--zen-accent) 45%, transparent)' : 'var(--color-border)'};
+  background: ${({ $primary }) =>
+    $primary ? 'color-mix(in srgb, var(--zen-accent) 14%, transparent)' : 'transparent'};
+  color: ${({ $primary }) => ($primary ? 'var(--zen-accent)' : 'var(--zen-text-2)')};
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+  &:hover {
+    background: ${({ $primary }) =>
+      $primary ? 'color-mix(in srgb, var(--zen-accent) 22%, transparent)' : 'var(--zen-bg-hover)'};
+  }
 `

@@ -1942,8 +1942,15 @@
       "voice": {
         "cancel": "取消錄音",
         "cancel_tooltip": "取消錄音 (Esc)",
+        "device_busy": "麥克風正被其他應用程式佔用或無法讀取，請檢查裝置狀態",
+        "dismiss_partial": "忽略",
         "empty_result": "未辨識到有效語音內容",
         "failed": "語音轉文字失敗，請重試",
+        "fallback_recording": "錄音中 · 停止後轉寫",
+        "finalizing": "正在收尾...",
+        "incomplete_with_partial": "轉寫未完成，可選擇保留已確認文字",
+        "keep_partial": "保留已確認文字",
+        "listening": "正在聆聽",
         "no_microphone": "未偵測到可用麥克風裝置",
         "not_configured": "目前閘道尚未開啟語音辨識服務",
         "permission_denied": "麥克風權限被拒絕，請在系統設定中允許存取麥克風",
@@ -1951,11 +1958,13 @@
         "start": "語音輸入",
         "start_failed": "無法啟動麥克風錄音",
         "start_tooltip": "語音輸入 (Alt+M)",
+        "starting": "正在啟動麥克風...",
         "stop": "完成並轉寫",
         "stop_tooltip": "停止並轉寫 (Alt+M)",
+        "streaming": "即時辨識中",
         "too_large": "錄音檔案超出閘道大小限制",
         "too_short": "錄音時間太短",
-        "transcribing": "轉寫中..."
+        "transcribing": "正在轉寫..."
       },
       "web_search": {
         "auto_disabled": "[to be translated]:Off: do not use web search",

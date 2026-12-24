@@ -54,6 +54,11 @@ import type { ExternalAppInfo } from '@shared/externalApp/types'
 import type { FilePathCheck } from '@shared/filePathStatus'
 import { IpcChannel } from '@shared/IpcChannel'
 import type {
+  AudioStreamChunkPayload,
+  AudioStreamClientEvent,
+  AudioStreamControlRequest,
+  AudioStreamStartRequest,
+  AudioStreamStartResponse,
   ManagedAudioTranscribeRequest,
   ManagedAudioTranscribeResponse,
   MicrophonePermissionStatus
@@ -714,8 +719,28 @@ const api = {
   audio: {
     transcribe: (input: ManagedAudioTranscribeRequest): Promise<ManagedAudioTranscribeResponse> =>
       ipcRenderer.invoke(IpcChannel.Audio_Transcribe, input),
+    cancelTranscribe: (requestId: string): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.Audio_Transcribe_Cancel, requestId),
     requestMicrophonePermission: (): Promise<MicrophonePermissionStatus> =>
-      ipcRenderer.invoke(IpcChannel.Audio_RequestMicrophonePermission)
+      ipcRenderer.invoke(IpcChannel.Audio_RequestMicrophonePermission),
+    startStream: (input: AudioStreamStartRequest): Promise<AudioStreamStartResponse> =>
+      ipcRenderer.invoke(IpcChannel.Audio_Stream_Start, input),
+    sendStreamChunk: (payload: AudioStreamChunkPayload & { accountRevision?: number }): void => {
+      ipcRenderer.send(IpcChannel.Audio_Stream_Chunk, payload)
+    },
+    stopStream: (input: AudioStreamControlRequest & { accountRevision?: number }): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.Audio_Stream_Stop, input),
+    cancelStream: (input: AudioStreamControlRequest & { accountRevision?: number }): Promise<boolean> =>
+      ipcRenderer.invoke(IpcChannel.Audio_Stream_Cancel, input),
+    onStreamEvent: (callback: (event: AudioStreamClientEvent) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: AudioStreamClientEvent) => {
+        callback(payload)
+      }
+      ipcRenderer.on(IpcChannel.Audio_Stream_Event, listener)
+      return () => {
+        ipcRenderer.removeListener(IpcChannel.Audio_Stream_Event, listener)
+      }
+    }
   },
   webPage: {
     read: (url: string) => ipcRenderer.invoke(IpcChannel.WebPage_Read, url)

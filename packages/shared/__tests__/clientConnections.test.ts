@@ -60,6 +60,8 @@ describe('client connection trust boundaries', () => {
       '/v1/videos/vid_123/content'
     ])
       expect(isRoutableApiRequest('https://zenai.925636.xyz' + path, 'POST')).toBe(true)
+    expect(isRoutableApiRequest('https://zenai.925636.xyz/v1/audio/stream', 'GET')).toBe(true)
+    expect(isRoutableApiRequest('https://zenai.925636.xyz/v1/audio/stream', 'POST')).toBe(false)
     expect(isRoutableApiRequest('https://zenai.925636.xyz.evil.com/v1/models')).toBe(false)
     expect(isRoutableApiRequest('https://download.925636.xyz/v1/models')).toBe(false)
     expect(isRoutableApiRequest('https://zenai.925636.xyz/api/option/')).toBe(false)

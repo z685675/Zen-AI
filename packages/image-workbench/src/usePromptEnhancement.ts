@@ -4,8 +4,10 @@ import {
   selectDefaultVisionModel
 } from '@shared/config/imageCanvas'
 import type { TFunction } from 'i18next'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+
+import type { PromptOperation } from './useWorkbenchVoiceInput'
 
 export const MAX_ENHANCE_PROMPT_RUNES = 4000
 export const MAX_ENHANCE_IMAGE_REFS = 4
@@ -115,6 +117,7 @@ export function usePromptEnhancement({
   contextFingerprint,
   visionCatalog,
   visionCatalogLoaded,
+  opLockRef,
   onApplyPrompt
 }: {
   media: PromptEnhanceMedia
@@ -128,6 +131,7 @@ export function usePromptEnhancement({
   contextFingerprint: string
   visionCatalog: ImageCanvasVisionCatalog
   visionCatalogLoaded: boolean
+  opLockRef?: MutableRefObject<PromptOperation>
   onApplyPrompt: (nextPrompt: string) => void
 }): PromptEnhancementController {
   const { t } = useTranslation()
@@ -201,9 +205,10 @@ export function usePromptEnhancement({
     const current = activeRef.current
     if (!current) return
     activeRef.current = null
+    if (opLockRef?.current === 'enhance') opLockRef.current = 'idle'
     setEnhancing(false)
     void window.imageCanvas?.cancelEnhancePrompt?.(current.requestId)
-  }, [])
+  }, [opLockRef])
 
   const invalidate = useCallback(
     (options?: { clearUndo?: boolean }) => {
@@ -267,6 +272,7 @@ export function usePromptEnhancement({
   const executeEnhance = useCallback(
     async (confirmThirdParty: boolean) => {
       if (!hydrated || activeRef.current) return
+      if (opLockRef && opLockRef.current !== 'idle') return
       setError('')
       setErrorCode('')
       setNotice('')
@@ -315,6 +321,7 @@ export function usePromptEnhancement({
       }
 
       setPendingThirdPartyConfirm(null)
+      if (opLockRef) opLockRef.current = 'enhance'
       const requestId = crypto.randomUUID()
       const snapshot: ActiveEnhanceContext = {
         requestId,
@@ -379,6 +386,7 @@ export function usePromptEnhancement({
       } finally {
         if (activeRef.current?.requestId === snapshot.requestId) {
           activeRef.current = null
+          if (opLockRef?.current === 'enhance') opLockRef.current = 'idle'
           setEnhancing(false)
         }
       }
@@ -395,6 +403,7 @@ export function usePromptEnhancement({
       managedProvider,
       media,
       noEngineAvailable,
+      opLockRef,
       prompt,
       t
     ]

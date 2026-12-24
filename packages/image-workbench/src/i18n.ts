@@ -2,6 +2,33 @@ import i18next from 'i18next'
 import { initReactI18next } from 'react-i18next'
 
 const zh = {
+  voice: {
+    button: '语音',
+    start: '语音输入',
+    startTooltip: '点击开始实时语音输入',
+    starting: '正在启动麦克风…',
+    listening: '正在聆听',
+    streaming: '实时识别中',
+    fallbackRecording: '录音中 · 停止后转写',
+    finalizing: '正在收尾…',
+    transcribing: '正在转写…',
+    stop: '完成录音',
+    stopTooltip: '停止并写入提示词',
+    cancel: '取消录音',
+    cancelTooltip: '取消本次录音 (Esc)',
+    emptyResult: '未识别到有效语音内容',
+    tooShort: '录音时间太短',
+    tooLarge: '录音文件超出大小限制',
+    notConfigured: '当前网关未开启语音识别服务',
+    permissionDenied: '麦克风权限被拒绝，请在系统隐私设置中允许访问麦克风',
+    noMicrophone: '未检测到可用麦克风设备',
+    deviceBusy: '麦克风正被其他应用占用或无法读取',
+    startFailed: '无法启动麦克风录音',
+    failed: '语音转写失败，请重试',
+    incompleteWithPartial: '转写未完成，可选择保留已确认文字',
+    keepPartial: '保留已确认文字',
+    dismissPartial: '忽略'
+  },
   localRoot: '本地导入图片',
   importLocal: '导入本地图直修',
   grid: '并排对比',
@@ -1233,6 +1260,33 @@ const en = {
     vision_network_error: 'Network error during element detection. Check your connection or provider.',
     vision_http: 'Vision API returned HTTP {{status}}. Check key, quota, or model; manual editing still works.',
     http: 'The image API returned HTTP {{status}}. Check the key, quota, parameters and channel logs.'
+  },
+  voice: {
+    button: 'Voice',
+    start: 'Voice input',
+    startTooltip: 'Start realtime voice input',
+    starting: 'Starting microphone…',
+    listening: 'Listening',
+    streaming: 'Live recognizing',
+    fallbackRecording: 'Recording · transcribes on stop',
+    finalizing: 'Finalizing…',
+    transcribing: 'Transcribing…',
+    stop: 'Finish recording',
+    stopTooltip: 'Stop and insert prompt',
+    cancel: 'Cancel recording',
+    cancelTooltip: 'Cancel recording (Esc)',
+    emptyResult: 'No speech detected in the recording',
+    tooShort: 'Recording was too short',
+    tooLarge: 'Recording exceeds the size limit',
+    notConfigured: 'Voice recognition is not enabled on the gateway',
+    permissionDenied: 'Microphone permission denied. Please enable it in system privacy settings',
+    noMicrophone: 'No microphone detected on this device',
+    deviceBusy: 'Microphone is in use by another app or unreadable',
+    startFailed: 'Failed to start microphone recording',
+    failed: 'Voice transcription failed. Please try again',
+    incompleteWithPartial: 'Transcription incomplete. You can keep the confirmed text',
+    keepPartial: 'Keep confirmed text',
+    dismissPartial: 'Dismiss'
   }
 }
 const options = new URLSearchParams(location.hash.slice(1))

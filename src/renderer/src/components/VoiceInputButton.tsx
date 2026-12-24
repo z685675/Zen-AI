@@ -32,24 +32,57 @@ const VoiceInputButton: FC<VoiceInputButtonProps> = ({
 }) => {
   const { t } = useTranslation()
 
-  if (status === 'transcribing') {
+  // 1. Starting microphone (before first audio sample)
+  if (status === 'starting') {
     return (
-      <StatusPill aria-live="polite">
+      <StatusPill role="group" aria-live="polite" aria-label={t('chat.input.voice.starting')}>
         <SpinnerIcon size={13} />
-        <span>{t('chat.input.voice.transcribing')}</span>
+        <span>{t('chat.input.voice.starting')}</span>
+        <Tooltip placement="top" title={t('chat.input.voice.cancel_tooltip')} mouseLeaveDelay={0} arrow>
+          <PillActionButton type="button" aria-label={t('chat.input.voice.cancel')} onClick={onCancel}>
+            <X size={13} />
+          </PillActionButton>
+        </Tooltip>
       </StatusPill>
     )
   }
 
-  if (status === 'recording') {
+  // 5. Finalizing stream or HTTP transcribing (with cancel button)
+  if (status === 'finalizing' || status === 'httpTranscribing') {
+    const label =
+      status === 'finalizing' ? t('chat.input.voice.finalizing') : t('chat.input.voice.transcribing')
     return (
-      <RecordingPill role="group" aria-label={t('chat.input.voice.recording')}>
-        <PulseDot />
+      <StatusPill role="group" aria-live="polite" aria-label={label}>
+        <SpinnerIcon size={13} />
+        <span>{label}</span>
+        <Tooltip placement="top" title={t('chat.input.voice.cancel_tooltip')} mouseLeaveDelay={0} arrow>
+          <PillActionButton type="button" aria-label={t('chat.input.voice.cancel')} onClick={onCancel}>
+            <X size={13} />
+          </PillActionButton>
+        </Tooltip>
+      </StatusPill>
+    )
+  }
+
+  // 2/3/4. Active capture states: capturing (listening), streaming (live ASR), fallbackRecording (batch after stop)
+  if (status === 'capturing' || status === 'streaming' || status === 'fallbackRecording') {
+    const isStreaming = status === 'streaming'
+    const modeLabel =
+      status === 'streaming'
+        ? t('chat.input.voice.streaming')
+        : status === 'fallbackRecording'
+          ? t('chat.input.voice.fallback_recording')
+          : t('chat.input.voice.listening')
+
+    return (
+      <RecordingPill $streaming={isStreaming} role="group" aria-label={modeLabel}>
+        <PulseDot $streaming={isStreaming} />
         <Waveform aria-hidden="true">
           {levels.map((level, index) => (
-            <WaveBar key={index} style={{ transform: `scaleY(${level})` }} />
+            <WaveBar key={index} $streaming={isStreaming} style={{ transform: `scaleY(${level})` }} />
           ))}
         </Waveform>
+        <ModeLabel>{modeLabel}</ModeLabel>
         <TimerText>{formatDuration(elapsedSec)}</TimerText>
         <Tooltip placement="top" title={t('chat.input.voice.cancel_tooltip')} mouseLeaveDelay={0} arrow>
           <PillActionButton type="button" aria-label={t('chat.input.voice.cancel')} onClick={onCancel}>
@@ -69,7 +102,7 @@ const VoiceInputButton: FC<VoiceInputButtonProps> = ({
     <Tooltip placement="top" title={t('chat.input.voice.start_tooltip')} mouseLeaveDelay={0} arrow>
       <ToolbarButton
         onClick={onStart}
-        disabled={disabled || status === 'starting'}
+        disabled={disabled || status === 'cancelling'}
         type="button"
         aria-label={t('chat.input.voice.start')}>
         <Mic size={17} />
@@ -129,15 +162,22 @@ const ToolbarButton = styled.button`
   }
 `
 
-const RecordingPill = styled.div`
+const RecordingPill = styled.div<{ $streaming?: boolean }>`
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 30px;
   padding: 0 5px 0 9px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, #ef4444 35%, transparent);
-  background: color-mix(in srgb, #ef4444 10%, var(--color-background));
+  border: 1px solid
+    ${({ $streaming }) =>
+      $streaming
+        ? 'color-mix(in srgb, #10b981 40%, transparent)'
+        : 'color-mix(in srgb, #ef4444 35%, transparent)'};
+  background: ${({ $streaming }) =>
+    $streaming
+      ? 'color-mix(in srgb, #10b981 10%, var(--color-background))'
+      : 'color-mix(in srgb, #ef4444 10%, var(--color-background))'};
   color: var(--color-text-1);
 `
 
@@ -146,7 +186,7 @@ const StatusPill = styled.div`
   align-items: center;
   gap: 6px;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 5px 0 10px;
   border-radius: 999px;
   border: 1px solid var(--color-border);
   background: var(--color-background-soft);
@@ -155,11 +195,17 @@ const StatusPill = styled.div`
   white-space: nowrap;
 `
 
-const PulseDot = styled.span`
+const ModeLabel = styled.span`
+  font-size: 11px;
+  color: var(--color-text-2);
+  white-space: nowrap;
+`
+
+const PulseDot = styled.span<{ $streaming?: boolean }>`
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #ef4444;
+  background: ${({ $streaming }) => ($streaming ? '#10b981' : '#ef4444')};
   animation: ${pulse} 1.2s ease-in-out infinite;
   flex-shrink: 0;
 `
@@ -171,11 +217,11 @@ const Waveform = styled.span`
   height: 14px;
 `
 
-const WaveBar = styled.span`
+const WaveBar = styled.span<{ $streaming?: boolean }>`
   width: 2.5px;
   height: 14px;
   border-radius: 2px;
-  background: #ef4444;
+  background: ${({ $streaming }) => ($streaming ? '#10b981' : '#ef4444')};
   transform-origin: center;
   transition: transform 80ms linear;
 `
@@ -200,7 +246,9 @@ const PillActionButton = styled.button`
   color: var(--color-text-2);
   cursor: pointer;
   padding: 0;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
   &:hover {
     background: color-mix(in srgb, var(--color-text-1) 10%, transparent);
     color: var(--color-text-1);

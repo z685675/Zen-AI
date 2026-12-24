@@ -883,4 +883,34 @@ describe('independent business failure confirmation', () => {
     await s.router.fetch(enhanceUrl, { method: 'GET' }, s.send)
     expect(s.send.mock.calls[2][0]).toBe(enhanceUrl)
   })
+
+  it('resolves wss:// managed WebSocket route for audio-stream and isolates health score on gateway_http vs network_error', async () => {
+    const s = setup()
+
+    // 1. Resolves healthy direct origin as wss://{host}/v1/audio/stream
+    const route1 = await s.router.resolveWebSocketRoute('audio-stream')
+    expect(route1.url).toBe('wss://47.103.91.113/v1/audio/stream')
+    expect(route1.routeId).toBe('nas-direct')
+    expect(route1.policyVersion).toBe(2)
+
+    // 2. Reporting gateway_http (401/403/429/disabled) must NOT penalize route health
+    s.router.reportWebSocketOutcome(route1, 'gateway_http')
+    const route2 = await s.router.resolveWebSocketRoute('audio-stream')
+    expect(route2.url).toBe('wss://47.103.91.113/v1/audio/stream')
+    expect(s.check).toHaveBeenCalledOnce()
+
+    // 3. Reporting upgraded refreshes health lease
+    s.router.reportWebSocketOutcome(route2, 'upgraded')
+
+    // 4. Reporting network_error with a STALE successEpoch is ignored
+    s.router.reportWebSocketOutcome(route1, 'network_error')
+    const route3 = await s.router.resolveWebSocketRoute('audio-stream')
+    expect(route3.url).toBe('wss://47.103.91.113/v1/audio/stream')
+
+    // 5. Reporting network_error with CURRENT epoch/successEpoch marks direct unhealthy -> next resolves to CF fallback
+    s.router.reportWebSocketOutcome(route3, 'network_error')
+    const route4 = await s.router.resolveWebSocketRoute('audio-stream')
+    expect(route4.url).toBe('wss://zenai.925636.xyz/v1/audio/stream')
+    expect(route4.routeId).toBe('cloudflare')
+  })
 })

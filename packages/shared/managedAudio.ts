@@ -1,3 +1,5 @@
+import type { NormalizedSentence } from './audio/transcriptReducer'
+
 export type ManagedAudioTranscribeRequest = Readonly<{
   baseURL: string
   apiKey: string
@@ -5,6 +7,7 @@ export type ManagedAudioTranscribeRequest = Readonly<{
   mimeType: string
   filename?: string
   language?: string
+  requestId?: string
 }>
 
 export type ManagedAudioTranscribeResponse =
@@ -16,8 +19,92 @@ export type ManagedAudioTranscribeResponse =
       language?: string
     }>
   | Readonly<{
-      status: 'disabled' | 'not_configured' | 'too_large' | 'invalid' | 'unavailable'
+      status: 'disabled' | 'not_configured' | 'too_large' | 'invalid' | 'unavailable' | 'cancelled'
       message?: string
     }>
 
 export type MicrophonePermissionStatus = 'granted' | 'denied' | 'restricted' | 'not-determined'
+
+export type AudioCapabilities = Readonly<{
+  streamingEnabled?: boolean
+  maxDurationSeconds?: number
+  maxBatchBytes?: number
+}>
+
+export type AudioStreamStartRequest = Readonly<{
+  sessionId: string
+  baseURL: string
+  apiKey: string
+  language?: string
+  accountRevision?: number
+}>
+
+export type AudioStreamStartResponse =
+  | Readonly<{
+      ok: true
+      sessionId: string
+    }>
+  | Readonly<{
+      ok: false
+      code:
+        | 'invalid_request'
+        | 'unauthorized'
+        | 'audio_stream_disabled'
+        | 'audio_stream_not_configured'
+        | 'rate_limit_exceeded'
+        | 'audio_stream_unavailable'
+        | 'audio_stream_failed'
+      message?: string
+      cacheUnavailable?: boolean
+    }>
+
+export type AudioStreamChunkPayload = Readonly<{
+  sessionId: string
+  seq: number
+  pcm: Uint8Array
+  accountRevision?: number
+}>
+
+export type AudioStreamControlRequest = Readonly<{
+  sessionId: string
+  accountRevision?: number
+}>
+
+export type AudioStreamClientEvent =
+  | Readonly<{
+      sessionId: string
+      type: 'ready'
+      maxDurationSeconds: number
+    }>
+  | Readonly<{
+      sessionId: string
+      type: 'ack'
+      ackedSeq: number
+    }>
+  | Readonly<{
+      sessionId: string
+      type: 'partial' | 'final'
+      sentence: NormalizedSentence
+    }>
+  | Readonly<{
+      sessionId: string
+      type: 'done'
+      text: string
+      complete: boolean
+      durationMs: number
+    }>
+  | Readonly<{
+      sessionId: string
+      type: 'error'
+      code: string
+      message?: string
+      httpStatus?: number
+      cacheUnavailable?: boolean
+      fallbackEligible: boolean
+    }>
+  | Readonly<{
+      sessionId: string
+      type: 'closed'
+      code?: number
+      reason?: string
+    }>

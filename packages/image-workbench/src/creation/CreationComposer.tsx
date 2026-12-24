@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next'
 import type { WorkbenchDraft } from '../draft'
 import { dimensionKey, orderedImageDimensions } from '../imageDimensions'
 import type { PromptEnhancementController } from '../usePromptEnhancement'
+import type { WorkbenchVoiceController } from '../useWorkbenchVoiceInput'
+import { WorkbenchVoiceButton, WorkbenchVoiceStatusBars } from '../WorkbenchVoiceControls'
 import { FieldSelect } from './FieldSelect'
 import { RatioResolutionPicker } from './RatioResolutionPicker'
 
@@ -32,6 +34,7 @@ type Props = {
   onClearReferences?: () => void
   onReferencesModified?: () => void
   enhancement?: PromptEnhancementController
+  voice?: WorkbenchVoiceController
 }
 export function CreationComposer({
   draft,
@@ -56,7 +59,8 @@ export function CreationComposer({
   onRestoreLastSubmitted,
   onClearReferences,
   onReferencesModified,
-  enhancement
+  enhancement,
+  voice
 }: Props) {
   const { t } = useTranslation()
   const [comparisonOpen, setComparisonOpen] = useState(false)
@@ -186,9 +190,16 @@ export function CreationComposer({
         <div className="prompt-header">
           <label htmlFor="image-prompt">{t('prompt')}</label>
           <div className="prompt-header-actions">
+            {voice && (
+              <WorkbenchVoiceButton
+                voice={voice}
+                disabled={!hydrated || submitting || readingImages || Boolean(enhancement?.enhancing)}
+                getTextarea={() => promptInput.current}
+              />
+            )}
             {enhancement && (
               <>
-                {enhancement.canUndo && !enhancement.enhancing && (
+                {enhancement.canUndo && !enhancement.enhancing && !voice?.isActive && (
                   <button type="button" className="prompt-undo-btn" onClick={enhancement.undo}>
                     {t('promptEnhance.undoButton')}
                   </button>
@@ -205,7 +216,7 @@ export function CreationComposer({
                   <button
                     type="button"
                     className="prompt-enhance-btn"
-                    disabled={!enhancement.canEnhance}
+                    disabled={!enhancement.canEnhance || Boolean(voice?.isActive)}
                     title={enhancement.unavailableHint || undefined}
                     onClick={enhancement.trigger}>
                     {enhancement.buttonLabel}
@@ -278,23 +289,30 @@ export function CreationComposer({
             )}
           </>
         )}
+        {voice && <WorkbenchVoiceStatusBars voice={voice} />}
         <textarea
           id="image-prompt"
           ref={promptInput}
           className={enhancement?.justEnhanced ? 'prompt-just-enhanced' : undefined}
-          value={draft.prompt}
+          value={voice ? voice.displayValue(draft.prompt) : draft.prompt}
           disabled={!hydrated}
-          readOnly={Boolean(enhancement?.enhancing)}
+          readOnly={Boolean(enhancement?.enhancing || voice?.isActive)}
           maxLength={32000}
           placeholder={t('promptPlaceholder')}
           onChange={(event) => {
-            if (enhancement?.enhancing) return
+            if (enhancement?.enhancing || voice?.isActive) return
             enhancement?.onManualPromptEdit()
             setDraft((current) => ({ ...current, prompt: event.target.value }))
           }}
           onKeyDown={(event) => {
+            if (voice?.isActive && event.key === 'Escape') {
+              event.preventDefault()
+              voice.cancel()
+              return
+            }
             if (
               !enhancement?.enhancing &&
+              !voice?.isActive &&
               (event.ctrlKey || event.metaKey) &&
               event.key === 'Enter' &&
               !event.nativeEvent.isComposing &&

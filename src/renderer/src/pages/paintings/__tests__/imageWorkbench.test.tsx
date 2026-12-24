@@ -2520,12 +2520,137 @@ describe('prompt enhancement and image-to-prompt workflows', () => {
     await waitFor(() => expect(enhancePrompt).toHaveBeenCalledTimes(2))
     expect(enhancePrompt.mock.calls[1][0].images).toBeUndefined()
 
-    // 3. Historical read-only PromptEditorModal does NOT render enhance controls
+    // 3. Historical read-only PromptEditorModal does NOT render enhance controls or voice controls
     fireEvent.click(screen.getByRole('button', { name: /Recent videos/i }))
     fireEvent.click(screen.getByRole('button', { name: /Long historical prompt/i }))
     const viewBtn = await screen.findByRole('button', { name: 'View full prompt' })
     fireEvent.click(viewBtn)
     const roDialog = await screen.findByRole('dialog', { hidden: true })
     expect(within(roDialog).queryByRole('button', { name: '✨ Enhance' })).toBeNull()
+    expect(within(roDialog).queryByRole('button', { name: 'Voice input' })).toBeNull()
+  })
+
+  it('supports workbench realtime voice streaming, Live Span zero-partial-draft-write, synchronous opLock mutex, modal voice without reopen, and non-blocking flush cancel', async () => {
+    const bridge = window.imageCanvas!
+    let streamListener: ((ev: any) => void) | null = null
+    const startAudioStream = vi.fn(async (req: { sessionId: string }) => ({ ok: true as const, sessionId: req.sessionId }))
+    const sendAudioStreamChunk = vi.fn()
+    const stopAudioStream = vi.fn(async () => true)
+    const cancelAudioStream = vi.fn(async () => true)
+    const onAudioStreamEvent = vi.fn((cb: (ev: any) => void) => {
+      streamListener = cb
+      return () => {
+        if (streamListener === cb) streamListener = null
+      }
+    })
+    const enhancePrompt = vi.fn(async () => ({
+      requestId: 'enh-1',
+      prompt: 'Enhanced prompt',
+      mode: 'text2img' as const,
+      providerId: 'zen',
+      modelId: 'qwen3-vl-plus',
+      managed: true,
+      durationMs: 10
+    }))
+
+    let audioProcessHandler: ((event: { inputBuffer: { getChannelData: (ch: number) => Float32Array } }) => void) | null =
+      null
+    const stopTrack = vi.fn()
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] }))
+      }
+    })
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        sampleRate = 16000
+        state = 'running'
+        close = vi.fn(async () => undefined)
+        resume = vi.fn(async () => undefined)
+        createMediaStreamSource = () => ({ connect: vi.fn(), disconnect: vi.fn() })
+        createGain = () => ({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() })
+        createScriptProcessor = () => ({
+          set onaudioprocess(fn: typeof audioProcessHandler) {
+            audioProcessHandler = fn
+          },
+          get onaudioprocess() {
+            return audioProcessHandler
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn()
+        })
+      }
+    )
+
+    let flushCallback: (() => Promise<void>) | null = null
+    bridge.flush = vi.fn((cb) => {
+      flushCallback = cb
+      return () => {}
+    })
+    bridge.audioCapabilities = vi.fn(async () => ({ streamingEnabled: true, maxDurationSeconds: 60 }))
+    bridge.requestMicrophonePermission = vi.fn(async () => 'granted' as const)
+    bridge.startAudioStream = startAudioStream
+    bridge.sendAudioStreamChunk = sendAudioStreamChunk
+    bridge.stopAudioStream = stopAudioStream
+    bridge.cancelAudioStream = cancelAudioStream
+    bridge.onAudioStreamEvent = onAudioStreamEvent
+    bridge.enhancePrompt = enhancePrompt
+    bridge.visionCatalog = vi.fn(async () => [
+      { id: 'zen', name: 'Zen', managed: true, visionModels: [{ id: 'qwen3-vl-plus', name: 'Qwen', protocol: 'chat' }] }
+    ])
+
+    render(<Workbench />)
+    const promptArea = (await screen.findByLabelText('Prompt')) as HTMLTextAreaElement
+    await waitFor(() => expect(promptArea).not.toBeDisabled())
+    fireEvent.change(promptArea, { target: { value: 'Prefix ' } })
+    promptArea.setSelectionRange(7, 7)
+
+    // 1. Click Voice input -> acquires synchronous opLockRef='voice'; clicking Enhance immediately MUST be blocked
+    const voiceBtn = await screen.findByRole('button', { name: 'Voice input' })
+    const enhanceBtn = screen.getByRole('button', { name: '✨ Enhance' })
+    fireEvent.click(voiceBtn)
+    fireEvent.click(enhanceBtn)
+    expect(enhancePrompt).not.toHaveBeenCalled()
+
+    await waitFor(() => expect(startAudioStream).toHaveBeenCalledOnce())
+    const sid = startAudioStream.mock.calls[0][0].sessionId
+
+    // Emit first audio sample + ready + partial -> textarea overlays live span without writing partial to draft
+    act(() => {
+      audioProcessHandler?.({ inputBuffer: { getChannelData: () => new Float32Array(1600).fill(0.2) } })
+      streamListener?.({ sessionId: sid, type: 'ready', maxDurationSeconds: 60 })
+      streamListener?.({
+        sessionId: sid,
+        type: 'partial',
+        sentence: { sentence_id: 1, revision: 1, text: 'cinematic cat', is_final: false }
+      })
+    })
+    await waitFor(() => expect(promptArea.value).toBe('Prefix cinematic cat'))
+    expect(promptArea.readOnly).toBe(true)
+
+    // 2. Complete via done -> commits once into draft
+    act(() => {
+      streamListener?.({ sessionId: sid, type: 'done', text: 'cinematic orange cat', complete: true, durationMs: 500 })
+    })
+    await waitFor(() => expect(promptArea.value).toBe('Prefix cinematic orange cat'))
+    expect(promptArea.readOnly).toBe(false)
+
+    // 3. Open non-read-only PromptEditorModal, start voice inside modal, verify showModal is NOT re-invoked
+    fireEvent.click(screen.getByRole('button', { name: /Expand/i }))
+    const dialog = (await screen.findByRole('dialog', { hidden: true })) as HTMLDialogElement
+    const showModalSpy = vi.spyOn(dialog, 'showModal')
+    const modalVoiceBtn = within(dialog).getByRole('button', { name: 'Voice input', hidden: true })
+    fireEvent.click(modalVoiceBtn)
+    await waitFor(() => expect(startAudioStream).toHaveBeenCalledTimes(2))
+    expect(showModalSpy).not.toHaveBeenCalled()
+
+    // 4. Flush cancels active voice synchronously without blocking
+    expect(flushCallback).not.toBeNull()
+    await act(async () => {
+      await flushCallback!()
+    })
+    expect(cancelAudioStream).toHaveBeenCalled()
+    expect(stopTrack).toHaveBeenCalled()
   })
 })

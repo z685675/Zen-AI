@@ -1,3 +1,13 @@
+import type {
+  AudioCapabilities,
+  AudioStreamChunkPayload,
+  AudioStreamClientEvent,
+  AudioStreamControlRequest,
+  AudioStreamStartResponse,
+  ManagedAudioTranscribeResponse,
+  MicrophonePermissionStatus
+} from '../managedAudio'
+
 export interface ImageViewBounds {
   x: number
   y: number
@@ -353,6 +363,17 @@ export type ImageCanvasModelConfiguration = {
 // Items retain the individual requests, but pagination and total count whole
 // submissions. All members of a batch are included together in one page.
 export type ImageCanvasHistoryPage = { items: ImageCanvasTask[]; total: number; nextCursor?: string }
+export type ImageCanvasAudioStartRequest = Readonly<{
+  sessionId: string
+  language?: string
+}>
+export type ImageCanvasAudioTranscribeRequest = Readonly<{
+  audioBase64: string
+  mimeType: string
+  filename?: string
+  language?: string
+  requestId?: string
+}>
 export type ImageCanvasBridge = {
   catalog: () => Promise<ImageCanvasCatalog>
   visionCatalog?: () => Promise<ImageCanvasVisionCatalog>
@@ -360,6 +381,15 @@ export type ImageCanvasBridge = {
   cancelAnalyzeElements?: (requestId?: string) => Promise<void>
   enhancePrompt?: (input: ImagePromptEnhanceRequest) => Promise<ImagePromptEnhanceResult>
   cancelEnhancePrompt?: (requestId: string) => Promise<void>
+  audioCapabilities?: () => Promise<AudioCapabilities>
+  requestMicrophonePermission?: () => Promise<MicrophonePermissionStatus>
+  startAudioStream?: (input: ImageCanvasAudioStartRequest) => Promise<AudioStreamStartResponse>
+  sendAudioStreamChunk?: (payload: AudioStreamChunkPayload) => void
+  stopAudioStream?: (payload: AudioStreamControlRequest) => Promise<boolean>
+  cancelAudioStream?: (payload: AudioStreamControlRequest) => Promise<boolean>
+  onAudioStreamEvent?: (callback: (event: AudioStreamClientEvent) => void) => () => void
+  transcribeAudio?: (input: ImageCanvasAudioTranscribeRequest) => Promise<ManagedAudioTranscribeResponse>
+  cancelTranscribeAudio?: (requestId: string) => Promise<boolean>
   submit: (input: ImageCanvasRequest) => Promise<ImageCanvasTask>
   submitBatch?: (inputs: ImageCanvasRequest[]) => Promise<ImageCanvasTask[]>
   task: (id: string) => Promise<ImageCanvasTask | undefined>
@@ -398,6 +428,15 @@ export const imageCanvasChannels = {
   cancelAnalyzeElements: 'image-canvas:cancel-analyze-elements',
   enhancePrompt: 'image-canvas:enhance-prompt',
   cancelEnhancePrompt: 'image-canvas:cancel-enhance-prompt',
+  audioCapabilities: 'image-canvas:audio-capabilities',
+  audioRequestMicPermission: 'image-canvas:audio-request-mic-permission',
+  audioStreamStart: 'image-canvas:audio-stream-start',
+  audioStreamChunk: 'image-canvas:audio-stream-chunk',
+  audioStreamStop: 'image-canvas:audio-stream-stop',
+  audioStreamCancel: 'image-canvas:audio-stream-cancel',
+  audioStreamEvent: 'image-canvas:audio-stream-event',
+  audioTranscribe: 'image-canvas:audio-transcribe',
+  audioTranscribeCancel: 'image-canvas:audio-transcribe-cancel',
   submit: 'image-canvas:submit',
   submitBatch: 'image-canvas:submit-batch',
   task: 'image-canvas:task',

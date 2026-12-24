@@ -801,6 +801,7 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
   return (
     <InputbarCore
       scope={TopicType.Session}
+      voiceContextId={`${agentId}:${sessionId}`}
       text={text}
       onTextChange={setText}
       textareaRef={textareaRef}

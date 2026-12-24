@@ -1942,8 +1942,15 @@
       "voice": {
         "cancel": "取消录音",
         "cancel_tooltip": "取消录音 (Esc)",
+        "device_busy": "麦克风正被其他应用占用或无法读取，请检查设备状态",
+        "dismiss_partial": "忽略",
         "empty_result": "未识别到有效语音内容",
         "failed": "语音转文字失败，请重试",
+        "fallback_recording": "录音中 · 停止后转写",
+        "finalizing": "正在收尾...",
+        "incomplete_with_partial": "转写未完成，可选择保留已确认文字",
+        "keep_partial": "保留已确认文字",
+        "listening": "正在聆听",
         "no_microphone": "未检测到可用麦克风设备",
         "not_configured": "当前网关未开启语音识别服务",
         "permission_denied": "麦克风权限被拒绝，请在系统设置中允许访问麦克风",
@@ -1951,11 +1958,13 @@
         "start": "语音输入",
         "start_failed": "无法启动麦克风录音",
         "start_tooltip": "语音输入 (Alt+M)",
+        "starting": "正在启动麦克风...",
         "stop": "完成并转写",
         "stop_tooltip": "停止并转写 (Alt+M)",
+        "streaming": "实时识别中",
         "too_large": "录音文件超出网关大小限制",
         "too_short": "录音时间太短",
-        "transcribing": "转写中..."
+        "transcribing": "正在转写..."
       },
       "web_search": {
         "auto_disabled": "已关闭：不使用网络搜索",

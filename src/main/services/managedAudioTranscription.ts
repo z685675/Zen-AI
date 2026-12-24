@@ -8,6 +8,7 @@ import { readAudioResponse } from './readAudioResponse'
 const MAX_AUDIO_BINARY_BYTES = 25 * 1024 * 1024
 const MAX_AUDIO_BASE64_LENGTH = Math.ceil((MAX_AUDIO_BINARY_BYTES * 4) / 3) + 16
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+const TRANSCRIBE_TIMEOUT_MS = 130_000
 
 const ALLOWED_MIME_TYPES = new Set([
   'audio/wav',
@@ -42,9 +43,33 @@ const requestSchema = z
       .toLowerCase()
       .refine((v) => ALLOWED_MIME_TYPES.has(v.split(';')[0].trim())),
     filename: z.string().trim().min(1).max(128).optional(),
-    language: z.string().trim().min(1).max(16).optional()
+    language: z.string().trim().min(1).max(16).optional(),
+    requestId: z.string().trim().min(1).max(128).optional()
   })
   .strict()
+
+export interface TranscribeManagedAudioOptions {
+  readonly fetcher?: typeof managedApiFetch
+  readonly signal?: AbortSignal
+  readonly ownerKey?: string
+}
+
+interface TrackedTranscribeRequest {
+  readonly controller: AbortController
+  readonly ownerKey: string
+}
+
+const activeTranscribeRequests = new Map<string, TrackedTranscribeRequest>()
+
+export function cancelManagedAudioTranscription(requestId: string, ownerKey?: string): boolean {
+  if (!requestId) return false
+  const entry = activeTranscribeRequests.get(requestId)
+  if (!entry) return false
+  if (ownerKey !== undefined && entry.ownerKey !== ownerKey) return false
+  activeTranscribeRequests.delete(requestId)
+  entry.controller.abort(new DOMException('Audio transcription cancelled', 'AbortError'))
+  return true
+}
 
 function sanitizeErrorMessage(raw: string, apiKey: string): string {
   const clean = raw.replace(/\s+/g, ' ').trim().slice(0, 240)
@@ -54,8 +79,17 @@ function sanitizeErrorMessage(raw: string, apiKey: string): string {
 
 export async function transcribeManagedAudio(
   input: unknown,
-  fetcher: typeof managedApiFetch = managedApiFetch
+  fetcherOrOptions: typeof managedApiFetch | TranscribeManagedAudioOptions = managedApiFetch
 ): Promise<ManagedAudioTranscribeResponse> {
+  const options: TranscribeManagedAudioOptions =
+    typeof fetcherOrOptions === 'function' ? { fetcher: fetcherOrOptions } : fetcherOrOptions
+  const fetcher = options.fetcher ?? managedApiFetch
+  const externalSignal = options.signal
+
+  if (externalSignal?.aborted) {
+    return { status: 'cancelled' }
+  }
+
   const parsed = requestSchema.safeParse(input)
   if (!parsed.success) {
     return { status: 'invalid' }
@@ -88,6 +122,21 @@ export async function transcribeManagedAudio(
     form.append('language', req.language)
   }
 
+  const requestController = new AbortController()
+  const signals: AbortSignal[] = [AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS), requestController.signal]
+  if (externalSignal) {
+    signals.push(externalSignal)
+  }
+  const combinedSignal = AbortSignal.any(signals)
+
+  const trackedId = req.requestId
+  if (trackedId) {
+    activeTranscribeRequests.set(trackedId, {
+      controller: requestController,
+      ownerKey: options.ownerKey ?? ''
+    })
+  }
+
   try {
     const response = await fetcher(endpoint.href, {
       method: 'POST',
@@ -96,12 +145,16 @@ export async function transcribeManagedAudio(
         Accept: 'application/json'
       },
       body: form,
-      signal: AbortSignal.timeout(130_000),
+      signal: combinedSignal,
       redirect: 'error',
       credentials: 'omit'
     })
 
     const rawText = await readAudioResponse(response, MAX_RESPONSE_BYTES)
+    if (requestController.signal.aborted || externalSignal?.aborted) {
+      return { status: 'cancelled' }
+    }
+
     let payload: Record<string, unknown> | undefined
     try {
       payload = JSON.parse(rawText) as Record<string, unknown>
@@ -131,7 +184,17 @@ export async function transcribeManagedAudio(
     const language = typeof payload?.language === 'string' ? payload.language : undefined
     return { status: 'ok', text, model, duration, language }
   } catch (error) {
+    if (requestController.signal.aborted || externalSignal?.aborted) {
+      return { status: 'cancelled' }
+    }
     const message = error instanceof Error ? sanitizeErrorMessage(error.message, req.apiKey) : undefined
     return { status: 'unavailable', message }
+  } finally {
+    if (trackedId) {
+      const current = activeTranscribeRequests.get(trackedId)
+      if (current?.controller === requestController) {
+        activeTranscribeRequests.delete(trackedId)
+      }
+    }
   }
 }

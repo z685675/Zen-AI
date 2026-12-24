@@ -1353,3 +1353,151 @@ textarea.prompt-just-enhanced {
   margin: 0;
   font-size: 13px;
 }
+
+/* Workbench Realtime Voice Controls (compatible across all 4 themes) */
+.prompt-voice-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, var(--surface));
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.prompt-voice-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.prompt-voice-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.voice-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 6px 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, var(--surface));
+  color: var(--text);
+}
+.voice-pill-recording {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+}
+.voice-pill-recording.streaming {
+  border-color: color-mix(in srgb, #10b981 45%, transparent);
+  background: color-mix(in srgb, #10b981 12%, var(--surface));
+}
+.voice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  animation: voice-pulse 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+.voice-pill-recording.streaming .voice-dot {
+  background: #10b981;
+}
+.voice-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: voice-spin 0.9s linear infinite;
+  flex-shrink: 0;
+}
+.voice-mode-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+.voice-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  min-width: 26px;
+  text-align: center;
+}
+.voice-pill-icon,
+.voice-pill-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  padding: 0;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.voice-pill-icon {
+  background: transparent;
+  color: var(--muted);
+}
+.voice-pill-icon:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+.voice-pill-stop {
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 9px;
+}
+
+.voice-live-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, var(--surface));
+  font-size: 12px;
+  line-height: 1.45;
+  max-height: 60px;
+  overflow-y: auto;
+}
+.voice-live-confirmed {
+  color: var(--text);
+}
+.voice-live-interim {
+  color: var(--muted);
+  font-style: italic;
+}
+
+@keyframes voice-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+@keyframes voice-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-dot,
+  .voice-spinner {
+    animation: none;
+  }
+}

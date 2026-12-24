@@ -84,7 +84,8 @@ import { ImageCanvasService } from './services/ImageCanvasService'
 import KnowledgeService from './services/KnowledgeService'
 import { lanTransferClientService } from './services/lanTransfer'
 import { localTransferService } from './services/LocalTransferService'
-import { transcribeManagedAudio } from './services/managedAudioTranscription'
+import { managedAudioStreamManager, type StreamOwner } from './services/managedAudioStream'
+import { cancelManagedAudioTranscription, transcribeManagedAudio } from './services/managedAudioTranscription'
 import mcpService from './services/MCPService'
 import { registerLegacyMemoryIpc } from './services/memory/legacyMemoryIpc'
 import { refreshModelAvailability } from './services/ModelAvailabilityService'
@@ -178,8 +179,10 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
     if (!window) throw new Error('Main window does not exist or has been destroyed')
     return window
   }
-  const isMainFrame = (event: Electron.IpcMainInvokeEvent, window: BrowserWindow | null) =>
-    !!window && event.sender === window.webContents && event.senderFrame === event.sender.mainFrame
+  const isMainFrame = (
+    event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent,
+    window: BrowserWindow | null
+  ) => !!window && event.sender === window.webContents && event.senderFrame === event.sender.mainFrame
 
   registerModelTransportIpc()
   const pairingSender = (event: Electron.IpcMainInvokeEvent) => {
@@ -1148,7 +1151,62 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   })
   ipcMain.handle(IpcChannel.Audio_Transcribe, (event, input: unknown) => {
     if (!isMainFrame(event, getMainWindow())) return { status: 'invalid' }
-    return transcribeManagedAudio(input)
+    return transcribeManagedAudio(input, { ownerKey: `wc:${event.sender.id}` })
+  })
+  ipcMain.handle(IpcChannel.Audio_Transcribe_Cancel, (event, requestId: unknown) => {
+    if (!isMainFrame(event, getMainWindow()) || typeof requestId !== 'string' || !requestId) return false
+    return cancelManagedAudioTranscription(requestId, `wc:${event.sender.id}`)
+  })
+  ipcMain.handle(IpcChannel.Audio_Stream_Start, (event, input: unknown) => {
+    if (!isMainFrame(event, getMainWindow())) {
+      return { ok: false, code: 'invalid_request', message: 'Invalid audio stream sender' }
+    }
+    managedAudioStreamManager.attachWebContentsLifecycle(event.sender)
+    const frameGeneration = managedAudioStreamManager.getFrameGeneration(event.sender.id)
+    return managedAudioStreamManager.start(
+      input,
+      { webContentsId: event.sender.id, frameGeneration },
+      (streamEvent) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send(IpcChannel.Audio_Stream_Event, streamEvent)
+        }
+      }
+    )
+  })
+  ipcMain.on(IpcChannel.Audio_Stream_Chunk, (event, payload: unknown) => {
+    if (!isMainFrame(event, getMainWindow())) return
+    if (!payload || typeof payload !== 'object') return
+    const raw = payload as { sessionId?: unknown; accountRevision?: unknown }
+    if (typeof raw.sessionId !== 'string') return
+    const owner: StreamOwner = {
+      sessionId: raw.sessionId,
+      webContentsId: event.sender.id,
+      frameGeneration: managedAudioStreamManager.getFrameGeneration(event.sender.id),
+      accountRevision: typeof raw.accountRevision === 'number' ? raw.accountRevision : 0
+    }
+    managedAudioStreamManager.sendChunk(payload, owner)
+  })
+  ipcMain.handle(IpcChannel.Audio_Stream_Stop, (event, payload: unknown) => {
+    if (!isMainFrame(event, getMainWindow()) || !payload || typeof payload !== 'object') return false
+    const raw = payload as { sessionId?: unknown; accountRevision?: unknown }
+    if (typeof raw.sessionId !== 'string') return false
+    return managedAudioStreamManager.stop({
+      sessionId: raw.sessionId,
+      webContentsId: event.sender.id,
+      frameGeneration: managedAudioStreamManager.getFrameGeneration(event.sender.id),
+      accountRevision: typeof raw.accountRevision === 'number' ? raw.accountRevision : 0
+    })
+  })
+  ipcMain.handle(IpcChannel.Audio_Stream_Cancel, (event, payload: unknown) => {
+    if (!isMainFrame(event, getMainWindow()) || !payload || typeof payload !== 'object') return false
+    const raw = payload as { sessionId?: unknown; accountRevision?: unknown }
+    if (typeof raw.sessionId !== 'string') return false
+    return managedAudioStreamManager.cancel({
+      sessionId: raw.sessionId,
+      webContentsId: event.sender.id,
+      frameGeneration: managedAudioStreamManager.getFrameGeneration(event.sender.id),
+      accountRevision: typeof raw.accountRevision === 'number' ? raw.accountRevision : 0
+    })
   })
   ipcMain.handle(IpcChannel.Audio_RequestMicrophonePermission, async (event) => {
     if (!isMainFrame(event, getMainWindow())) return 'denied'

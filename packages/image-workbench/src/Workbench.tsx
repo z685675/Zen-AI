@@ -29,6 +29,7 @@ import { PromptEditorModal } from './PromptEditorModal'
 import { TaskDiagnostics } from './TaskDiagnostics'
 import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
 import { usePromptEnhancement } from './usePromptEnhancement'
+import { type PromptOperation, useWorkbenchVoiceInput } from './useWorkbenchVoiceInput'
 import { writeWorkbench } from './workbenchDatabase'
 
 declare global {
@@ -270,6 +271,7 @@ export default function Workbench({
   const olderLoaded = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
+  const opLockRef = useRef<PromptOperation>('idle')
   const [continuingFromCurrent, setContinuingFromCurrent] = useState(false)
   const [lastSubmitted, setLastSubmitted] = useState<{ prompt: string; references: string[] }>()
   const [loadingCatalog, setLoadingCatalog] = useState(false)
@@ -398,7 +400,25 @@ export default function Workbench({
     contextFingerprint: enhanceContextFingerprint,
     visionCatalog,
     visionCatalogLoaded,
+    opLockRef,
     onApplyPrompt: applyEnhancedPrompt
+  })
+
+  const commitVoicePrompt = useCallback(
+    (nextPrompt: string) => {
+      // Clear old enhancement undo snapshot when voice commits a new prompt
+      enhancement.invalidate({ clearUndo: true })
+      setDraft((current) => ({ ...current, prompt: nextPrompt }))
+    },
+    [enhancement, setDraft]
+  )
+  const voice = useWorkbenchVoiceInput({
+    contextId: `image:${activeDraft ?? ''}:${draftSessionCounter}`,
+    prompt: draft.prompt,
+    active,
+    hydrated,
+    opLockRef,
+    onCommit: commitVoicePrompt
   })
 
   useEffect(() => {
@@ -408,6 +428,8 @@ export default function Workbench({
     if (!active) void flushDraft()
   }, [active, flushDraft])
   useWorkbenchFlush(async () => {
+    // Synchronous non-blocking cancellation to respect the 1500ms window close budget
+    voice.cancel()
     enhancement.cancel()
     await uploads.current
     await flushDraft()
@@ -531,6 +553,7 @@ export default function Workbench({
     !activeTask &&
     !readingImages &&
     !enhancement.enhancing &&
+    !voice.isActive &&
     hydrated
   let incompatible = false
   if (capabilities && dimension) {
@@ -589,8 +612,19 @@ export default function Workbench({
     }
   }
   const generate = async () => {
-    if (!bridge || !valid || !dimension || submittingRef.current || pendingUploads.current || enhancement.enhancing) return
+    if (
+      !bridge ||
+      !valid ||
+      !dimension ||
+      submittingRef.current ||
+      pendingUploads.current ||
+      enhancement.enhancing ||
+      voice.isActive ||
+      opLockRef.current !== 'idle'
+    )
+      return
     if (task?.status === 'uncertain' && !window.confirm(t('confirmGenerate'))) return
+    opLockRef.current = 'submit'
     enhancement.invalidate()
     submittingRef.current = true
     setSubmitting(true)
@@ -644,6 +678,7 @@ export default function Workbench({
     } catch (issue) {
       showError(issue)
     } finally {
+      if (opLockRef.current === 'submit') opLockRef.current = 'idle'
       submittingRef.current = false
       setSubmitting(false)
     }
@@ -1107,7 +1142,8 @@ export default function Workbench({
               enhancement.invalidate({ clearUndo: false })
               setContinuingFromCurrent(false)
             },
-            enhancement
+            enhancement,
+            voice
           }}
         />
       </div>
@@ -1166,6 +1202,7 @@ export default function Workbench({
           placeholder={t('promptPlaceholder')}
           enhancing={enhancement.enhancing}
           enhancement={enhancement}
+          voice={voice}
           onChange={(value) => {
             enhancement.onManualPromptEdit()
             setDraft((current) => ({ ...current, prompt: value }))

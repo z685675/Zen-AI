@@ -4,6 +4,7 @@ import {
   imageCanvasChannels as channels
 } from '@shared/config/imageCanvas'
 import { type VideoBridge, videoChannels } from '@shared/config/videoGeneration'
+import type { AudioStreamClientEvent } from '@shared/managedAudio'
 import { contextBridge, ipcRenderer } from 'electron'
 
 // This preload belongs exclusively to the bundled, local canvas. No desktop API,
@@ -15,6 +16,19 @@ const bridge: ImageCanvasBridge = {
   cancelAnalyzeElements: (requestId) => ipcRenderer.invoke(channels.cancelAnalyzeElements, requestId),
   enhancePrompt: (input) => ipcRenderer.invoke(channels.enhancePrompt, input),
   cancelEnhancePrompt: (requestId) => ipcRenderer.invoke(channels.cancelEnhancePrompt, requestId),
+  audioCapabilities: () => ipcRenderer.invoke(channels.audioCapabilities),
+  requestMicrophonePermission: () => ipcRenderer.invoke(channels.audioRequestMicPermission),
+  startAudioStream: (input) => ipcRenderer.invoke(channels.audioStreamStart, input),
+  sendAudioStreamChunk: (payload) => ipcRenderer.send(channels.audioStreamChunk, payload),
+  stopAudioStream: (payload) => ipcRenderer.invoke(channels.audioStreamStop, payload),
+  cancelAudioStream: (payload) => ipcRenderer.invoke(channels.audioStreamCancel, payload),
+  onAudioStreamEvent: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, event: AudioStreamClientEvent) => callback(event)
+    ipcRenderer.on(channels.audioStreamEvent, listener)
+    return () => ipcRenderer.removeListener(channels.audioStreamEvent, listener)
+  },
+  transcribeAudio: (input) => ipcRenderer.invoke(channels.audioTranscribe, input),
+  cancelTranscribeAudio: (requestId) => ipcRenderer.invoke(channels.audioTranscribeCancel, requestId),
   submit: (input) => ipcRenderer.invoke(channels.submit, input),
   submitBatch: (inputs) => ipcRenderer.invoke(channels.submitBatch, inputs),
   task: (id) => ipcRenderer.invoke(channels.task, id),

@@ -2,6 +2,8 @@ import { useEffect, useId, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type { PromptEnhancementController } from './usePromptEnhancement'
+import type { WorkbenchVoiceController } from './useWorkbenchVoiceInput'
+import { WorkbenchVoiceButton, WorkbenchVoiceStatusBars } from './WorkbenchVoiceControls'
 
 export function PromptEditorModal({
   title,
@@ -11,6 +13,7 @@ export function PromptEditorModal({
   readOnly = false,
   enhancing = false,
   enhancement,
+  voice,
   onChange,
   onCopy,
   onSubmit,
@@ -23,6 +26,7 @@ export function PromptEditorModal({
   readOnly?: boolean
   enhancing?: boolean
   enhancement?: PromptEnhancementController
+  voice?: WorkbenchVoiceController
   onChange?: (value: string) => void
   onCopy?: () => void
   onSubmit?: () => void
@@ -33,7 +37,10 @@ export function PromptEditorModal({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const titleId = useId()
   const isEnhancing = Boolean(enhancing || enhancement?.enhancing)
+  const isVoiceActive = Boolean(!readOnly && voice?.isActive)
   const showEnhanceControls = !readOnly && Boolean(enhancement)
+  const showVoiceControls = !readOnly && Boolean(voice)
+  const displayedValue = showVoiceControls && voice ? voice.displayValue(value) : value
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -72,9 +79,16 @@ export function PromptEditorModal({
       <header className="prompt-editor-header">
         <strong id={titleId}>{title || t(readOnly ? 'fullPromptTitle' : 'promptEditorTitle')}</strong>
         <div className="prompt-header-actions">
+          {showVoiceControls && voice && (
+            <WorkbenchVoiceButton
+              voice={voice}
+              disabled={isEnhancing}
+              getTextarea={() => textareaRef.current}
+            />
+          )}
           {showEnhanceControls && enhancement && (
             <>
-              {enhancement.canUndo && !isEnhancing && (
+              {enhancement.canUndo && !isEnhancing && !isVoiceActive && (
                 <button type="button" className="prompt-undo-btn" onClick={enhancement.undo}>
                   {t('promptEnhance.undoButton')}
                 </button>
@@ -91,7 +105,7 @@ export function PromptEditorModal({
                 <button
                   type="button"
                   className="prompt-enhance-btn"
-                  disabled={!enhancement.canEnhance}
+                  disabled={!enhancement.canEnhance || isVoiceActive}
                   title={enhancement.unavailableHint || undefined}
                   onClick={enhancement.trigger}>
                   {enhancement.buttonLabel}
@@ -158,20 +172,28 @@ export function PromptEditorModal({
           )}
         </>
       )}
+      {showVoiceControls && voice && <WorkbenchVoiceStatusBars voice={voice} />}
       <div className="prompt-editor-body">
         <textarea
           ref={textareaRef}
           className={`prompt-editor-textarea${enhancement?.justEnhanced ? ' prompt-just-enhanced' : ''}`}
           aria-label={title || t('prompt')}
-          value={value}
-          readOnly={readOnly || isEnhancing}
+          value={displayedValue}
+          readOnly={readOnly || isEnhancing || isVoiceActive}
           maxLength={readOnly ? undefined : maxLength}
           placeholder={readOnly ? undefined : placeholder}
-          onChange={readOnly || isEnhancing ? undefined : (event) => onChange?.(event.target.value)}
+          onChange={readOnly || isEnhancing || isVoiceActive ? undefined : (event) => onChange?.(event.target.value)}
           onKeyDown={(event) => {
+            if (isVoiceActive && event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              voice?.cancel()
+              return
+            }
             if (
               !readOnly &&
               !isEnhancing &&
+              !isVoiceActive &&
               (event.ctrlKey || event.metaKey) &&
               event.key === 'Enter' &&
               !event.nativeEvent.isComposing &&
@@ -186,7 +208,7 @@ export function PromptEditorModal({
       </div>
       <footer className="prompt-editor-footer">
         <small className="muted prompt-editor-meta">
-          {t('promptCharCount', { count: value.length })}
+          {t('promptCharCount', { count: displayedValue.length })}
           {!readOnly && onSubmit ? ` · ${t('promptEditorShortcut')}` : ''}
         </small>
         <div className="actions">

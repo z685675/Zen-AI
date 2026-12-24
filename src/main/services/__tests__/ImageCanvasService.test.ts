@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   listeners: new Map<string, (event: any) => void>(),
   views: [] as any[],
   beforeRequest: vi.fn(),
+  permissionRequestHandler: undefined as any,
+  permissionCheckHandler: undefined as any,
   submit: vi.fn(),
   removeChain: vi.fn(),
   importLocalImage: vi.fn(),
@@ -43,20 +45,31 @@ vi.mock('electron', () => ({
   ipcMain: {
     handle: (channel: string, handler: any) => mocks.handlers.set(channel, handler),
     removeHandler: vi.fn(),
-    on: (channel: string, listener: any) => mocks.listeners.set(channel, listener)
+    on: (channel: string, listener: any) => mocks.listeners.set(channel, listener),
+    off: vi.fn()
+  },
+  systemPreferences: {
+    getMediaAccessStatus: () => 'granted',
+    askForMediaAccess: vi.fn(async () => true)
   },
   session: {
     fromPartition: () => ({
-      setPermissionRequestHandler: vi.fn(),
-      setPermissionCheckHandler: vi.fn(),
+      setPermissionRequestHandler: vi.fn((fn: any) => {
+        mocks.permissionRequestHandler = fn
+      }),
+      setPermissionCheckHandler: vi.fn((fn: any) => {
+        mocks.permissionCheckHandler = fn
+      }),
       webRequest: { onBeforeRequest: mocks.beforeRequest }
     })
   },
   WebContentsView: class {
     webContents = {
+      id: Math.floor(Math.random() * 10000) + 1,
       mainFrame: { url: '' },
       setWindowOpenHandler: vi.fn(),
       on: vi.fn(),
+      once: vi.fn(),
       isDestroyed: () => false,
       loadFile: vi.fn(async (path: string) => {
         this.webContents.mainFrame.url = pathToFileURL(path).href
@@ -392,6 +405,107 @@ describe('bundled canvas isolation', () => {
     expect(resB.requestId).toBe('req-video-b')
     expect(resB.mode).toBe('text2video')
     expect(resB.prompt).toBe('Smooth aerial glide over ocean waves.')
+
+    await service.close()
+  })
+
+  it('enforces strengthened S1 dual permission handlers, blocks unauthorized audio IPC, and revokes grants on hide/sync/close', async () => {
+    const host = {
+      once: vi.fn(),
+      isDestroyed: () => false,
+      webContents: { getZoomFactor: () => 1 },
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() }
+    }
+    const service = new ImageCanvasService(host as unknown as BrowserWindow)
+    const managedProvider = {
+      id: 'zen',
+      name: 'Zen Managed',
+      apiHost: 'https://zenai.925636.xyz',
+      apiKey: 'sk-managed-voice-secret',
+      models: [{ id: 'image', name: 'Image', protocol: 'openai' as const }]
+    }
+    expect(await service.open({ providers: [managedProvider], bounds: { x: 0, y: 0, width: 640, height: 480 } })).toEqual({
+      ok: true
+    })
+    const view = mocks.views.at(-1)
+    const sender = { sender: view.webContents, senderFrame: view.webContents.mainFrame }
+    const pageUrl = view.webContents.mainFrame.url
+
+    const reqPerm = mocks.permissionRequestHandler as (
+      wc: unknown,
+      permission: string,
+      cb: (allowed: boolean) => void,
+      details?: Record<string, unknown>
+    ) => void
+    const checkPerm = mocks.permissionCheckHandler as (
+      wc: unknown,
+      permission: string,
+      origin: string,
+      details?: Record<string, unknown>
+    ) => boolean
+
+    const askReq = (wc: unknown, permission: string, details?: Record<string, unknown>) => {
+      let granted = false
+      reqPerm(wc, permission, (ok) => {
+        granted = ok
+      }, details)
+      return granted
+    }
+
+    // 1. Capabilities never leak apiKey or apiHost
+    const capsHandler = mocks.handlers.get(channels.audioCapabilities)!
+    const caps = await capsHandler(sender)
+    expect(caps.streamingEnabled).toBe(true)
+    expect(JSON.stringify(caps)).not.toContain('sk-managed-voice-secret')
+    expect(JSON.stringify(caps)).not.toContain('zenai.925636.xyz')
+
+    // 2. While view is hidden (setVisible(false)), permission request is denied and no grant is issued
+    const micPermHandler = mocks.handlers.get(channels.audioRequestMicPermission)!
+    expect(await micPermHandler(sender)).toBe('denied')
+    expect(askReq(view.webContents, 'media', { mediaTypes: ['audio'], requestingUrl: pageUrl, isMainFrame: true })).toBe(false)
+    expect(checkPerm(view.webContents, 'media', 'file://', { mediaType: 'audio', isMainFrame: true })).toBe(false)
+
+    // 3. Make view visible and request mic grant -> ONLY exact audio on local main frame is allowed
+    service.setVisible(true)
+    expect(await micPermHandler(sender)).toBe('granted')
+    expect(askReq(view.webContents, 'media', { mediaTypes: ['audio'], requestingUrl: pageUrl + '#theme=dark', isMainFrame: true })).toBe(true)
+    expect(checkPerm(view.webContents, 'media', 'file://', { mediaType: 'audio', isMainFrame: true })).toBe(true)
+
+    // 4. Reject video, audio+video, unknown, empty, non-media, subframe, external URL, foreign webContents, non-file origin
+    expect(askReq(view.webContents, 'media', { mediaTypes: ['video'], requestingUrl: pageUrl, isMainFrame: true })).toBe(false)
+    expect(askReq(view.webContents, 'media', { mediaTypes: ['audio', 'video'], requestingUrl: pageUrl, isMainFrame: true })).toBe(false)
+    expect(askReq(view.webContents, 'media', { mediaTypes: [], requestingUrl: pageUrl, isMainFrame: true })).toBe(false)
+    expect(askReq(view.webContents, 'media', { mediaTypes: ['audio'], requestingUrl: '', isMainFrame: true })).toBe(false)
+    expect(askReq(view.webContents, 'media', { mediaTypes: ['audio'], requestingUrl: 'https://evil.example/', isMainFrame: true })).toBe(false)
+    expect(askReq(view.webContents, 'media', { mediaTypes: ['audio'], requestingUrl: pageUrl, isMainFrame: false })).toBe(false)
+    expect(askReq({}, 'media', { mediaTypes: ['audio'], requestingUrl: pageUrl, isMainFrame: true })).toBe(false)
+    expect(askReq(view.webContents, 'geolocation', { mediaTypes: ['audio'], requestingUrl: pageUrl, isMainFrame: true })).toBe(false)
+
+    expect(checkPerm(view.webContents, 'media', 'file://', { mediaType: 'video', isMainFrame: true })).toBe(false)
+    expect(checkPerm(view.webContents, 'media', 'file://', { mediaType: 'unknown', isMainFrame: true })).toBe(false)
+    expect(checkPerm(view.webContents, 'media', 'file://', { mediaType: 'audio', isMainFrame: false })).toBe(false)
+    expect(checkPerm(view.webContents, 'media', 'https://evil.example', { mediaType: 'audio', isMainFrame: true })).toBe(false)
+    expect(checkPerm({}, 'media', 'file://', { mediaType: 'audio', isMainFrame: true })).toBe(false)
+
+    // 5. Unauthorized IPC sender blocked (invoke + ipcMain.on chunk)
+    const startHandler = mocks.handlers.get(channels.audioStreamStart)!
+    expect(() => startHandler({ sender: {}, senderFrame: {} }, { sessionId: '11111111-1111-4111-8111-111111111111' })).toThrow(
+      'invalid_canvas_sender'
+    )
+    const chunkListener = mocks.listeners.get(channels.audioStreamChunk)!
+    expect(() => chunkListener({ sender: {}, senderFrame: {} })).not.toThrow()
+
+    // 6. setVisible(false) immediately revokes grant
+    service.setVisible(false)
+    expect(askReq(view.webContents, 'media', { mediaTypes: ['audio'], requestingUrl: pageUrl, isMainFrame: true })).toBe(false)
+    expect(checkPerm(view.webContents, 'media', 'file://', { mediaType: 'audio', isMainFrame: true })).toBe(false)
+
+    // 7. Re-grant, then sync() immediately revokes grant
+    service.setVisible(true)
+    expect(await micPermHandler(sender)).toBe('granted')
+    expect(checkPerm(view.webContents, 'media', 'file://', { mediaType: 'audio', isMainFrame: true })).toBe(true)
+    service.sync([managedProvider])
+    expect(checkPerm(view.webContents, 'media', 'file://', { mediaType: 'audio', isMainFrame: true })).toBe(false)
 
     await service.close()
   })

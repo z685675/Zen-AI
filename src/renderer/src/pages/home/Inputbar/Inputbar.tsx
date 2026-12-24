@@ -648,6 +648,7 @@ const InputbarInner: FC<InputbarInnerProps> = ({
   return (
     <InputbarCore
       scope={scope}
+      voiceContextId={topic.id}
       placeholder={placeholderText}
       text={text}
       onTextChange={setText}
