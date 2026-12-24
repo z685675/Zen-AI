@@ -65,15 +65,17 @@ export function VideoOptions({
       </fieldset>
     )
   }
+  const availableModes = videoModes.filter((mode) => video.modes[mode])
   return (
     <>
-      {group(
-        t('video.mode'),
-        videoModes.filter((mode) => video.modes[mode]),
-        value.mode,
-        (mode) => onChange({ ...value, mode, resolution: '', ratio: undefined, duration: 0 }),
-        (mode) => t('video.' + mode)
-      )}
+      {availableModes.length > 1 &&
+        group(
+          t('video.mode'),
+          availableModes,
+          value.mode,
+          (mode) => onChange({ ...value, mode, resolution: '', ratio: undefined, duration: 0 }),
+          (mode) => t('video.' + mode)
+        )}
       {group(
         t('video.resolution'),
         spec.variants.map((item) => item.resolution),

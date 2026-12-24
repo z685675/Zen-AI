@@ -1358,23 +1358,31 @@ textarea.prompt-just-enhanced {
 .prompt-voice-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface-subtle, var(--surface));
-  color: var(--text);
-  font-size: 12px;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--zen-radius-pill);
+  border: 0;
+  background: var(--zen-glass-pill);
+  box-shadow: var(--zen-shadow-active);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 0.16s ease, box-shadow 0.16s ease;
 }
 .prompt-voice-btn:hover:not(:disabled) {
-  border-color: var(--accent);
+  background: var(--zen-glass-pill-hover, var(--zen-glass-pill));
+  box-shadow: 0 0 0 1px var(--accent), var(--zen-shadow-active);
 }
 .prompt-voice-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+.prompt-voice-icon {
+  flex-shrink: 0;
+  display: block;
 }
 
 .voice-pill {

@@ -74,11 +74,6 @@ export function CreationComposer({
   const targetCount = 1 + (draft.comparisons?.length || 0)
   const refCount = draft.references.length
   const isContinue = continuingFromCurrent && refCount > 0
-  const modeLabel = isContinue
-    ? t('continueMode')
-    : refCount > 0
-      ? t('imageMode', { count: refCount })
-      : t('textMode')
   const submitLabel = submitting
     ? t('submitting')
     : targetCount > 1
@@ -103,10 +98,6 @@ export function CreationComposer({
     refCount === 0
   return (
     <section className="composer">
-      <div className="mode-line">
-        <span className={`mode-badge${isContinue ? ' mode-continue' : ''}`}>{modeLabel}</span>
-        <small className="muted paste-hint-badge">{t('pasteImageBadge')}</small>
-      </div>
       {showRestoreLast && (
         <div className="restore-last-banner" role="status">
           <span className="muted">{t('clearedForNextHint')}</span>

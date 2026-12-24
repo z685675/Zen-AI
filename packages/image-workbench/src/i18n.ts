@@ -3,7 +3,7 @@ import { initReactI18next } from 'react-i18next'
 
 const zh = {
   voice: {
-    button: '语音',
+    button: '语音输入',
     start: '语音输入',
     startTooltip: '点击开始实时语音输入',
     starting: '正在启动麦克风…',
@@ -208,7 +208,7 @@ const zh = {
     upload: '上传图片',
     clearFrame: '移除',
     drop: '拖入图片，或点击上传',
-    promptPlaceholder: '描述镜头运动、主体动作和画面风格…',
+    promptPlaceholder: '描述镜头运动、主体动作和画面风格，支持 Ctrl+V 直接贴图…',
     noModel: '请在服务商设置中添加视频模型',
     chooseModel: '请选择视频模型',
     resolution: '清晰度',
@@ -882,7 +882,7 @@ const en = {
     upload: 'Upload image',
     clearFrame: 'Remove',
     drop: 'Drop an image here or upload one',
-    promptPlaceholder: 'Describe camera movement, subject action, and visual style…',
+    promptPlaceholder: 'Describe camera movement, subject action, and visual style — paste a frame directly with Ctrl+V…',
     noModel: 'Add a video model in provider settings',
     chooseModel: 'Select a video model',
     resolution: 'Resolution',
@@ -1264,7 +1264,7 @@ const en = {
     http: 'The image API returned HTTP {{status}}. Check the key, quota, parameters and channel logs.'
   },
   voice: {
-    button: 'Voice',
+    button: 'Voice input',
     start: 'Voice input',
     startTooltip: 'Start realtime voice input',
     starting: 'Starting microphone…',
