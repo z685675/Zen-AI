@@ -566,4 +566,46 @@ describe('useVoiceRecorder', () => {
     expect(h.transcribe).not.toHaveBeenCalled()
     expect(onTranscribed).not.toHaveBeenCalled()
   })
+
+  it('auto-polishes utterances >= 10 chars and passes rawText metadata for one-click undo', async () => {
+    const h = createAudioTestHarness()
+    const polishMock = vi.fn().mockResolvedValue({
+      status: 'ok',
+      text: '后天下午三点我们开会讨论新功能方案。',
+      polished: true,
+      model: 'glm-4-flash-250414',
+      durationMs: 420
+    })
+    ;(window.api.audio as unknown as { polish?: typeof polishMock }).polish = polishMock
+
+    const onTranscribed = vi.fn()
+    const hook = renderHook(() => useVoiceRecorder({ onTranscribed }))
+
+    await act(async () => {
+      await hook.result.current.startRecording()
+    })
+    const sid = h.startStream.mock.calls[0][0].sessionId as string
+    const rawUtterance = '那个就是明天不对后天下午三点我们开会讨论新功能方案'
+
+    await act(async () => {
+      h.emitAudioSamples(1600)
+      h.emitStreamEvent({ sessionId: sid, type: 'ready', maxDurationSeconds: 60 })
+      h.emitStreamEvent({
+        sessionId: sid,
+        type: 'done',
+        text: rawUtterance,
+        complete: true,
+        durationMs: 2500
+      })
+      await Promise.resolve()
+    })
+
+    expect(polishMock).toHaveBeenCalledOnce()
+    expect(onTranscribed).toHaveBeenCalledExactlyOnceWith('后天下午三点我们开会讨论新功能方案。', {
+      rawText: rawUtterance,
+      polished: true
+    })
+    expect(hook.result.current.isPolishing).toBe(false)
+    expect(hook.result.current.isActive).toBe(false)
+  })
 })

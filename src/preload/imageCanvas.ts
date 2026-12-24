@@ -29,6 +29,7 @@ const bridge: ImageCanvasBridge = {
   },
   transcribeAudio: (input) => ipcRenderer.invoke(channels.audioTranscribe, input),
   cancelTranscribeAudio: (requestId) => ipcRenderer.invoke(channels.audioTranscribeCancel, requestId),
+  polishAudio: (input) => ipcRenderer.invoke(channels.audioPolish, input),
   submit: (input) => ipcRenderer.invoke(channels.submit, input),
   submitBatch: (inputs) => ipcRenderer.invoke(channels.submitBatch, inputs),
   task: (id) => ipcRenderer.invoke(channels.task, id),

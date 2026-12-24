@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { loggerService } from '@logger'
 import {
   type ImageCanvasAppearance,
+  type ImageCanvasAudioPolishRequest,
   type ImageCanvasAudioStartRequest,
   type ImageCanvasAudioTranscribeRequest,
   type ImageCanvasCatalog,
@@ -56,6 +57,7 @@ import {
   validateEnhanceRequestId,
   VisionPromptEnhancer
 } from './imageCanvas/vision/promptEnhancer'
+import { polishManagedAudio } from './managedAudioPolish'
 import { managedAudioStreamManager, type StreamOwner } from './managedAudioStream'
 import { cancelManagedAudioTranscription, transcribeManagedAudio } from './managedAudioTranscription'
 import { pendingAvailability } from './ModelAvailabilityService'
@@ -267,6 +269,24 @@ export class ImageCanvasService {
       const id = requestId.trim()
       this.activeCanvasTranscribeIds.delete(id)
       return cancelManagedAudioTranscription(id, `canvas:${this.view.webContents.id}`)
+    })
+    handle(channels.audioPolish, async (input: ImageCanvasAudioPolishRequest) => {
+      if (!this.view || this.view.webContents.isDestroyed()) return { status: 'invalid' }
+      const gw = this.resolveManagedAudioGateway()
+      if (!gw) return { status: 'not_configured', cacheUnavailable: true }
+      if (!input || typeof input !== 'object' || typeof input.text !== 'string') return { status: 'invalid' }
+      return polishManagedAudio(
+        {
+          baseURL: gw.baseURL,
+          apiKey: gw.apiKey,
+          text: input.text,
+          language: typeof input.language === 'string' ? input.language : this.language,
+          ...(typeof input.requestId === 'string' && input.requestId.trim()
+            ? { requestId: input.requestId.trim() }
+            : {})
+        },
+        { fetcher: this.apiRequest }
+      )
     })
     handle(channels.submit, async (input: ImageCanvasRequest) => {
       const provider = await this.readyProvider(input?.providerId)

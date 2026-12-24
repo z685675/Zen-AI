@@ -59,6 +59,8 @@ import type {
   AudioStreamControlRequest,
   AudioStreamStartRequest,
   AudioStreamStartResponse,
+  ManagedAudioPolishRequest,
+  ManagedAudioPolishResponse,
   ManagedAudioTranscribeRequest,
   ManagedAudioTranscribeResponse,
   MicrophonePermissionStatus
@@ -721,6 +723,8 @@ const api = {
       ipcRenderer.invoke(IpcChannel.Audio_Transcribe, input),
     cancelTranscribe: (requestId: string): Promise<boolean> =>
       ipcRenderer.invoke(IpcChannel.Audio_Transcribe_Cancel, requestId),
+    polish: (input: ManagedAudioPolishRequest): Promise<ManagedAudioPolishResponse> =>
+      ipcRenderer.invoke(IpcChannel.Audio_Polish, input),
     requestMicrophonePermission: (): Promise<MicrophonePermissionStatus> =>
       ipcRenderer.invoke(IpcChannel.Audio_RequestMicrophonePermission),
     startStream: (input: AudioStreamStartRequest): Promise<AudioStreamStartResponse> =>

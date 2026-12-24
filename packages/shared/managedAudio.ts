@@ -23,6 +23,36 @@ export type ManagedAudioTranscribeResponse =
       message?: string
     }>
 
+export const AUDIO_POLISH_MIN_NON_WS_CHARS = 10
+
+export function shouldPolishVoiceTranscript(rawText: string): boolean {
+  const nonWs = rawText.replace(/\s+/g, '')
+  return Array.from(nonWs).length >= AUDIO_POLISH_MIN_NON_WS_CHARS
+}
+
+export type ManagedAudioPolishRequest = Readonly<{
+  baseURL: string
+  apiKey: string
+  text: string
+  language?: string
+  requestId?: string
+}>
+
+export type ManagedAudioPolishResponse =
+  | Readonly<{
+      status: 'ok'
+      text: string
+      polished: boolean
+      skipped?: boolean
+      model?: string
+      durationMs?: number
+    }>
+  | Readonly<{
+      status: 'disabled' | 'not_configured' | 'invalid' | 'unavailable' | 'cancelled'
+      message?: string
+      cacheUnavailable?: boolean
+    }>
+
 export type MicrophonePermissionStatus = 'granted' | 'denied' | 'restricted' | 'not-determined'
 
 export type AudioCapabilities = Readonly<{

@@ -4,6 +4,7 @@ import type {
   AudioStreamClientEvent,
   AudioStreamControlRequest,
   AudioStreamStartResponse,
+  ManagedAudioPolishResponse,
   ManagedAudioTranscribeResponse,
   MicrophonePermissionStatus
 } from '../managedAudio'
@@ -374,6 +375,11 @@ export type ImageCanvasAudioTranscribeRequest = Readonly<{
   language?: string
   requestId?: string
 }>
+export type ImageCanvasAudioPolishRequest = Readonly<{
+  text: string
+  language?: string
+  requestId?: string
+}>
 export type ImageCanvasBridge = {
   catalog: () => Promise<ImageCanvasCatalog>
   visionCatalog?: () => Promise<ImageCanvasVisionCatalog>
@@ -390,6 +396,7 @@ export type ImageCanvasBridge = {
   onAudioStreamEvent?: (callback: (event: AudioStreamClientEvent) => void) => () => void
   transcribeAudio?: (input: ImageCanvasAudioTranscribeRequest) => Promise<ManagedAudioTranscribeResponse>
   cancelTranscribeAudio?: (requestId: string) => Promise<boolean>
+  polishAudio?: (input: ImageCanvasAudioPolishRequest) => Promise<ManagedAudioPolishResponse>
   submit: (input: ImageCanvasRequest) => Promise<ImageCanvasTask>
   submitBatch?: (inputs: ImageCanvasRequest[]) => Promise<ImageCanvasTask[]>
   task: (id: string) => Promise<ImageCanvasTask | undefined>
@@ -437,6 +444,7 @@ export const imageCanvasChannels = {
   audioStreamEvent: 'image-canvas:audio-stream-event',
   audioTranscribe: 'image-canvas:audio-transcribe',
   audioTranscribeCancel: 'image-canvas:audio-transcribe-cancel',
+  audioPolish: 'image-canvas:audio-polish',
   submit: 'image-canvas:submit',
   submitBatch: 'image-canvas:submit-batch',
   task: 'image-canvas:task',

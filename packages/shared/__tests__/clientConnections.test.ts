@@ -54,6 +54,7 @@ describe('client connection trust boundaries', () => {
       '/api/usage/token/model-daily/turn/state',
       '/v1/web-search',
       '/v1/audio/transcribe',
+      '/v1/audio/polish',
       '/v1/vision/elements',
       '/v1/videos',
       '/v1/videos/vid_123',

@@ -20,7 +20,7 @@ import {
   type VoiceSessionPhase,
   type VoiceSessionState
 } from '@shared/audio'
-import type { AudioStreamClientEvent } from '@shared/managedAudio'
+import { type AudioStreamClientEvent, shouldPolishVoiceTranscript } from '@shared/managedAudio'
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -34,9 +34,11 @@ const MAX_INFLIGHT_FRAMES = 16
 const FINALIZING_TIMEOUT_MS = 8_000
 
 let cachedStreamUnavailableUntil = 0
+let cachedPolishUnavailableUntil = 0
 
 export function resetWorkbenchVoiceCacheForTest(): void {
   cachedStreamUnavailableUntil = 0
+  cachedPolishUnavailableUntil = 0
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -80,10 +82,12 @@ export interface WorkbenchVoiceController {
   readonly available: boolean
   readonly status: VoiceSessionPhase
   readonly isActive: boolean
+  readonly isPolishing: boolean
   readonly elapsedSec: number
   readonly confirmedText: string
   readonly interimText: string
   readonly preservedPartialText: string | null
+  readonly lastPolishUndo: { readonly rawPrompt: string; readonly polishedPrompt: string } | null
   readonly error: string
   readonly displayValue: (currentPrompt: string) => string
   readonly start: (textarea?: HTMLTextAreaElement | null) => void
@@ -92,6 +96,8 @@ export interface WorkbenchVoiceController {
   readonly toggle: (textarea?: HTMLTextAreaElement | null) => void
   readonly acceptPreservedPartial: () => void
   readonly dismissPreservedPartial: () => void
+  readonly undoLastPolish: () => void
+  readonly clearPolishUndo: () => void
   readonly clearError: () => void
 }
 
@@ -117,10 +123,16 @@ export function useWorkbenchVoiceInput({
   const [confirmedText, setConfirmedText] = useState('')
   const [interimText, setInterimText] = useState('')
   const [preservedPartialText, setPreservedPartialText] = useState<string | null>(null)
+  const [lastPolishUndo, setLastPolishUndo] = useState<{ rawPrompt: string; polishedPrompt: string } | null>(null)
+  const [isPolishing, setIsPolishing] = useState(false)
   const [error, setError] = useState('')
   const [anchor, setAnchor] = useState<VoiceAnchor | null>(null)
 
   const sessionStateRef = useRef(sessionState)
+  const isPolishingRef = useRef(false)
+  const pendingPolishRawRef = useRef<string | null>(null)
+  const pendingPolishAnchorRef = useRef<VoiceAnchor | null>(null)
+  const polishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const anchorRef = useRef<VoiceAnchor | null>(null)
   const contextIdRef = useRef(contextId)
   contextIdRef.current = contextId
@@ -199,7 +211,7 @@ export function useWorkbenchVoiceInput({
     (event: Parameters<typeof transitionVoiceSession>[1]): VoiceSessionState => {
       const next = transitionVoiceSession(sessionStateRef.current, event)
       sessionStateRef.current = next
-      if (!isVoiceSessionActive(next.phase)) {
+      if (!isVoiceSessionActive(next.phase) && !isPolishingRef.current) {
         releaseVoiceLock()
       }
       if (!unmountedRef.current) {
@@ -230,6 +242,10 @@ export function useWorkbenchVoiceInput({
     if (uiThrottleTimerRef.current !== null) {
       clearTimeout(uiThrottleTimerRef.current)
       uiThrottleTimerRef.current = null
+    }
+    if (polishTimerRef.current !== null) {
+      clearTimeout(polishTimerRef.current)
+      polishTimerRef.current = null
     }
   }, [])
 
@@ -333,31 +349,157 @@ export function useWorkbenchVoiceInput({
     [flushTranscriptToUI]
   )
 
+  const buildCommittedPrompt = useCallback((rawText: string, targetAnchor: VoiceAnchor | null): string | null => {
+    const cleaned = rawText.trim()
+    if (!cleaned) return null
+    if (targetAnchor) {
+      const before = targetAnchor.originalText.slice(
+        0,
+        Math.min(targetAnchor.selectionStart, targetAnchor.originalText.length)
+      )
+      const needsSpace = /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(cleaned)
+      const insertion = needsSpace ? ` ${cleaned}` : cleaned
+      const res = commitLiveSpan(targetAnchor, contextIdRef.current, insertion)
+      return res.committed ? res.nextText : null
+    }
+    const cur = promptRef.current
+    const needsSpace = /[A-Za-z0-9]$/.test(cur) && /^[A-Za-z0-9]/.test(cleaned)
+    return `${cur}${needsSpace ? ' ' : ''}${cleaned}`
+  }, [])
+
   const commitFinalText = useCallback(
-    (rawText: string) => {
+    (rawText: string, overrideAnchor?: VoiceAnchor | null, rawBeforePolish?: string) => {
       const cleaned = rawText.trim()
-      const currentAnchor = anchorRef.current
+      const targetAnchor = overrideAnchor !== undefined ? overrideAnchor : anchorRef.current
       if (!cleaned) {
         setError(t('voice.emptyResult'))
         return
       }
-      if (currentAnchor) {
-        const before = currentAnchor.originalText.slice(
-          0,
-          Math.min(currentAnchor.selectionStart, currentAnchor.originalText.length)
-        )
-        const needsSpace = /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(cleaned)
-        const insertion = needsSpace ? ` ${cleaned}` : cleaned
-        const res = commitLiveSpan(currentAnchor, contextIdRef.current, insertion)
-        if (!res.committed) return
-        onCommitRef.current(res.nextText)
+      const nextPrompt = buildCommittedPrompt(cleaned, targetAnchor)
+      if (nextPrompt === null) return
+      if (rawBeforePolish && rawBeforePolish.trim() && rawBeforePolish.trim() !== cleaned) {
+        const rawPrompt = buildCommittedPrompt(rawBeforePolish.trim(), targetAnchor)
+        if (rawPrompt !== null && rawPrompt !== nextPrompt) {
+          setLastPolishUndo({ rawPrompt, polishedPrompt: nextPrompt })
+        } else {
+          setLastPolishUndo(null)
+        }
+      } else {
+        setLastPolishUndo(null)
+      }
+      onCommitRef.current(nextPrompt)
+    },
+    [buildCommittedPrompt, t]
+  )
+
+  const deliverFinalTextWithPolish = useCallback(
+    (runId: number, rawText: string, savedAnchor: VoiceAnchor | null) => {
+      const cleaned = rawText.trim()
+      if (!cleaned) {
+        clearTimers()
+        cleanupSubscription()
+        cleanupAudioGraph()
+        resetTransient()
+        dispatchSession({ type: 'RESET' })
+        setError(t('voice.emptyResult'))
         return
       }
-      const cur = promptRef.current
-      const needsSpace = /[A-Za-z0-9]$/.test(cur) && /^[A-Za-z0-9]/.test(cleaned)
-      onCommitRef.current(`${cur}${needsSpace ? ' ' : ''}${cleaned}`)
+
+      const polishFn = window.imageCanvas?.polishAudio
+      const canPolish =
+        typeof polishFn === 'function' &&
+        shouldPolishVoiceTranscript(cleaned) &&
+        Date.now() >= cachedPolishUnavailableUntil
+
+      if (!canPolish) {
+        clearTimers()
+        cleanupSubscription()
+        cleanupAudioGraph()
+        resetTransient()
+        dispatchSession({ type: 'RESET' })
+        commitFinalText(cleaned, savedAnchor)
+        setPreservedPartialText(null)
+        return
+      }
+
+      isPolishingRef.current = true
+      pendingPolishRawRef.current = cleaned
+      pendingPolishAnchorRef.current = savedAnchor
+
+      clearTimers()
+      cleanupSubscription()
+      cleanupAudioGraph()
+      transcriptRef.current = createInitialTranscriptState()
+      resamplerRef.current = null
+      frameBufferRef.current = null
+      sentSeqRef.current = 0
+      ackedSeqRef.current = 0
+      hasSpeechRef.current = false
+      silenceSinceRef.current = null
+      streamSessionIdRef.current = null
+      httpRequestIdRef.current = null
+      dispatchSession({ type: 'RESET' })
+
+      if (!unmountedRef.current) {
+        setPreservedPartialText(null)
+        setAnchor(savedAnchor)
+        setConfirmedText(cleaned)
+        setInterimText('')
+        setIsPolishing(true)
+      }
+
+      const lang = i18n?.language?.toLowerCase().startsWith('en') ? 'en' : 'zh'
+      const finishPolish = (finalText: string, polished: boolean) => {
+        if (polishTimerRef.current !== null) {
+          clearTimeout(polishTimerRef.current)
+          polishTimerRef.current = null
+        }
+        if (unmountedRef.current || runId !== runIdRef.current || !isPolishingRef.current) return
+        const commitAnchor = pendingPolishAnchorRef.current
+        isPolishingRef.current = false
+        pendingPolishRawRef.current = null
+        pendingPolishAnchorRef.current = null
+        anchorRef.current = null
+        setIsPolishing(false)
+        setAnchor(null)
+        setConfirmedText('')
+        setInterimText('')
+        releaseVoiceLock()
+        commitFinalText(finalText, commitAnchor, polished ? cleaned : undefined)
+      }
+
+      polishTimerRef.current = setTimeout(() => {
+        finishPolish(cleaned, false)
+      }, 3200)
+
+      void polishFn({ text: cleaned, language: lang })
+        .then((res) => {
+          if (res && res.status === 'ok' && res.polished) {
+            const nextText = res.text.trim()
+            if (nextText && nextText !== cleaned) {
+              finishPolish(nextText, true)
+              return
+            }
+          } else if (res && 'cacheUnavailable' in res && res.cacheUnavailable) {
+            cachedPolishUnavailableUntil = Date.now() + STREAM_UNAVAILABLE_TTL_MS
+          }
+          finishPolish(cleaned, false)
+        })
+        .catch(() => {
+          finishPolish(cleaned, false)
+        })
     },
-    [t]
+    [
+      clearTimers,
+      cleanupAudioGraph,
+      cleanupSubscription,
+      commitFinalText,
+      dispatchSession,
+      i18n?.language,
+      releaseVoiceLock,
+      resetTransient,
+      t
+    ]
   )
 
   const pumpStreamFrames = useCallback((runId: number) => {
@@ -445,14 +587,8 @@ export function useWorkbenchVoiceInput({
         if (res.status === 'ok') {
           const text = res.text.trim()
           const savedAnchor = anchorRef.current
-          clearTimers()
-          resetTransient()
           dispatchSession({ type: 'HTTP_DONE', text })
-          dispatchSession({ type: 'RESET' })
-          anchorRef.current = savedAnchor
-          commitFinalText(text)
-          anchorRef.current = null
-          setPreservedPartialText(null)
+          deliverFinalTextWithPolish(runId, text, savedAnchor)
           return
         }
 
@@ -483,10 +619,28 @@ export function useWorkbenchVoiceInput({
         }
       }
     },
-    [clearTimers, cleanupSubscription, commitFinalText, dispatchSession, i18n?.language, resetTransient, t]
+    [clearTimers, cleanupSubscription, deliverFinalTextWithPolish, dispatchSession, i18n?.language, resetTransient, t]
   )
 
   const cancel = useCallback(() => {
+    if (isPolishingRef.current) {
+      const raw = pendingPolishRawRef.current
+      const savedAnchor = pendingPolishAnchorRef.current
+      runIdRef.current++
+      isPolishingRef.current = false
+      pendingPolishRawRef.current = null
+      pendingPolishAnchorRef.current = null
+      clearTimers()
+      resetTransient()
+      if (!unmountedRef.current) {
+        setIsPolishing(false)
+      }
+      releaseVoiceLock()
+      if (raw) {
+        commitFinalText(raw, savedAnchor)
+      }
+      return
+    }
     if (!isVoiceSessionActive(sessionStateRef.current.phase) && opLockRef.current !== 'voice') return
     runIdRef.current++
     dispatchSession({ type: 'CANCEL' })
@@ -623,6 +777,7 @@ export function useWorkbenchVoiceInput({
       setAnchor(nextAnchor)
       setError('')
       setPreservedPartialText(null)
+      setLastPolishUndo(null)
       setConfirmedText('')
       setInterimText('')
 
@@ -684,14 +839,7 @@ export function useWorkbenchVoiceInput({
           const next = dispatchSession({ type: 'STREAM_DONE', text: event.text, complete: event.complete })
           if (next.phase === 'completed') {
             const savedAnchor = anchorRef.current
-            clearTimers()
-            cleanupSubscription()
-            cleanupAudioGraph()
-            resetTransient()
-            dispatchSession({ type: 'RESET' })
-            anchorRef.current = savedAnchor
-            commitFinalText(event.text)
-            anchorRef.current = null
+            deliverFinalTextWithPolish(runId, event.text, savedAnchor)
           } else if (next.phase === 'httpTranscribing') {
             void runHttpFallback(runId)
           }
@@ -709,17 +857,15 @@ export function useWorkbenchVoiceInput({
           if (event.code === 'audio_stream_timeout') {
             const spoken = getDisplayTranscript(transcriptRef.current).fullText.trim()
             const savedAnchor = anchorRef.current
-            clearTimers()
-            cleanupSubscription()
-            cleanupAudioGraph()
-            resetTransient()
-            dispatchSession({ type: 'RESET' })
             if (spoken) {
-              anchorRef.current = savedAnchor
-              commitFinalText(spoken)
-              anchorRef.current = null
               setError(t('voice.silenceAutoStopped'))
+              deliverFinalTextWithPolish(runId, spoken, savedAnchor)
             } else {
+              clearTimers()
+              cleanupSubscription()
+              cleanupAudioGraph()
+              resetTransient()
+              dispatchSession({ type: 'RESET' })
               setError(t('voice.silenceAutoStoppedEmpty'))
             }
             return
@@ -977,7 +1123,7 @@ export function useWorkbenchVoiceInput({
       clearTimers,
       cleanupAudioGraph,
       cleanupSubscription,
-      commitFinalText,
+      deliverFinalTextWithPolish,
       dispatchSession,
       hydrated,
       i18n?.language,
@@ -998,9 +1144,17 @@ export function useWorkbenchVoiceInput({
       prevContextIdRef.current = contextId
       cancel()
       setPreservedPartialText(null)
+      setLastPolishUndo(null)
       setError('')
     }
   }, [cancel, contextId])
+
+  // Clear polish undo as soon as user manually edits, enhances, or submits the prompt
+  useEffect(() => {
+    if (lastPolishUndo && prompt !== lastPolishUndo.polishedPrompt) {
+      setLastPolishUndo(null)
+    }
+  }, [lastPolishUndo, prompt])
 
   useEffect(() => {
     if (!active) {
@@ -1014,6 +1168,9 @@ export function useWorkbenchVoiceInput({
     return () => {
       unmountedRef.current = true
       runIdRef.current++
+      isPolishingRef.current = false
+      pendingPolishRawRef.current = null
+      pendingPolishAnchorRef.current = null
       const sid = streamSessionIdRef.current
       const reqId = httpRequestIdRef.current
       clearTimers()
@@ -1051,11 +1208,22 @@ export function useWorkbenchVoiceInput({
     setError('')
   }, [])
 
+  const undoLastPolish = useCallback(() => {
+    if (!lastPolishUndo) return
+    const raw = lastPolishUndo.rawPrompt
+    setLastPolishUndo(null)
+    onCommitRef.current(raw)
+  }, [lastPolishUndo])
+
+  const clearPolishUndo = useCallback(() => {
+    setLastPolishUndo(null)
+  }, [])
+
   const clearError = useCallback(() => {
     setError('')
   }, [])
 
-  const isActive = isVoiceSessionActive(sessionState.phase)
+  const isActive = isVoiceSessionActive(sessionState.phase) || isPolishing
 
   const displayValue = useCallback(
     (currentPrompt: string) => {
@@ -1069,10 +1237,12 @@ export function useWorkbenchVoiceInput({
     available,
     status: sessionState.phase,
     isActive,
+    isPolishing,
     elapsedSec,
     confirmedText,
     interimText,
     preservedPartialText,
+    lastPolishUndo,
     error,
     displayValue,
     start: (ta) => void start(ta),
@@ -1081,6 +1251,8 @@ export function useWorkbenchVoiceInput({
     toggle,
     acceptPreservedPartial,
     dismissPreservedPartial,
+    undoLastPolish,
+    clearPolishUndo,
     clearError
   }
 }

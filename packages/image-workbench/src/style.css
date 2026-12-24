@@ -1464,27 +1464,6 @@ textarea.prompt-just-enhanced {
   font-size: 9px;
 }
 
-.voice-live-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--surface-subtle, var(--surface));
-  font-size: 12px;
-  line-height: 1.45;
-  max-height: 60px;
-  overflow-y: auto;
-}
-.voice-live-confirmed {
-  color: var(--text);
-}
-.voice-live-interim {
-  color: var(--muted);
-  font-style: italic;
-}
-
 @keyframes voice-pulse {
   0%, 100% {
     opacity: 1;

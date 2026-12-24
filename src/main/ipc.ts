@@ -84,6 +84,7 @@ import { ImageCanvasService } from './services/ImageCanvasService'
 import KnowledgeService from './services/KnowledgeService'
 import { lanTransferClientService } from './services/lanTransfer'
 import { localTransferService } from './services/LocalTransferService'
+import { polishManagedAudio } from './services/managedAudioPolish'
 import { managedAudioStreamManager, type StreamOwner } from './services/managedAudioStream'
 import { cancelManagedAudioTranscription, transcribeManagedAudio } from './services/managedAudioTranscription'
 import mcpService from './services/MCPService'
@@ -1156,6 +1157,10 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   ipcMain.handle(IpcChannel.Audio_Transcribe_Cancel, (event, requestId: unknown) => {
     if (!isMainFrame(event, getMainWindow()) || typeof requestId !== 'string' || !requestId) return false
     return cancelManagedAudioTranscription(requestId, `wc:${event.sender.id}`)
+  })
+  ipcMain.handle(IpcChannel.Audio_Polish, (event, input: unknown) => {
+    if (!isMainFrame(event, getMainWindow())) return { status: 'invalid' }
+    return polishManagedAudio(input)
   })
   ipcMain.handle(IpcChannel.Audio_Stream_Start, (event, input: unknown) => {
     if (!isMainFrame(event, getMainWindow())) {

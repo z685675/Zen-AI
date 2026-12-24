@@ -7,6 +7,7 @@ import styled, { keyframes } from 'styled-components'
 
 interface VoiceInputButtonProps {
   status: VoiceRecorderStatus
+  isPolishing?: boolean
   elapsedSec: number
   levels: number[]
   disabled?: boolean
@@ -23,6 +24,7 @@ function formatDuration(seconds: number): string {
 
 const VoiceInputButton: FC<VoiceInputButtonProps> = ({
   status,
+  isPolishing = false,
   elapsedSec,
   levels,
   disabled = false,
@@ -31,6 +33,21 @@ const VoiceInputButton: FC<VoiceInputButtonProps> = ({
   onCancel
 }) => {
   const { t } = useTranslation()
+
+  // Polishing spoken transcript (fast ~400-600ms cleanup; clicking cancel keeps raw text)
+  if (isPolishing) {
+    return (
+      <StatusPill role="group" aria-live="polite" aria-label={t('chat.input.voice.polishing')}>
+        <SpinnerIcon size={13} />
+        <span>{t('chat.input.voice.polishing')}</span>
+        <Tooltip placement="top" title={t('chat.input.voice.undo_polish')} mouseLeaveDelay={0} arrow>
+          <PillActionButton type="button" aria-label={t('chat.input.voice.cancel')} onClick={onCancel}>
+            <X size={13} />
+          </PillActionButton>
+        </Tooltip>
+      </StatusPill>
+    )
+  }
 
   // 1. Starting microphone (before first audio sample)
   if (status === 'starting') {

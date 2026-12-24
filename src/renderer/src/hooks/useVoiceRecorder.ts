@@ -22,7 +22,7 @@ import {
   type VoiceSessionState
 } from '@shared/audio'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
-import type { AudioStreamClientEvent } from '@shared/managedAudio'
+import { type AudioStreamClientEvent, shouldPolishVoiceTranscript } from '@shared/managedAudio'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -40,9 +40,11 @@ const FINALIZING_TIMEOUT_MS = 8_000
 
 // 5-minute per-account (baseURL + apiKey) cache ONLY for audio_stream_disabled / audio_stream_not_configured.
 const streamingUnavailableCache = new Map<string, number>()
+const polishUnavailableCache = new Map<string, number>()
 
 export function clearStreamingUnavailableCacheForTest(): void {
   streamingUnavailableCache.clear()
+  polishUnavailableCache.clear()
 }
 
 function getGatewayCacheKey(gateway: { baseURL: string; apiKey: string }): string {
@@ -62,6 +64,21 @@ function isStreamingCachedUnavailable(gateway: { baseURL: string; apiKey: string
 
 function markStreamingUnavailable(gateway: { baseURL: string; apiKey: string }, now = Date.now()): void {
   streamingUnavailableCache.set(getGatewayCacheKey(gateway), now + STREAM_UNAVAILABLE_TTL_MS)
+}
+
+function isPolishCachedUnavailable(gateway: { baseURL: string; apiKey: string }, now = Date.now()): boolean {
+  const key = getGatewayCacheKey(gateway)
+  const until = polishUnavailableCache.get(key)
+  if (!until) return false
+  if (now >= until) {
+    polishUnavailableCache.delete(key)
+    return false
+  }
+  return true
+}
+
+function markPolishUnavailable(gateway: { baseURL: string; apiKey: string }, now = Date.now()): void {
+  polishUnavailableCache.set(getGatewayCacheKey(gateway), now + STREAM_UNAVAILABLE_TTL_MS)
 }
 
 function createUuid(): string {
@@ -111,8 +128,13 @@ function mapStreamErrorToReason(code: string): VoiceFailureReason {
   }
 }
 
+export interface VoiceTranscribedMeta {
+  readonly rawText: string
+  readonly polished: boolean
+}
+
 export interface UseVoiceRecorderOptions {
-  onTranscribed: (text: string) => void
+  onTranscribed: (text: string, meta?: VoiceTranscribedMeta) => void
   onPartialFailure?: (confirmedText: string) => void
   disabled?: boolean
 }
@@ -153,8 +175,12 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
   const [confirmedText, setConfirmedText] = useState('')
   const [interimText, setInterimText] = useState('')
   const [preservedPartialText, setPreservedPartialText] = useState<string | null>(null)
+  const [isPolishing, setIsPolishing] = useState(false)
 
   const sessionStateRef = useRef<VoiceSessionState>(sessionState)
+  const isPolishingRef = useRef(false)
+  const pendingPolishRawRef = useRef<string | null>(null)
+  const polishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const runIdRef = useRef(0)
   const streamSessionIdRef = useRef<string | null>(null)
   const httpRequestIdRef = useRef<string | null>(null)
@@ -261,6 +287,10 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
     if (uiThrottleTimerRef.current !== null) {
       clearTimeout(uiThrottleTimerRef.current)
       uiThrottleTimerRef.current = null
+    }
+    if (polishTimerRef.current !== null) {
+      clearTimeout(polishTimerRef.current)
+      polishTimerRef.current = null
     }
   }, [])
 
@@ -374,6 +404,117 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
     }
   }, [])
 
+  const deliverFinalTranscript = useCallback(
+    (runId: number, rawText: string, gateway: { baseURL: string; apiKey: string } | null) => {
+      const cleaned = rawText.trim()
+      if (!cleaned) {
+        clearTimers()
+        cleanupStreamSubscription()
+        cleanupAudioResources()
+        resetTransientState()
+        dispatchSession({ type: 'RESET' })
+        window.toast.info(t('chat.input.voice.empty_result'))
+        return
+      }
+
+      const polishFn = window.api?.audio?.polish
+      const canPolish =
+        Boolean(gateway) &&
+        typeof polishFn === 'function' &&
+        shouldPolishVoiceTranscript(cleaned) &&
+        !isPolishCachedUnavailable(gateway!)
+
+      if (!canPolish) {
+        clearTimers()
+        cleanupStreamSubscription()
+        cleanupAudioResources()
+        resetTransientState()
+        dispatchSession({ type: 'RESET' })
+        setPreservedPartialText(null)
+        onTranscribedRef.current(cleaned)
+        return
+      }
+
+      clearTimers()
+      cleanupStreamSubscription()
+      cleanupAudioResources()
+      transcriptRef.current = createInitialTranscriptState()
+      resamplerRef.current = null
+      frameBufferRef.current = null
+      sentSeqRef.current = 0
+      ackedSeqRef.current = 0
+      hasSpeechRef.current = false
+      silenceSinceRef.current = null
+      streamSessionIdRef.current = null
+      httpRequestIdRef.current = null
+      gatewayRef.current = null
+      dispatchSession({ type: 'RESET' })
+
+      isPolishingRef.current = true
+      pendingPolishRawRef.current = cleaned
+      if (!unmountedRef.current) {
+        setPreservedPartialText(null)
+        setConfirmedText(cleaned)
+        setInterimText('')
+        setIsPolishing(true)
+      }
+
+      const lang = i18n?.language?.toLowerCase().startsWith('en') ? 'en' : 'zh'
+      const finishPolish = (finalText: string, polished: boolean) => {
+        if (polishTimerRef.current !== null) {
+          clearTimeout(polishTimerRef.current)
+          polishTimerRef.current = null
+        }
+        if (unmountedRef.current || runId !== runIdRef.current || !isPolishingRef.current) return
+        isPolishingRef.current = false
+        pendingPolishRawRef.current = null
+        setIsPolishing(false)
+        setConfirmedText('')
+        setInterimText('')
+        if (polished) {
+          onTranscribedRef.current(finalText, { rawText: cleaned, polished: true })
+        } else {
+          onTranscribedRef.current(finalText)
+        }
+      }
+
+      polishTimerRef.current = setTimeout(() => {
+        finishPolish(cleaned, false)
+      }, 3200)
+
+      void polishFn({
+        baseURL: gateway!.baseURL,
+        apiKey: gateway!.apiKey,
+        text: cleaned,
+        language: lang
+      })
+        .then((res) => {
+          if (res && res.status === 'ok' && res.polished) {
+            const nextText = res.text.trim()
+            if (nextText && nextText !== cleaned) {
+              finishPolish(nextText, true)
+              return
+            }
+          } else if (res && 'cacheUnavailable' in res && res.cacheUnavailable && gateway) {
+            markPolishUnavailable(gateway)
+          }
+          finishPolish(cleaned, false)
+        })
+        .catch(() => {
+          finishPolish(cleaned, false)
+        })
+    },
+    [
+      clearTimers,
+      cleanupAudioResources,
+      cleanupStreamSubscription,
+      dispatchSession,
+      i18n?.language,
+      resetTransientState,
+      t
+    ]
+  )
+
   const runHttpFallback = useCallback(
     async (runId: number) => {
       if (unmountedRef.current || runId !== runIdRef.current) return
@@ -440,16 +581,8 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
 
         if (res.status === 'ok') {
           const text = res.text.trim()
-          clearTimers()
-          resetTransientState()
           dispatchSession({ type: 'HTTP_DONE', text })
-          dispatchSession({ type: 'RESET' })
-          if (!text) {
-            window.toast.info(t('chat.input.voice.empty_result'))
-          } else {
-            setPreservedPartialText(null)
-            onTranscribedRef.current(text)
-          }
+          deliverFinalTranscript(runId, text, gateway)
           return
         }
 
@@ -485,10 +618,26 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
         }
       }
     },
-    [clearTimers, cleanupStreamSubscription, dispatchSession, i18n?.language, resetTransientState, t]
+    [clearTimers, cleanupStreamSubscription, deliverFinalTranscript, dispatchSession, i18n?.language, resetTransientState, t]
   )
 
   const cancelRecording = useCallback(() => {
+    if (isPolishingRef.current) {
+      const raw = pendingPolishRawRef.current
+      runIdRef.current++
+      isPolishingRef.current = false
+      pendingPolishRawRef.current = null
+      clearTimers()
+      if (!unmountedRef.current) {
+        setIsPolishing(false)
+        setConfirmedText('')
+        setInterimText('')
+      }
+      if (raw) {
+        onTranscribedRef.current(raw)
+      }
+      return
+    }
     if (!isVoiceSessionActive(sessionStateRef.current.phase)) return
     runIdRef.current++
     dispatchSession({ type: 'CANCEL' })
@@ -690,18 +839,7 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
 
         const next = dispatchSession({ type: 'STREAM_DONE', text: event.text, complete: event.complete })
         if (next.phase === 'completed') {
-          const finalText = event.text.trim()
-          clearTimers()
-          cleanupStreamSubscription()
-          cleanupAudioResources()
-          resetTransientState()
-          dispatchSession({ type: 'RESET' })
-          if (!finalText) {
-            window.toast.info(t('chat.input.voice.empty_result'))
-          } else {
-            setPreservedPartialText(null)
-            onTranscribedRef.current(finalText)
-          }
+          deliverFinalTranscript(runId, event.text, gatewayRef.current)
         } else if (next.phase === 'httpTranscribing') {
           void runHttpFallback(runId)
         }
@@ -718,16 +856,16 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
         }
         if (event.code === 'audio_stream_timeout') {
           const spoken = getDisplayTranscript(transcriptRef.current).fullText.trim()
-          clearTimers()
-          cleanupStreamSubscription()
-          cleanupAudioResources()
-          resetTransientState()
-          dispatchSession({ type: 'RESET' })
+          const gw = gatewayRef.current
           if (spoken) {
-            setPreservedPartialText(null)
-            onTranscribedRef.current(spoken)
             window.toast.info(t('chat.input.voice.silence_auto_stopped'))
+            deliverFinalTranscript(runId, spoken, gw)
           } else {
+            clearTimers()
+            cleanupStreamSubscription()
+            cleanupAudioResources()
+            resetTransientState()
+            dispatchSession({ type: 'RESET' })
             window.toast.info(t('chat.input.voice.silence_auto_stopped_empty'))
           }
           return
@@ -1018,6 +1156,7 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
     clearTimers,
     cleanupAudioResources,
     cleanupStreamSubscription,
+    deliverFinalTranscript,
     disabled,
     dispatchSession,
     i18n?.language,
@@ -1035,6 +1174,8 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
     return () => {
       unmountedRef.current = true
       runIdRef.current++
+      isPolishingRef.current = false
+      pendingPolishRawRef.current = null
       const sid = streamSessionIdRef.current
       const reqId = httpRequestIdRef.current
       clearTimers()
@@ -1067,11 +1208,12 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
   }, [])
 
   const status = sessionState.phase
-  const isActive = isVoiceSessionActive(status)
+  const isActive = isVoiceSessionActive(status) || isPolishing
 
   return {
     status,
     isActive,
+    isPolishing,
     elapsedSec,
     levels,
     confirmedText,

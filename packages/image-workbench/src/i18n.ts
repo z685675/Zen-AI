@@ -29,7 +29,10 @@ const zh = {
     keepPartial: '保留已确认文字',
     dismissPartial: '忽略',
     silenceAutoStopped: '静音超时，已自动停止录音',
-    silenceAutoStoppedEmpty: '长时间未检测到语音，已自动停止录音'
+    silenceAutoStoppedEmpty: '长时间未检测到语音，已自动停止录音',
+    polishing: '正在整理…',
+    polishedHint: '已自动整理口语表达',
+    undoPolish: '还原原话'
   },
   localRoot: '本地导入图片',
   importLocal: '导入本地图直修',
@@ -1290,7 +1293,10 @@ const en = {
     keepPartial: 'Keep confirmed text',
     dismissPartial: 'Dismiss',
     silenceAutoStopped: 'Silence timeout reached; recording stopped automatically',
-    silenceAutoStoppedEmpty: 'No speech detected for a while; recording stopped automatically'
+    silenceAutoStoppedEmpty: 'No speech detected for a while; recording stopped automatically',
+    polishing: 'Cleaning up…',
+    polishedHint: 'Spoken transcript cleaned up',
+    undoPolish: 'Restore original'
   }
 }
 const options = new URLSearchParams(location.hash.slice(1))

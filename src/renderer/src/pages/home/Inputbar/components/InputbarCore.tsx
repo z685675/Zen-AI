@@ -359,6 +359,10 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   const voiceDraftRevRef = useRef(0)
   const voiceAnchorRef = useRef<VoiceAnchor | null>(null)
   const [voiceAnchor, setVoiceAnchor] = useState<VoiceAnchor | null>(null)
+  const [lastVoicePolishUndo, setLastVoicePolishUndo] = useState<{
+    rawFullText: string
+    polishedFullText: string
+  } | null>(null)
 
   const captureVoiceAnchor = useCallback((): VoiceAnchor => {
     const textarea = textareaRef.current?.resizableTextArea?.textArea
@@ -388,7 +392,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   }, [])
 
   const handleVoiceTranscribed = useCallback(
-    (transcribed: string) => {
+    (transcribed: string, meta?: { rawText: string; polished: boolean }) => {
       if (composing.current) {
         pendingTranscript.current.push(transcribed)
         return
@@ -404,6 +408,16 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
         const insertion = needsLeadingSpace ? ` ${cleaned}` : cleaned
         const commit = commitLiveSpan(anchor, voiceContextIdRef.current, insertion)
         if (!commit.committed) return
+        if (meta?.polished && meta.rawText.trim() && meta.rawText.trim() !== cleaned) {
+          const rawClean = meta.rawText.trim()
+          const rawNeedsSpace = /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(rawClean)
+          const rawCommit = commitLiveSpan(anchor, voiceContextIdRef.current, rawNeedsSpace ? ` ${rawClean}` : rawClean)
+          if (rawCommit.committed && rawCommit.nextText !== commit.nextText) {
+            setLastVoicePolishUndo({ rawFullText: rawCommit.nextText, polishedFullText: commit.nextText })
+          }
+        } else {
+          setLastVoicePolishUndo(null)
+        }
         mentionCaret.current = { text: commit.nextText, caret: commit.nextCursor }
         setText(commit.nextText)
         setTimeoutTimer('voiceResize', () => resizeTextArea(), 0)
@@ -418,6 +432,16 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
       const needsLeadingSpace = /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(cleaned)
       const insertion = needsLeadingSpace ? ` ${cleaned}` : cleaned
       const nextText = `${before}${insertion}${after}`
+      if (meta?.polished && meta.rawText.trim() && meta.rawText.trim() !== cleaned) {
+        const rawClean = meta.rawText.trim()
+        const rawNeedsSpace = /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(rawClean)
+        const rawFullText = `${before}${rawNeedsSpace ? ` ${rawClean}` : rawClean}${after}`
+        if (rawFullText !== nextText) {
+          setLastVoicePolishUndo({ rawFullText, polishedFullText: nextText })
+        }
+      } else {
+        setLastVoicePolishUndo(null)
+      }
       const nextCaret = before.length + insertion.length
       mentionCaret.current = { text: nextText, caret: nextCaret }
       setText(nextText)
@@ -446,8 +470,16 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
         voice.cancelRecording?.()
       }
       voice.dismissPreservedPartial?.()
+      setLastVoicePolishUndo(null)
     }
   }, [clearVoiceAnchor, effectiveVoiceContextId, isVoiceActive, voice])
+
+  // Auto-clear polish undo once user manually edits or sends text
+  useEffect(() => {
+    if (lastVoicePolishUndo && text !== lastVoicePolishUndo.polishedFullText) {
+      setLastVoicePolishUndo(null)
+    }
+  }, [lastVoicePolishUndo, text])
 
   // Clear stale anchor once voice returns to idle
   useEffect(() => {
@@ -457,21 +489,36 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
   }, [clearVoiceAnchor, isVoiceActive])
 
   const handleStartVoice = useCallback(() => {
+    setLastVoicePolishUndo(null)
     captureVoiceAnchor()
     void voice.startRecording?.()
   }, [captureVoiceAnchor, voice])
 
   const handleCancelVoice = useCallback(() => {
+    if (voice.isPolishing) {
+      voice.cancelRecording?.()
+      return
+    }
     clearVoiceAnchor()
     voice.cancelRecording?.()
   }, [clearVoiceAnchor, voice])
 
   const handleToggleVoice = useCallback(() => {
-    if (voice.status === 'idle') {
+    if (voice.status === 'idle' && !voice.isPolishing) {
+      setLastVoicePolishUndo(null)
       captureVoiceAnchor()
     }
     voice.toggleRecording()
   }, [captureVoiceAnchor, voice])
+
+  const handleUndoVoicePolish = useCallback(() => {
+    if (!lastVoicePolishUndo) return
+    const raw = lastVoicePolishUndo.rawFullText
+    setLastVoicePolishUndo(null)
+    setText(raw)
+    setTimeoutTimer('voiceResize', () => resizeTextArea(), 0)
+    focusTextarea()
+  }, [focusTextarea, lastVoicePolishUndo, resizeTextArea, setText, setTimeoutTimer])
 
   const liveSpanRender = useMemo(() => {
     if (!isVoiceActive || !voiceAnchor) return null
@@ -1015,12 +1062,6 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             }}
           />
 
-          {isVoiceActive && (voiceConfirmedText || voiceInterimText) && (
-            <VoiceLivePreviewBar aria-live="polite">
-              {voiceConfirmedText && <VoiceConfirmedText>{voiceConfirmedText}</VoiceConfirmedText>}
-              {voiceInterimText && <VoiceInterimText>{voiceInterimText}</VoiceInterimText>}
-            </VoiceLivePreviewBar>
-          )}
           {!isVoiceActive && voicePreservedPartialText && (
             <VoiceRecoveryBar role="status">
               <VoiceRecoveryText>
@@ -1037,6 +1078,23 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
             </VoiceRecoveryBar>
           )}
 
+          {!isVoiceActive && !voicePreservedPartialText && lastVoicePolishUndo && (
+            <VoiceRecoveryBar role="status">
+              <VoiceRecoveryText>{t('chat.input.voice.polished_hint')}</VoiceRecoveryText>
+              <VoiceRecoveryActions>
+                <VoiceRecoveryButton type="button" onClick={handleUndoVoicePolish}>
+                  ↶ {t('chat.input.voice.undo_polish')}
+                </VoiceRecoveryButton>
+                <VoiceRecoveryButton
+                  type="button"
+                  aria-label={t('common.close')}
+                  onClick={() => setLastVoicePolishUndo(null)}>
+                  ×
+                </VoiceRecoveryButton>
+              </VoiceRecoveryActions>
+            </VoiceRecoveryBar>
+          )}
+
           <BottomBar>
             <LeftSection>{leftToolbar}</LeftSection>
             <RightSection>
@@ -1044,6 +1102,7 @@ export const InputbarCore: FC<InputbarCoreProps> = ({
               {(voice.gatewayAvailable || isVoiceActive) && (
                 <VoiceInputButton
                   status={voice.status}
+                  isPolishing={voice.isPolishing}
                   elapsedSec={voice.elapsedSec}
                   levels={voice.levels}
                   disabled={isTranslating || searching}
@@ -1278,31 +1337,6 @@ const ShortcutHint = styled.kbd`
   font-family: var(--code-font-family);
   font-size: 11px;
   white-space: nowrap;
-`
-
-const VoiceLivePreviewBar = styled.div`
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px;
-  margin: 0 18px 4px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: var(--color-background-soft);
-  border: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
-  font-size: 12px;
-  line-height: 1.45;
-  max-height: 64px;
-  overflow-y: auto;
-`
-
-const VoiceConfirmedText = styled.span`
-  color: var(--zen-text-1);
-`
-
-const VoiceInterimText = styled.span`
-  color: var(--zen-text-3);
-  font-style: italic;
 `
 
 const VoiceRecoveryBar = styled.div`

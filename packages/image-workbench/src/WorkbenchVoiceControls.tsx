@@ -20,7 +20,28 @@ export function WorkbenchVoiceButton({
   const { t } = useTranslation()
   if (!voice.available && !voice.isActive) return null
 
-  const { status, elapsedSec } = voice
+  const { status, elapsedSec, isPolishing } = voice
+
+  if (isPolishing) {
+    return (
+      <span
+        className="voice-pill voice-pill-busy"
+        role="group"
+        aria-live="polite"
+        aria-label={t('voice.polishing')}>
+        <span className="voice-spinner" aria-hidden="true" />
+        <span>{t('voice.polishing')}</span>
+        <button
+          type="button"
+          className="voice-pill-icon"
+          aria-label={t('voice.undoPolish')}
+          title={t('voice.undoPolish')}
+          onClick={voice.cancel}>
+          ×
+        </button>
+      </span>
+    )
+  }
 
   if (status === 'starting' || status === 'finalizing' || status === 'httpTranscribing') {
     const label =
@@ -112,12 +133,6 @@ export function WorkbenchVoiceStatusBars({ voice }: { voice: WorkbenchVoiceContr
   const { t } = useTranslation()
   return (
     <>
-      {voice.isActive && (voice.confirmedText || voice.interimText) && (
-        <div className="voice-live-bar" aria-live="polite">
-          {voice.confirmedText && <span className="voice-live-confirmed">{voice.confirmedText}</span>}
-          {voice.interimText && <span className="voice-live-interim">{voice.interimText}</span>}
-        </div>
-      )}
       {!voice.isActive && voice.preservedPartialText && (
         <div className="prompt-enhance-bar voice-recovery-bar" role="status">
           <span>
@@ -129,6 +144,19 @@ export function WorkbenchVoiceStatusBars({ voice }: { voice: WorkbenchVoiceContr
             </button>
             <button type="button" onClick={voice.dismissPreservedPartial}>
               {t('voice.dismissPartial')}
+            </button>
+          </div>
+        </div>
+      )}
+      {!voice.isActive && !voice.preservedPartialText && voice.lastPolishUndo && (
+        <div className="prompt-enhance-bar voice-recovery-bar" role="status">
+          <span>{t('voice.polishedHint')}</span>
+          <div className="prompt-enhance-bar-actions">
+            <button type="button" onClick={voice.undoLastPolish}>
+              ↶ {t('voice.undoPolish')}
+            </button>
+            <button type="button" aria-label={t('close')} onClick={voice.clearPolishUndo}>
+              ×
             </button>
           </div>
         </div>
