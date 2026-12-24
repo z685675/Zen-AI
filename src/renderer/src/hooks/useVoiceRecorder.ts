@@ -3,10 +3,13 @@ import store from '@renderer/store'
 import type { Provider } from '@renderer/types'
 import { uint8ArrayToBase64 } from '@renderer/utils/audioWavEncoder'
 import {
+  AUDIO_LOCAL_SILENCE_TIMEOUT_MS,
+  AUDIO_SILENCE_RMS_THRESHOLD,
   AUDIO_STREAM_SAMPLE_RATE,
   PcmFrameBuffer,
   PcmResampler,
   VOICE_HANDSHAKE_BUDGET_MS,
+  computePcm16Rms,
   createInitialTranscriptState,
   createInitialVoiceSessionState,
   getDisplayTranscript,
@@ -101,6 +104,8 @@ function mapStreamErrorToReason(code: string): VoiceFailureReason {
       return 'rate_limited'
     case 'backpressure':
       return 'backpressure'
+    case 'audio_stream_timeout':
+      return 'silence_timeout'
     default:
       return 'stream_disconnected'
   }
@@ -174,6 +179,8 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
   const sentSeqRef = useRef(0)
   const ackedSeqRef = useRef(0)
   const startedAtRef = useRef(0)
+  const hasSpeechRef = useRef(false)
+  const silenceSinceRef = useRef<number | null>(null)
   const rafRef = useRef<number | null>(null)
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const handshakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -325,6 +332,8 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
     frameBufferRef.current = null
     sentSeqRef.current = 0
     ackedSeqRef.current = 0
+    hasSpeechRef.current = false
+    silenceSinceRef.current = null
     streamSessionIdRef.current = null
     httpRequestIdRef.current = null
     gatewayRef.current = null
@@ -707,6 +716,22 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
         if (event.cacheUnavailable && gatewayRef.current) {
           markStreamingUnavailable(gatewayRef.current)
         }
+        if (event.code === 'audio_stream_timeout') {
+          const spoken = getDisplayTranscript(transcriptRef.current).fullText.trim()
+          clearTimers()
+          cleanupStreamSubscription()
+          cleanupAudioResources()
+          resetTransientState()
+          dispatchSession({ type: 'RESET' })
+          if (spoken) {
+            setPreservedPartialText(null)
+            onTranscribedRef.current(spoken)
+            window.toast.info(t('chat.input.voice.silence_auto_stopped'))
+          } else {
+            window.toast.info(t('chat.input.voice.silence_auto_stopped_empty'))
+          }
+          return
+        }
         const reason = mapStreamErrorToReason(event.code)
         const next = dispatchSession({ type: 'STREAM_FAILED', reason, message: event.message })
         streamSessionIdRef.current = null
@@ -867,6 +892,24 @@ export function useVoiceRecorder({ onTranscribed, onPartialFailure, disabled = f
 
         const pcm16 = resampler.process(samples)
         if (pcm16.length > 0) {
+          const rms = computePcm16Rms(pcm16)
+          const now = Date.now()
+          if (rms >= AUDIO_SILENCE_RMS_THRESHOLD) {
+            hasSpeechRef.current = true
+            silenceSinceRef.current = null
+          } else if (silenceSinceRef.current === null) {
+            silenceSinceRef.current = now
+          } else if (now - silenceSinceRef.current >= AUDIO_LOCAL_SILENCE_TIMEOUT_MS) {
+            if (!hasSpeechRef.current) {
+              cancelRecording()
+              window.toast.info(t('chat.input.voice.silence_auto_stopped_empty'))
+            } else {
+              window.toast.info(t('chat.input.voice.silence_auto_stopped'))
+              void stopAndTranscribe()
+            }
+            return
+          }
+
           const { capped } = frameBuffer.pushSamples(pcm16)
           if (sessionStateRef.current.phase === 'streaming') {
             pumpStreamFrames(runId)

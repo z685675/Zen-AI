@@ -1945,6 +1945,8 @@
         "device_busy": "麥克風正被其他應用程式佔用或無法讀取，請檢查裝置狀態",
         "dismiss_partial": "忽略",
         "empty_result": "未辨識到有效語音內容",
+        "silence_auto_stopped": "靜音超時，已自動停止錄音",
+        "silence_auto_stopped_empty": "長時間未檢測到語音，已自動停止錄音",
         "failed": "語音轉文字失敗，請重試",
         "fallback_recording": "錄音中 · 停止後轉寫",
         "finalizing": "正在收尾...",

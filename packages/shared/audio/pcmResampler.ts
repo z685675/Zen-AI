@@ -190,6 +190,19 @@ export class PcmResampler {
   }
 }
 
+export const AUDIO_SILENCE_RMS_THRESHOLD = 120
+export const AUDIO_LOCAL_SILENCE_TIMEOUT_MS = 15_000
+
+export function computePcm16Rms(samples: Int16Array): number {
+  if (samples.length === 0) return 0
+  let sumSq = 0
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i]
+    sumSq += v * v
+  }
+  return Math.sqrt(sumSq / samples.length)
+}
+
 export function int16ToLittleEndianBytes(samples: Int16Array): Uint8Array {
   const bytes = new Uint8Array(samples.length * 2)
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)

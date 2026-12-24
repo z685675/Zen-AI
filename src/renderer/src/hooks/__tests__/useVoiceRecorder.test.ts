@@ -511,4 +511,59 @@ describe('useVoiceRecorder', () => {
     expect(onTranscribed).toHaveBeenCalledExactlyOnceWith('已确认半句')
     expect(hook.result.current.preservedPartialText).toBeNull()
   })
+
+  it('stops microphone immediately on server audio_stream_timeout without falling back to HTTP', async () => {
+    vi.useFakeTimers()
+    const h = createAudioTestHarness()
+    const onTranscribed = vi.fn()
+    const hook = renderHook(() => useVoiceRecorder({ onTranscribed }))
+
+    await act(async () => {
+      await hook.result.current.startRecording()
+    })
+    const sid = h.startStream.mock.calls[0][0].sessionId as string
+    act(() => {
+      h.emitAudioSamples(1600)
+      h.emitStreamEvent({ sessionId: sid, type: 'ready', maxDurationSeconds: 60 })
+      h.emitStreamEvent({
+        sessionId: sid,
+        type: 'final',
+        sentence: { sentence_id: 1, revision: 1, text: '你好世界', is_final: true }
+      })
+      h.emitStreamEvent({
+        sessionId: sid,
+        type: 'error',
+        code: 'audio_stream_timeout',
+        message: 'Continuous silence timeout exceeded',
+        fallbackEligible: false
+      })
+    })
+
+    expect(hook.result.current.status).toBe('idle')
+    expect(h.stopTrack).toHaveBeenCalled()
+    expect(h.transcribe).not.toHaveBeenCalled()
+    expect(onTranscribed).toHaveBeenCalledExactlyOnceWith('你好世界')
+  })
+
+  it('auto-cancels pure silence after 15s locally with zero HTTP fallback calls', async () => {
+    vi.useFakeTimers()
+    const h = createAudioTestHarness()
+    const onTranscribed = vi.fn()
+    const hook = renderHook(() => useVoiceRecorder({ onTranscribed }))
+
+    await act(async () => {
+      await hook.result.current.startRecording()
+    })
+    act(() => {
+      // Emit zero-amplitude silence frames over 15+ seconds
+      h.emitAudioSamples(1600, 0)
+      vi.advanceTimersByTime(15_100)
+      h.emitAudioSamples(1600, 0)
+    })
+
+    expect(hook.result.current.status).toBe('idle')
+    expect(h.stopTrack).toHaveBeenCalled()
+    expect(h.transcribe).not.toHaveBeenCalled()
+    expect(onTranscribed).not.toHaveBeenCalled()
+  })
 })

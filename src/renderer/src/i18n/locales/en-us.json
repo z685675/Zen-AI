@@ -1945,6 +1945,8 @@
         "device_busy": "Microphone is in use by another app or unreadable. Please check your device",
         "dismiss_partial": "Dismiss",
         "empty_result": "No speech detected in the recording",
+        "silence_auto_stopped": "Silence timeout reached; recording stopped automatically",
+        "silence_auto_stopped_empty": "No speech detected for a while; recording stopped automatically",
         "failed": "Voice transcription failed. Please try again",
         "fallback_recording": "Recording · transcribes on stop",
         "finalizing": "Finalizing...",

@@ -1945,6 +1945,8 @@
         "device_busy": "麦克风正被其他应用占用或无法读取，请检查设备状态",
         "dismiss_partial": "忽略",
         "empty_result": "未识别到有效语音内容",
+        "silence_auto_stopped": "静音超时，已自动停止录音",
+        "silence_auto_stopped_empty": "长时间未检测到语音，已自动停止录音",
         "failed": "语音转文字失败，请重试",
         "fallback_recording": "录音中 · 停止后转写",
         "finalizing": "正在收尾...",

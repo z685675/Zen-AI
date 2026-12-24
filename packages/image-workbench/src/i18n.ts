@@ -27,7 +27,9 @@ const zh = {
     failed: '语音转写失败，请重试',
     incompleteWithPartial: '转写未完成，可选择保留已确认文字',
     keepPartial: '保留已确认文字',
-    dismissPartial: '忽略'
+    dismissPartial: '忽略',
+    silenceAutoStopped: '静音超时，已自动停止录音',
+    silenceAutoStoppedEmpty: '长时间未检测到语音，已自动停止录音'
   },
   localRoot: '本地导入图片',
   importLocal: '导入本地图直修',
@@ -1286,7 +1288,9 @@ const en = {
     failed: 'Voice transcription failed. Please try again',
     incompleteWithPartial: 'Transcription incomplete. You can keep the confirmed text',
     keepPartial: 'Keep confirmed text',
-    dismissPartial: 'Dismiss'
+    dismissPartial: 'Dismiss',
+    silenceAutoStopped: 'Silence timeout reached; recording stopped automatically',
+    silenceAutoStoppedEmpty: 'No speech detected for a while; recording stopped automatically'
   }
 }
 const options = new URLSearchParams(location.hash.slice(1))

@@ -14,6 +14,7 @@ export type VoiceSessionPhase =
 export type VoiceFailureReason =
   | 'permission_denied'
   | 'security_policy'
+  | 'silence_timeout'
   | 'disabled'
   | 'not_configured'
   | 'rate_limited'
@@ -54,7 +55,11 @@ export type VoiceSessionEvent =
   | Readonly<{ type: 'CANCEL_COMPLETE' }>
   | Readonly<{ type: 'RESET' }>
 
-const NON_FALLBACK_REASONS = new Set<VoiceFailureReason>(['permission_denied', 'security_policy'])
+const NON_FALLBACK_REASONS = new Set<VoiceFailureReason>([
+  'permission_denied',
+  'security_policy',
+  'silence_timeout'
+])
 
 export function isVoiceSessionActive(phase: VoiceSessionPhase): boolean {
   return phase !== 'idle' && phase !== 'completed'

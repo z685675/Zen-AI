@@ -1,9 +1,12 @@
 import {
+  AUDIO_LOCAL_SILENCE_TIMEOUT_MS,
+  AUDIO_SILENCE_RMS_THRESHOLD,
   AUDIO_STREAM_SAMPLE_RATE,
   PcmFrameBuffer,
   PcmResampler,
   VOICE_HANDSHAKE_BUDGET_MS,
   commitLiveSpan,
+  computePcm16Rms,
   createInitialTranscriptState,
   createInitialVoiceSessionState,
   getDisplayTranscript,
@@ -66,6 +69,8 @@ function mapErrorCodeToReason(code: string): VoiceFailureReason {
       return 'rate_limited'
     case 'backpressure':
       return 'backpressure'
+    case 'audio_stream_timeout':
+      return 'silence_timeout'
     default:
       return 'stream_disconnected'
   }
@@ -144,6 +149,8 @@ export function useWorkbenchVoiceInput({
   const sentSeqRef = useRef(0)
   const ackedSeqRef = useRef(0)
   const startedAtRef = useRef(0)
+  const hasSpeechRef = useRef(false)
+  const silenceSinceRef = useRef<number | null>(null)
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const handshakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const drainTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -281,6 +288,8 @@ export function useWorkbenchVoiceInput({
     frameBufferRef.current = null
     sentSeqRef.current = 0
     ackedSeqRef.current = 0
+    hasSpeechRef.current = false
+    silenceSinceRef.current = null
     streamSessionIdRef.current = null
     httpRequestIdRef.current = null
     anchorRef.current = null
@@ -697,6 +706,24 @@ export function useWorkbenchVoiceInput({
           if (event.cacheUnavailable) {
             cachedStreamUnavailableUntil = Date.now() + STREAM_UNAVAILABLE_TTL_MS
           }
+          if (event.code === 'audio_stream_timeout') {
+            const spoken = getDisplayTranscript(transcriptRef.current).fullText.trim()
+            const savedAnchor = anchorRef.current
+            clearTimers()
+            cleanupSubscription()
+            cleanupAudioGraph()
+            resetTransient()
+            dispatchSession({ type: 'RESET' })
+            if (spoken) {
+              anchorRef.current = savedAnchor
+              commitFinalText(spoken)
+              anchorRef.current = null
+              setError(t('voice.silenceAutoStopped'))
+            } else {
+              setError(t('voice.silenceAutoStoppedEmpty'))
+            }
+            return
+          }
           const next = dispatchSession({
             type: 'STREAM_FAILED',
             reason: mapErrorCodeToReason(event.code),
@@ -841,6 +868,24 @@ export function useWorkbenchVoiceInput({
           }
           const pcm16 = resampler.process(samples)
           if (pcm16.length > 0) {
+            const rms = computePcm16Rms(pcm16)
+            const now = Date.now()
+            if (rms >= AUDIO_SILENCE_RMS_THRESHOLD) {
+              hasSpeechRef.current = true
+              silenceSinceRef.current = null
+            } else if (silenceSinceRef.current === null) {
+              silenceSinceRef.current = now
+            } else if (now - silenceSinceRef.current >= AUDIO_LOCAL_SILENCE_TIMEOUT_MS) {
+              if (!hasSpeechRef.current) {
+                cancel()
+                setError(t('voice.silenceAutoStoppedEmpty'))
+              } else {
+                setError(t('voice.silenceAutoStopped'))
+                void stop()
+              }
+              return
+            }
+
             const { capped } = frameBuffer.pushSamples(pcm16)
             if (sessionStateRef.current.phase === 'streaming') {
               pumpStreamFrames(runId)
