@@ -264,6 +264,21 @@ export default function Workbench({
   const [history, setHistory] = useState(false)
   const [configuration, setConfiguration] = useState(false)
   const [preview, setPreview] = useState<{ src: string; alt: string }>()
+  const openPreview = useCallback(
+    (target: { src: string; alt: string }) => {
+      if (bridge?.openImageViewer) {
+        void bridge
+          .openImageViewer({ src: target.src, title: target.alt || t('preview') })
+          .then((opened) => {
+            if (!opened) setPreview(target)
+          })
+          .catch(() => setPreview(target))
+        return
+      }
+      setPreview(target)
+    },
+    [bridge, t]
+  )
   const [promptEditorOpen, setPromptEditorOpen] = useState(false)
   const [nextCursor, setNextCursor] = useState<string>()
   const [historyTotal, setHistoryTotal] = useState(0)
@@ -1019,7 +1034,7 @@ export default function Workbench({
                   .then((value) => setTasks((items) => items.map((item) => (item.id === value.id ? value : item))))
                   .catch(showError)
               }}
-              onPreview={(src) => setPreview({ src, alt: task.prompt })}
+              onPreview={(src) => openPreview({ src, alt: task.prompt })}
               onNotice={setNotice}
               onError={showError}
               onRemoveRecord={record.tasks.every((member) => member.status !== 'running') ? removeRecord : undefined}
@@ -1099,7 +1114,7 @@ export default function Workbench({
             fileInput,
             promptInput,
             onFiles,
-            setPreview,
+            setPreview: openPreview,
             setPromptEditorOpen,
             setConfiguration,
             hydrated,

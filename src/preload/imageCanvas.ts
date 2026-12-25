@@ -47,6 +47,11 @@ const bridge: ImageCanvasBridge = {
   remove: (id) => ipcRenderer.invoke(channels.remove, id),
   exportAsset: (id, action) => ipcRenderer.invoke(channels.exportAsset, { id, action }),
   copyPrompt: (id) => ipcRenderer.invoke(channels.copyPrompt, id),
+  openImageViewer: (input) => ipcRenderer.invoke(channels.openImageViewer, input),
+  viewerGetPayload: () => ipcRenderer.invoke(channels.viewerGetPayload),
+  viewerSetAlwaysOnTop: (pinned) => ipcRenderer.invoke(channels.viewerSetAlwaysOnTop, pinned),
+  viewerToggleMaximize: () => ipcRenderer.invoke(channels.viewerToggleMaximize),
+  viewerClose: () => ipcRenderer.invoke(channels.viewerClose),
   onAppearance: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, appearance: ImageCanvasAppearance) => callback(appearance)
     ipcRenderer.on(channels.appearance, listener)

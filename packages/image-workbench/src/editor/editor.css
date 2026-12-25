@@ -2268,6 +2268,38 @@ body[theme-mode='dark'] .thumbnail-placeholder.running {
   flex-shrink: 0;
 }
 
+/* Native Cross-Monitor Floating Image Viewer Window */
+.standalone-image-viewer {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--zen-bg-elevated, var(--surface));
+  border: 1px solid var(--line);
+  box-sizing: border-box;
+}
+.standalone-viewer-header {
+  -webkit-app-region: drag;
+  cursor: default;
+}
+.standalone-viewer-header button,
+.standalone-viewer-header .image-viewer-controls {
+  -webkit-app-region: no-drag;
+}
+.viewer-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  color: var(--muted);
+}
+.viewer-pin-btn.active {
+  color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 36%, transparent);
+}
+
 /* Animation 5: New Version Scan Reveal Beam */
 .canvas-reveal-beam {
   position: absolute;

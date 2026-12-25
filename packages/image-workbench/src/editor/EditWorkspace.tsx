@@ -73,6 +73,21 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
   const [sourceSize, setSourceSize] = useState<{ width: number; height: number }>({ width: 1, height: 1 })
   const [revealKey, setRevealKey] = useState(0)
   const [preview, setPreview] = useState<{ src: string; alt: string }>()
+  const openPreview = useCallback(
+    (imgSrc: string, alt: string) => {
+      if (bridge.openImageViewer) {
+        void bridge
+          .openImageViewer({ src: imgSrc, title: alt || t('preview') })
+          .then((opened) => {
+            if (!opened) setPreview({ src: imgSrc, alt })
+          })
+          .catch(() => setPreview({ src: imgSrc, alt }))
+        return
+      }
+      setPreview({ src: imgSrc, alt })
+    },
+    [bridge, t]
+  )
   const draftRef = useRef(draft)
   draftRef.current = draft
   const activeAssetRef = useRef(assetId)
@@ -521,7 +536,7 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
               onAnalyze={(forceRefresh) => void runAnalyze(forceRefresh)}
               onCancelAnalyze={cancelAnalyze}
               onClearElements={clearElements}
-              onPreviewImage={(imgSrc, alt) => setPreview({ src: imgSrc, alt })}
+              onPreviewImage={openPreview}
               onApplyNow={() => void apply()}
               canApply={Boolean(choice && !submitted)}
               restyle={draft.restyle}
@@ -557,7 +572,7 @@ export function EditWorkspace({ bridge, initial, catalog, active, preferred, onB
           onAnalyze={(forceRefresh) => void runAnalyze(forceRefresh)}
           onCancelAnalyze={cancelAnalyze}
           onClearElements={clearElements}
-          onPreviewImage={(imgSrc, alt) => setPreview({ src: imgSrc, alt })}
+          onPreviewImage={openPreview}
         />
       </div>
       {preview && (

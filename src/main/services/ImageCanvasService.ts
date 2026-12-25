@@ -18,6 +18,8 @@ import {
   type ImageCanvasRequest,
   type ImageCanvasVisionCatalog,
   imageCanvasVisionProtocols,
+  type ImageViewerOpenInput,
+  type ImageViewerPayload,
   imageViewBounds,
   type LegacyImageRecord
 } from '@shared/config/imageCanvas'
@@ -27,12 +29,13 @@ import { IpcChannel } from '@shared/IpcChannel'
 import type { AudioCapabilities, AudioStreamControlRequest, MicrophonePermissionStatus } from '@shared/managedAudio'
 import {
   app,
-  type BrowserWindow,
+  BrowserWindow,
   clipboard,
   dialog,
   ipcMain,
   nativeImage,
   net,
+  screen,
   session,
   systemPreferences,
   WebContentsView
@@ -65,6 +68,8 @@ import { routeManagedFetch } from './modelTransport/apiFetch'
 
 const logger = loggerService.withContext('ImageCanvas')
 const CANVAS_AUDIO_GRANT_TTL_MS = 15_000
+const MAX_FLOATING_VIEWER_WINDOWS = 8
+const MAX_VIEWER_DATA_URL_CHARS = 32 * 1024 * 1024
 
 function extractFirstAudioApiKey(rawKey?: string): string {
   if (!rawKey) return ''
@@ -91,6 +96,8 @@ export class ImageCanvasService {
   private accountRevision = 0
   private audioGrantExpiresAt = 0
   private readonly activeCanvasTranscribeIds = new Set<string>()
+  private readonly viewerWindows = new Map<number, { window: BrowserWindow; payload: ImageViewerPayload }>()
+  private lastAppearance: Required<ImageCanvasAppearance> = canvasAppearance()
   private language = 'zh-CN'
   private providers: ImageCanvasProvider[] = []
   private closing?: Promise<void>
@@ -119,12 +126,37 @@ export class ImageCanvasService {
       event.sender === this.view.webContents &&
       event.senderFrame === event.sender.mainFrame &&
       event.senderFrame?.url.split('#')[0] === pathToFileURL(this.page).href
+    const authorizedViewer = (event: Electron.IpcMainInvokeEvent) =>
+      this.viewerWindows.has(event.sender.id) &&
+      event.senderFrame === event.sender.mainFrame &&
+      event.senderFrame?.url.split('#')[0] === pathToFileURL(this.page).href
     const handle = (channel: string, handler: (input: any) => unknown) => {
       ipcMain.removeHandler(channel)
       ipcMain.handle(channel, (event, input) => {
         if (!authorized(event)) throw new Error('invalid_canvas_sender')
         try {
           const result = handler(input)
+          return result instanceof Promise
+            ? result.catch((error) => {
+                throw new Error(canvasErrorCode(error))
+              })
+            : result
+        } catch (error) {
+          throw new Error(canvasErrorCode(error))
+        }
+      })
+    }
+    const handleViewer = (
+      channel: string,
+      handler: (entry: { window: BrowserWindow; payload: ImageViewerPayload }, input: any) => unknown
+    ) => {
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, (event, input) => {
+        if (!authorizedViewer(event)) throw new Error('invalid_canvas_sender')
+        const entry = this.viewerWindows.get(event.sender.id)
+        if (!entry || entry.window.isDestroyed()) throw new Error('invalid_canvas_sender')
+        try {
+          const result = handler(entry, input)
           return result instanceof Promise
             ? result.catch((error) => {
                 throw new Error(canvasErrorCode(error))
@@ -400,6 +432,25 @@ export class ImageCanvasService {
       await writeFile(result.filePath, image.toPNG())
       return true
     })
+    handle(channels.openImageViewer, (input: ImageViewerOpenInput) => this.openFloatingImageViewer(input))
+    handleViewer(channels.viewerGetPayload, (entry) => entry.payload)
+    handleViewer(channels.viewerSetAlwaysOnTop, (entry, pinned: unknown) => {
+      const next = Boolean(pinned)
+      entry.window.setAlwaysOnTop(next, next ? 'floating' : 'normal')
+      entry.payload = { ...entry.payload, alwaysOnTop: next }
+      return next
+    })
+    handleViewer(channels.viewerToggleMaximize, (entry) => {
+      if (entry.window.isMaximized()) {
+        entry.window.unmaximize()
+        return false
+      }
+      entry.window.maximize()
+      return true
+    })
+    handleViewer(channels.viewerClose, (entry) => {
+      if (!entry.window.isDestroyed()) entry.window.close()
+    })
     const handleAudioStreamChunk = (event: Electron.IpcMainEvent, payload: unknown) => {
       if (!authorized(event) || !this.view) return
       if (!payload || typeof payload !== 'object') return
@@ -424,12 +475,130 @@ export class ImageCanvasService {
       this.viewVisible = false
       this.revokeAudioGrantAndCancel()
       this.promptEnhancer.cancelAll()
+      this.closeAllViewers()
       ipcMain.off(channels.flushed, acknowledgeFlush)
       ipcMain.off(channels.audioStreamChunk, handleAudioStreamChunk)
       this.resolveFlush?.()
       this.view?.webContents.close()
       this.view = undefined
     })
+  }
+
+  private closeAllViewers(): void {
+    for (const [id, entry] of [...this.viewerWindows]) {
+      this.viewerWindows.delete(id)
+      if (!entry.window.isDestroyed()) entry.window.close()
+    }
+  }
+
+  private async openFloatingImageViewer(input: ImageViewerOpenInput): Promise<boolean> {
+    if (!input || typeof input.src !== 'string' || input.src.length > MAX_VIEWER_DATA_URL_CHARS) {
+      throw new Error('invalid_image')
+    }
+    // Strict data-URL raster validation (rejects http/https/file/svg/malformed payloads)
+    decodeImage(input.src)
+    const title =
+      typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 120) : 'Preview'
+
+    // Enforce bounded floating viewer window pool by retiring the oldest window first
+    while (this.viewerWindows.size >= MAX_FLOATING_VIEWER_WINDOWS) {
+      const oldest = this.viewerWindows.entries().next().value
+      if (!oldest) break
+      this.viewerWindows.delete(oldest[0])
+      if (!oldest[1].window.isDestroyed()) oldest[1].window.close()
+    }
+
+    // Compute natural aspect-ratio-aware bounds positioned cleanly on the active display
+    let workArea = { x: 80, y: 60, width: 1280, height: 800 }
+    try {
+      const parentBounds =
+        typeof this.window.getBounds === 'function' && !this.window.isDestroyed()
+          ? this.window.getBounds()
+          : workArea
+      const display = screen?.getDisplayMatching?.(parentBounds) ?? screen?.getPrimaryDisplay?.()
+      if (display?.workArea) workArea = display.workArea
+    } catch {
+      /* Fallback to default workArea when running under minimal mocks. */
+    }
+
+    let imgW = 860
+    let imgH = 660
+    try {
+      const size = nativeImage?.createFromDataURL?.(input.src)?.getSize?.()
+      if (size && size.width > 0 && size.height > 0) {
+        imgW = size.width
+        imgH = size.height
+      }
+    } catch {
+      /* Keep default aspect ratio if nativeImage is mocked. */
+    }
+
+    const maxW = Math.min(1080, Math.max(480, Math.round(workArea.width * 0.78)))
+    const maxH = Math.min(820, Math.max(380, Math.round(workArea.height * 0.8)))
+    const chromeH = 82
+    const scale = Math.min((maxW - 40) / imgW, (maxH - chromeH - 24) / imgH, 1)
+    const width = Math.max(460, Math.min(maxW, Math.round(imgW * scale) + 40))
+    const height = Math.max(360, Math.min(maxH, Math.round(imgH * scale) + chromeH + 24))
+    const cascade = (this.viewerWindows.size % 6) * 28
+    const x = Math.round(workArea.x + Math.max(20, (workArea.width - width) / 2) + cascade)
+    const y = Math.round(workArea.y + Math.max(20, (workArea.height - height) / 2) + cascade)
+
+    const isolated = session.fromPartition('persist:zen-image-canvas')
+    const viewer = new BrowserWindow({
+      width,
+      height,
+      x,
+      y,
+      minWidth: 340,
+      minHeight: 280,
+      frame: false,
+      title,
+      resizable: true,
+      movable: true,
+      maximizable: true,
+      minimizable: true,
+      alwaysOnTop: false,
+      show: false,
+      backgroundColor: this.lastAppearance.theme === 'dark' ? '#141517' : '#f8f9fa',
+      webPreferences: {
+        session: isolated,
+        preload: join(__dirname, '../preload/imageCanvas.js'),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true
+      }
+    })
+
+    const wcId = viewer.webContents.id
+    this.viewerWindows.set(wcId, {
+      window: viewer,
+      payload: { src: input.src, title, alwaysOnTop: false }
+    })
+
+    viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    viewer.webContents.on('will-navigate', (event) => event.preventDefault())
+    viewer.webContents.on('will-redirect', (event) => event.preventDefault())
+    viewer.once('ready-to-show', () => {
+      if (!viewer.isDestroyed()) viewer.show()
+    })
+    viewer.once('closed', () => {
+      this.viewerWindows.delete(wcId)
+    })
+
+    const { userFontFamily: fontFamily, ...appearance } = this.lastAppearance
+    await viewer.webContents.loadFile(this.page, {
+      hash: new URLSearchParams({
+        mode: 'viewer',
+        ...appearance,
+        fontFamily,
+        os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'mac' : 'linux'
+      }).toString()
+    })
+    if (!viewer.isDestroyed() && !viewer.isVisible?.()) {
+      viewer.show()
+    }
+    return true
   }
 
   private resolveFlush?: () => void
@@ -714,7 +883,9 @@ export class ImageCanvasService {
         }
       })
       this.resize(input.bounds)
-      const { userFontFamily: fontFamily, ...appearance } = canvasAppearance(input)
+      const resolvedAppearance = canvasAppearance(input)
+      this.lastAppearance = resolvedAppearance
+      const { userFontFamily: fontFamily, ...appearance } = resolvedAppearance
       this.language = appearance.language
       await view.webContents.loadFile(this.page, {
         hash: new URLSearchParams({
@@ -756,11 +927,19 @@ export class ImageCanvasService {
   }
 
   setAppearance(input: ImageCanvasAppearance): void {
-    const view = this.view
-    if (!view || view.webContents.isDestroyed() || !input || typeof input !== 'object') return
+    if (!input || typeof input !== 'object') return
     const appearance = canvasAppearance(input)
+    this.lastAppearance = appearance
     this.language = appearance.language
-    view.webContents.send(channels.appearance, appearance)
+    const view = this.view
+    if (view && !view.webContents.isDestroyed()) {
+      view.webContents.send(channels.appearance, appearance)
+    }
+    for (const entry of this.viewerWindows.values()) {
+      if (!entry.window.isDestroyed() && !entry.window.webContents.isDestroyed()) {
+        entry.window.webContents.send(channels.appearance, appearance)
+      }
+    }
   }
 
   async close(): Promise<void> {

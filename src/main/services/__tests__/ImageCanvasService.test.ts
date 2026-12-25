@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: any, input?: any) => any>(),
   listeners: new Map<string, (event: any) => void>(),
   views: [] as any[],
+  viewerWindows: [] as any[],
   beforeRequest: vi.fn(),
   permissionRequestHandler: undefined as any,
   permissionCheckHandler: undefined as any,
@@ -42,6 +43,63 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/mock/user-data' },
   net: { fetch: vi.fn() },
   clipboard: { writeText: mocks.copyText },
+  nativeImage: {
+    createFromDataURL: () => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 800, height: 600 }),
+      toPNG: () => Buffer.from('png')
+    })
+  },
+  screen: {
+    getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } })
+  },
+  BrowserWindow: class {
+    private destroyed = false
+    private visible = false
+    private maximized = false
+    private alwaysOnTop = false
+    private onceHandlers = new Map<string, () => void>()
+    webContents = {
+      id: Math.floor(Math.random() * 100000) + 20000,
+      mainFrame: { url: '' },
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
+      once: vi.fn(),
+      isDestroyed: () => this.destroyed,
+      loadFile: vi.fn(async (filePath: string) => {
+        this.webContents.mainFrame.url = pathToFileURL(filePath).href
+      }),
+      send: vi.fn()
+    }
+    setAlwaysOnTop = vi.fn((flag: boolean) => {
+      this.alwaysOnTop = flag
+    })
+    isAlwaysOnTop = () => this.alwaysOnTop
+    isMaximized = () => this.maximized
+    maximize = vi.fn(() => {
+      this.maximized = true
+    })
+    unmaximize = vi.fn(() => {
+      this.maximized = false
+    })
+    isVisible = () => this.visible
+    show = vi.fn(() => {
+      this.visible = true
+    })
+    isDestroyed = () => this.destroyed
+    once = vi.fn((event: string, cb: () => void) => {
+      this.onceHandlers.set(event, cb)
+    })
+    close = vi.fn(() => {
+      if (this.destroyed) return
+      this.destroyed = true
+      this.onceHandlers.get('closed')?.()
+    })
+    constructor(public options: any) {
+      mocks.viewerWindows.push(this)
+    }
+  },
   ipcMain: {
     handle: (channel: string, handler: any) => mocks.handlers.set(channel, handler),
     removeHandler: vi.fn(),
@@ -508,5 +566,72 @@ describe('bundled canvas isolation', () => {
     expect(checkPerm(view.webContents, 'media', 'file://', { mediaType: 'audio', isMainFrame: true })).toBe(false)
 
     await service.close()
+  })
+
+  it('opens isolated native cross-monitor floating image viewer windows with pin/maximize/appearance sync', async () => {
+    mocks.viewerWindows.length = 0
+    let onMainClosed: (() => void) | undefined
+    const mainWin = {
+      isDestroyed: () => false,
+      getBounds: () => ({ x: 100, y: 100, width: 1200, height: 800 }),
+      once: vi.fn((event: string, cb: () => void) => {
+        if (event === 'closed') onMainClosed = cb
+      }),
+      webContents: { getZoomFactor: () => 1, send: vi.fn() },
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() }
+    } as unknown as BrowserWindow
+
+    const service = new ImageCanvasService(mainWin)
+    await service.open({
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      providers: [],
+      theme: 'dark',
+      themePreset: 'codex',
+      language: 'zh-CN'
+    })
+    const view = mocks.views.at(-1)
+    const canvasSender = { sender: view.webContents, senderFrame: view.webContents.mainFrame }
+    const validPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII='
+
+    const openViewer = mocks.handlers.get(channels.openImageViewer)!
+    // Reject non-data URLs (e.g., remote https or SVG)
+    await expect(openViewer(canvasSender, { src: 'https://evil.example/a.png', title: 'Evil' })).rejects.toThrow()
+    await expect(openViewer(canvasSender, { src: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=', title: 'SVG' })).rejects.toThrow()
+
+    // Open a valid native floating viewer window
+    expect(await openViewer(canvasSender, { src: validPng, title: '参考图 1' })).toBe(true)
+    expect(mocks.viewerWindows).toHaveLength(1)
+    const viewerWin = mocks.viewerWindows[0]
+    expect(viewerWin.options.frame).toBe(false)
+    expect(viewerWin.options.resizable).toBe(true)
+    expect(viewerWin.options.webPreferences.sandbox).toBe(true)
+    expect(viewerWin.options.webPreferences.contextIsolation).toBe(true)
+    expect(viewerWin.options.webPreferences.nodeIntegration).toBe(false)
+    expect(viewerWin.show).toHaveBeenCalled()
+
+    const viewerSender = { sender: viewerWin.webContents, senderFrame: viewerWin.webContents.mainFrame }
+    const getPayload = mocks.handlers.get(channels.viewerGetPayload)!
+    const setPin = mocks.handlers.get(channels.viewerSetAlwaysOnTop)!
+    const toggleMax = mocks.handlers.get(channels.viewerToggleMaximize)!
+
+    // Viewer can read its own payload, toggle alwaysOnTop & maximize; workbench view cannot spoof viewer IPC
+    expect(() => getPayload(canvasSender)).toThrow('invalid_canvas_sender')
+    expect(getPayload(viewerSender)).toEqual({ src: validPng, title: '参考图 1', alwaysOnTop: false })
+    expect(setPin(viewerSender, true)).toBe(true)
+    expect(viewerWin.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating')
+    expect(toggleMax(viewerSender)).toBe(true)
+    expect(viewerWin.maximize).toHaveBeenCalledOnce()
+
+    // Appearance sync propagates to open floating viewer windows
+    service.setAppearance({ theme: 'light', themePreset: 'zen-paper', language: 'en-US' })
+    expect(viewerWin.webContents.send).toHaveBeenCalledWith(
+      channels.appearance,
+      expect.objectContaining({ theme: 'light', themePreset: 'zen-paper', language: 'en-US' })
+    )
+
+    // Closing the main window cleans up all open floating viewer windows
+    onMainClosed?.()
+    expect(viewerWin.close).toHaveBeenCalledOnce()
   })
 })

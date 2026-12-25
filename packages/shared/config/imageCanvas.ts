@@ -380,6 +380,15 @@ export type ImageCanvasAudioPolishRequest = Readonly<{
   language?: string
   requestId?: string
 }>
+export type ImageViewerOpenInput = Readonly<{
+  src: string
+  title?: string
+}>
+export type ImageViewerPayload = Readonly<{
+  src: string
+  title: string
+  alwaysOnTop: boolean
+}>
 export type ImageCanvasBridge = {
   catalog: () => Promise<ImageCanvasCatalog>
   visionCatalog?: () => Promise<ImageCanvasVisionCatalog>
@@ -413,6 +422,11 @@ export type ImageCanvasBridge = {
   remove: (id: string) => Promise<void>
   exportAsset: (id: string, action: 'save' | 'copy') => Promise<boolean>
   copyPrompt: (id: string) => Promise<void>
+  openImageViewer?: (input: ImageViewerOpenInput) => Promise<boolean>
+  viewerGetPayload?: () => Promise<ImageViewerPayload | null>
+  viewerSetAlwaysOnTop?: (pinned: boolean) => Promise<boolean>
+  viewerToggleMaximize?: () => Promise<boolean>
+  viewerClose?: () => Promise<void>
   flush: (callback: () => Promise<void>) => () => void
   onAppearance: (callback: (appearance: ImageCanvasAppearance) => void) => () => void
 }
@@ -461,6 +475,11 @@ export const imageCanvasChannels = {
   remove: 'image-canvas:remove',
   exportAsset: 'image-canvas:export',
   copyPrompt: 'image-canvas:copy-prompt',
+  openImageViewer: 'image-canvas:open-image-viewer',
+  viewerGetPayload: 'image-canvas:viewer-get-payload',
+  viewerSetAlwaysOnTop: 'image-canvas:viewer-set-always-on-top',
+  viewerToggleMaximize: 'image-canvas:viewer-toggle-maximize',
+  viewerClose: 'image-canvas:viewer-close',
   appearance: 'image-canvas:appearance',
   flush: 'image-canvas:flush',
   flushed: 'image-canvas:flushed'

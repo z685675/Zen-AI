@@ -8,10 +8,12 @@ import { createRoot } from 'react-dom/client'
 import { useTranslation } from 'react-i18next'
 
 import i18next from './i18n'
+import { StandaloneImageViewer } from './StandaloneImageViewer'
 import { VideoWorkbench } from './VideoWorkbench'
 import Workbench from './Workbench'
 
 const appearance = new URLSearchParams(location.hash.slice(1))
+const isViewerMode = appearance.get('mode') === 'viewer'
 document.body.setAttribute('os', appearance.get('os') || '')
 function applyAppearance({ theme, themePreset, userFontFamily, language }: ImageCanvasAppearance) {
   document.body.setAttribute('theme-mode', theme === 'dark' ? 'dark' : 'light')
@@ -25,6 +27,7 @@ function applyAppearance({ theme, themePreset, userFontFamily, language }: Image
 applyAppearance({
   theme: appearance.get('theme') === 'dark' ? 'dark' : 'light',
   themePreset: appearance.get('themePreset') === 'zen-paper' ? 'zen-paper' : 'codex',
+  language: appearance.get('language') || undefined,
   userFontFamily: appearance.get('userFontFamily') || appearance.get('fontFamily') || undefined
 })
 window.imageCanvas?.onAppearance?.(applyAppearance)
@@ -59,4 +62,4 @@ function MediaWorkspace() {
     </div>
   )
 }
-createRoot(document.getElementById('root')!).render(<MediaWorkspace />)
+createRoot(document.getElementById('root')!).render(isViewerMode ? <StandaloneImageViewer /> : <MediaWorkspace />)
