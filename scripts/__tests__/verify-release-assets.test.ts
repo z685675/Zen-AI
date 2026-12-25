@@ -72,3 +72,38 @@ it('checks release metadata against actual bytes, including same-size replacemen
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('accepts Windows NSIS latest.yml entries without a size field while still verifying sha512 and non-empty bytes', async () => {
+  const { verifyReleaseMetadata } = createRequire(import.meta.url)('../verify-release-metadata.js')
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'zen-release-win-'))
+  try {
+    const x64Url = 'Zen-AI-1.2.3-windows-x64-setup.exe'
+    const arm64Url = 'Zen-AI-1.2.3-windows-arm64-setup.exe'
+    const x64Sha = createHash('sha512').update('win-x64-payload').digest('base64')
+    const arm64Sha = createHash('sha512').update('win-arm64-payload').digest('base64')
+    writeFileSync(path.join(dir, x64Url), 'win-x64-payload')
+    writeFileSync(path.join(dir, arm64Url), 'win-arm64-payload')
+    writeFileSync(
+      path.join(dir, 'latest.yml'),
+      [
+        'version: 1.2.3',
+        'files:',
+        `  - url: ${x64Url}`,
+        `    sha512: ${x64Sha}`,
+        `  - url: ${arm64Url}`,
+        `    sha512: ${arm64Sha}`,
+        `path: ${x64Url}`,
+        `sha512: ${x64Sha}`
+      ].join('\n')
+    )
+    const checksums = await verifyReleaseMetadata(dir)
+    expect(checksums).toContain(`  ${x64Url}`)
+    expect(checksums).toContain(`  ${arm64Url}`)
+
+    // Empty file must still be rejected even when size is omitted
+    writeFileSync(path.join(dir, arm64Url), '')
+    await expect(verifyReleaseMetadata(dir)).rejects.toThrow('Size mismatch')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

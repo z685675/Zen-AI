@@ -7,19 +7,23 @@ async function verifyReleaseMetadata(directory) {
   const files = new Map()
   const digests = new Map()
   async function check(url, size, sha512) {
+    if (typeof url !== 'string' || typeof sha512 !== 'string' || !sha512.trim()) {
+      throw new Error('Invalid release asset name or size')
+    }
     const name = decodeURIComponent(url)
+    const hasSize = size !== undefined && size !== null
     if (
-      typeof url !== 'string' ||
       !/^[a-zA-Z0-9][a-zA-Z0-9._ +()-]*$/.test(name) ||
-      !Number.isSafeInteger(size) ||
-      size <= 0
+      (hasSize && (!Number.isSafeInteger(size) || size <= 0))
     ) {
       throw new Error('Invalid release asset name or size')
     }
     const local = name.replace(/^Zen[ .]AI-(.+-macos-.+\.dmg)$/, 'Zen-AI-$1')
     const file = path.join(directory, local)
     const stat = fs.lstatSync(file)
-    if (!stat.isFile() || stat.size !== size) throw new Error('Size mismatch for ' + name)
+    if (!stat.isFile() || stat.size <= 0 || (hasSize && stat.size !== size)) {
+      throw new Error('Size mismatch for ' + name)
+    }
     if (!digests.has(local)) {
       const hash = createHash('sha512')
       for await (const chunk of fs.createReadStream(file)) hash.update(chunk)
@@ -34,7 +38,10 @@ async function verifyReleaseMetadata(directory) {
     if (!Array.isArray(data?.files) || !data.files.length) throw new Error('Missing files in ' + filename)
     for (const file of data.files) await check(file.url, file.size, file.sha512)
     if (data.path != null || data.sha512 != null) {
-      const target = data.files.find((file) => decodeURIComponent(file.url) === decodeURIComponent(data.path))
+      if (typeof data.path !== 'string') throw new Error('Unlisted update path in ' + filename)
+      const target = data.files.find(
+        (file) => typeof file?.url === 'string' && decodeURIComponent(file.url) === decodeURIComponent(data.path)
+      )
       if (!target) throw new Error('Unlisted update path in ' + filename)
       await check(data.path, data.size ?? target.size, data.sha512)
     }
