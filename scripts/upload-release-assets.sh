@@ -18,7 +18,15 @@ ALI_SSH_USER="$(required_env ALI_SSH_USER)"
 ALI_DEPLOY_PATH="$(required_env ALI_DEPLOY_PATH)"
 RELEASE_ASSETS_DIR="$(required_env RELEASE_ASSETS_DIR)"
 
-PORT="$(printf '%s' "${ALI_SSH_PORT:-22}" | tr -d '\r\n')"
+PORT="$(printf '%s' "${ALI_SSH_PORT:-}" | tr -d '\r\n')"
+PORT="${PORT:-22}"
+META_SSH_HOST="$(printf '%s' "${META_SSH_HOST:-}" | tr -d '\r\n')"
+META_SSH_PORT="$(printf '%s' "${META_SSH_PORT:-}" | tr -d '\r\n')"
+META_SSH_PORT="${META_SSH_PORT:-$PORT}"
+META_SSH_USER="$(printf '%s' "${META_SSH_USER:-}" | tr -d '\r\n')"
+META_SSH_USER="${META_SSH_USER:-$ALI_SSH_USER}"
+META_DEPLOY_PATH="$(printf '%s' "${META_DEPLOY_PATH:-}" | tr -d '\r\n')"
+META_DEPLOY_PATH="${META_DEPLOY_PATH:-$ALI_DEPLOY_PATH}"
 SOURCE_DIR="${RELEASE_ASSETS_DIR%/}"
 PARALLEL_JOBS="$(printf '%s' "${UPLOAD_PARALLEL_JOBS:-4}" | tr -d '\r\n')"
 KEEP_RELEASES="$(printf '%s' "${KEEP_RELEASES:-2}" | tr -d '\r\n')"
@@ -31,6 +39,7 @@ fi
 
 SSH_TARGET="${ALI_SSH_USER}@${ALI_SSH_HOST}"
 SSH_OPTS=(
+  -i "$HOME/.ssh/id_rsa"
   -p "$PORT"
   -o StrictHostKeyChecking=accept-new
   -o BatchMode=yes
@@ -39,7 +48,7 @@ SSH_OPTS=(
   -o ServerAliveCountMax=4
   -o ConnectTimeout=20
 )
-SSH_CMD="ssh -p ${PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o Compression=no -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20"
+SSH_CMD="ssh -i ${HOME}/.ssh/id_rsa -p ${PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o Compression=no -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20"
 
 # Validate before connecting. Manifest references take priority over optional exclusions.
 checksums="$(node "$(dirname "$0")/verify-release-metadata.js" "$SOURCE_DIR")"
@@ -92,7 +101,7 @@ for file_path in "${SOURCE_DIR}"/*; do
   fi
 
   case "$base_name" in
-    latest*.yml|release-history.json)
+    latest*.yml|release-history.json|*.sha256)
       metadata_files+=("$file_path")
       ;;
     *)
@@ -209,13 +218,43 @@ fi
 if (( ${#metadata_files[@]} > 0 )); then
   # Verify destination bytes including the hardlinked DMG aliases.
   ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "cd '${ALI_DEPLOY_PATH}' && sha512sum --check --strict -" <<< "$checksums"
-  echo "Publishing ${#metadata_files[@]} metadata files..."
+  echo "Publishing ${#metadata_files[@]} metadata files to ${SSH_TARGET}:${ALI_DEPLOY_PATH}..."
   rsync -av \
     --checksum \
     --chmod=F644 \
     -e "$SSH_CMD" \
     "${metadata_files[@]}" \
     "${SSH_TARGET}:${ALI_DEPLOY_PATH}/"
+
+  # If a separate metadata/update-feed server is configured (e.g. download.925636.xyz redirecting
+  # large binaries to the high-bandwidth mirror), publish ONLY the tiny metadata/checksum files
+  # there AFTER the primary payload mirror has passed strict SHA-512 verification.
+  if [[ -n "$META_SSH_HOST" && ( "$META_SSH_HOST" != "$ALI_SSH_HOST" || "$META_DEPLOY_PATH" != "$ALI_DEPLOY_PATH" ) ]]; then
+    META_KEY="${HOME}/.ssh/id_rsa"
+    if [[ -f "${HOME}/.ssh/id_meta" ]]; then
+      META_KEY="${HOME}/.ssh/id_meta"
+    fi
+    META_TARGET="${META_SSH_USER}@${META_SSH_HOST}"
+    META_SSH_OPTS=(
+      -i "$META_KEY"
+      -p "$META_SSH_PORT"
+      -o StrictHostKeyChecking=accept-new
+      -o BatchMode=yes
+      -o Compression=no
+      -o ServerAliveInterval=15
+      -o ServerAliveCountMax=4
+      -o ConnectTimeout=20
+    )
+    META_SSH_CMD="ssh -i ${META_KEY} -p ${META_SSH_PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o Compression=no -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20"
+    echo "Publishing ${#metadata_files[@]} metadata files to feed server ${META_TARGET}:${META_DEPLOY_PATH}..."
+    ssh "${META_SSH_OPTS[@]}" "$META_TARGET" "mkdir -p '${META_DEPLOY_PATH}'"
+    rsync -av \
+      --checksum \
+      --chmod=F644 \
+      -e "$META_SSH_CMD" \
+      "${metadata_files[@]}" \
+      "${META_TARGET}:${META_DEPLOY_PATH}/"
+  fi
 fi
 
 # Clean up partial transfer directory and prune old versioned installers to prevent disk exhaustion.

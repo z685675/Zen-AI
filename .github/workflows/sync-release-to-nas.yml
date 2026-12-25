@@ -81,10 +81,15 @@ jobs:
       - name: Prepare SSH key
         env:
           ALI_SSH_KEY: ${{ secrets.ALI_SSH_KEY }}
+          META_SSH_KEY: ${{ secrets.META_SSH_KEY }}
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "$ALI_SSH_KEY" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
+          if [ -n "$META_SSH_KEY" ]; then
+            printf '%s\n' "$META_SSH_KEY" > ~/.ssh/id_meta
+            chmod 600 ~/.ssh/id_meta
+          fi
 
       - name: Upload assets to Ali server
         env:
@@ -92,6 +97,10 @@ jobs:
           ALI_SSH_PORT: ${{ secrets.ALI_SSH_PORT }}
           ALI_SSH_USER: ${{ secrets.ALI_SSH_USER }}
           ALI_DEPLOY_PATH: ${{ secrets.ALI_DEPLOY_PATH }}
+          META_SSH_HOST: ${{ secrets.META_SSH_HOST }}
+          META_SSH_PORT: ${{ secrets.META_SSH_PORT }}
+          META_SSH_USER: ${{ secrets.META_SSH_USER }}
+          META_DEPLOY_PATH: ${{ secrets.META_DEPLOY_PATH }}
           RELEASE_ASSETS_DIR: release-assets
           RELEASE_TAG: ${{ steps.release-tag.outputs.tag }}
           UPLOAD_PARALLEL_JOBS: '4'
