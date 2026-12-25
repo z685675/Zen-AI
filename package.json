@@ -1,6 +1,6 @@
 {
   "name": "zen-ai",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "description": "An independent AI desktop workspace for Windows and macOS.",
   "desktopName": "ZenAI.desktop",
