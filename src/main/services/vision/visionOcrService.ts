@@ -17,6 +17,7 @@ import { visionFileFormat } from './visionOcrFiles'
 const MAX_PIXELS = 40_000_000
 const MAX_ENCODED = 1.5 * 1024 * 1024
 const MAX_RESPONSE = 512 * 1024
+export const VISION_OCR_TIMEOUT_MS = 45_000
 const PROMPT_VERSION = 'vision-ocr:v1'
 const SYSTEM_PROMPT =
   'Transcribe visible text and preserve reading order, tables and formulas in plain text or Markdown. ' +
@@ -210,6 +211,7 @@ export function createVisionOcrFetch(
 }
 
 function knownReasoningMinimum(id: string) {
+  if (/^gpt-6(?:\.\d+)?(?:-|$)/.test(id)) return /(?:^|-)pro(?:-|$)/.test(id) ? 'medium' : 'none'
   if (/^gpt-5\.[123](?:-|$)/.test(id)) return /(?:^|-)pro(?:-|$)/.test(id) ? 'medium' : 'none'
   if (/^gpt-5(?:-(?:mini|nano))?(?:-\d{4}-\d{2}-\d{2})?$/.test(id)) return 'minimal'
   if (/^o[134](?:-mini)?(?:-\d{4}-\d{2}-\d{2})?$/.test(id)) return 'low'
@@ -229,7 +231,7 @@ function reasoningOptions(
   const minimum = declaredMinimum ?? knownReasoningMinimum(id)
   switch (protocol) {
     case 'gemini':
-      if (/gemini-3/.test(id))
+      if (/gemini-[34]/.test(id))
         return {
           google: { thinkingConfig: { includeThoughts: false, thinkingLevel: /pro/.test(id) ? 'low' : 'minimal' } }
         }
@@ -237,7 +239,7 @@ function reasoningOptions(
         return { google: { thinkingConfig: { includeThoughts: false, thinkingBudget: /pro/.test(id) ? 128 : 0 } } }
       break
     case 'anthropic-messages':
-      if (capability?.reasoning || /claude-(?:opus|sonnet|haiku)-4/.test(id))
+      if (capability?.reasoning || /claude-(?:opus|sonnet|haiku)-[45]/.test(id))
         return { anthropic: { thinking: { type: 'disabled' } } }
       break
     case 'openai-responses':
@@ -270,7 +272,7 @@ export class VisionOcrService {
     runTurn?: VisionTurnRunner
   }): Promise<string> {
     const { provider, model, endpoint, credentials, image, languages, runTurn } = options
-    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(25_000)])
+    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(VISION_OCR_TIMEOUT_MS)])
     try {
       signal.throwIfAborted()
       const protocol = resolveVisionModelProtocol(provider, model)

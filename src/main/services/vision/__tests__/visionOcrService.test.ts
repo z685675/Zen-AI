@@ -216,4 +216,64 @@ describe('single-turn vision OCR through SDK adapters', () => {
     header.writeUInt32BE(crc32(header.subarray(12, 29)), 29)
     await expect(normalizeVisionOcrImage(header, signal())).rejects.toMatchObject({ code: 'payload_too_large' })
   })
+
+  it('disables or minimizes reasoning for gpt-6, gemini-4, and claude-5 families', async () => {
+    const cases: Array<{
+      type: string
+      version: string
+      modelId: string
+      payload: unknown
+      assertBody: (body: Record<string, any>) => void
+    }> = [
+      {
+        type: 'openai',
+        version: 'v1',
+        modelId: 'gpt-6.1-terra',
+        payload: chat(),
+        assertBody: (body) => expect(body.reasoning_effort).toBe('none')
+      },
+      {
+        type: 'gemini',
+        version: 'v1beta',
+        modelId: 'gemini-4-hydrogen',
+        payload: { candidates: [{ content: { role: 'model', parts: [{ text: 'line' }] }, finishReason: 'STOP' }] },
+        assertBody: (body) =>
+          expect(body.generationConfig?.thinkingConfig).toMatchObject({
+            includeThoughts: false,
+            thinkingLevel: 'minimal'
+          })
+      },
+      {
+        type: 'anthropic',
+        version: 'v1',
+        modelId: 'claude-haiku-5-5',
+        payload: {
+          id: 'msg',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-haiku-5-5',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'line' }],
+          usage: { input_tokens: 10, output_tokens: 2 }
+        },
+        // @ai-sdk/anthropic maps thinking.type='disabled' to omitting or explicitly disabling thinking on the wire
+        assertBody: (body) => expect(body.thinking?.type).not.toBe('enabled')
+      }
+    ]
+
+    for (const item of cases) {
+      let parsed: Record<string, any> = {}
+      const send = vi.fn<typeof fetch>(async (_url, init) => {
+        parsed = JSON.parse(await new Response(init?.body).text())
+        return Response.json(item.payload)
+      })
+      const base = options(item.type, item.version)
+      const text = await new VisionOcrService(send).extract({
+        ...base,
+        model: { id: item.modelId, provider: 'test' } as Model
+      })
+      expect(text).toBe('line')
+      item.assertBody(parsed)
+    }
+  })
 })
