@@ -18,7 +18,7 @@ import { IpcChannel } from '@shared/IpcChannel'
 import type { StoreSyncAction } from '@types'
 import { BrowserWindow, ipcMain } from 'electron'
 
-import { invalidateVisionOcrAccount, isVisionOcrProviderChange } from './vision/visionOcrLifecycle'
+import { handleVisionOcrStoreAction } from './vision/visionOcrLifecycle'
 
 /**
  * StoreSyncService class manages Redux store synchronization between multiple windows in the main process
@@ -137,7 +137,7 @@ export class StoreSyncService {
    * @param action Redux action to broadcast
    */
   private broadcastToOtherWindows(sourceWindowId: number, action: StoreSyncAction): void {
-    if (isVisionOcrProviderChange(action.type)) invalidateVisionOcrAccount()
+    handleVisionOcrStoreAction(action)
 
     // Add metadata to indicate this action came from sync
     const syncAction = {

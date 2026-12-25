@@ -663,8 +663,8 @@ async function boundRenderedPageImage(rawBuffer: Buffer, signal?: AbortSignal): 
 }
 
 function isCancellationError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) {
-    return signal.reason?.name !== 'TimeoutError'
+  if (signal) {
+    return signal.aborted && signal.reason?.name !== 'TimeoutError'
   }
   if (error instanceof VisionOcrError) return error.code === 'cancelled'
   return (error as { name?: string } | undefined)?.name === 'AbortError'

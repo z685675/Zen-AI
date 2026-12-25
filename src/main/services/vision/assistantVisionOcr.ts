@@ -6,7 +6,11 @@ import { app } from 'electron'
 import { VisionOcrCache, visionHash } from './visionOcrCache'
 import { classifyVisionOcrError, VisionOcrError } from './visionOcrError'
 import { readAuthorizedVisionFile, takeVisionAttachments } from './visionOcrFiles'
-import { getVisionOcrAccountGeneration, registerVisionOcrScope } from './visionOcrLifecycle'
+import {
+  computeVisionProviderAuthFingerprint,
+  getVisionOcrAccountGeneration,
+  registerVisionOcrScope
+} from './visionOcrLifecycle'
 import {
   normalizeVisionOcrImage,
   type VisionOcrCallback,
@@ -81,7 +85,11 @@ export function createAssistantVisionScope(
     void cacheScope.then((scope) => scope?.close())
     unregister()
   }
-  const unregister = registerVisionOcrScope(sessionId, revoke)
+  const unregister = registerVisionOcrScope(sessionId, revoke, {
+    providerId: provider.id,
+    authFingerprint: computeVisionProviderAuthFingerprint(provider as unknown as Record<string, unknown>),
+    modelId: model.id
+  })
   const extract: VisionOcrCallback = Object.assign(
     async (input: Parameters<VisionOcrCallback>[0]) => {
       const turn = current

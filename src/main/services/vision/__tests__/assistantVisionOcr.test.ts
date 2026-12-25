@@ -7,7 +7,11 @@ import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createAssistantVisionScope } from '../assistantVisionOcr'
-import { invalidateVisionOcrAccount, invalidateVisionOcrSession } from '../visionOcrLifecycle'
+import {
+  handleVisionOcrStoreAction,
+  invalidateVisionOcrAccount,
+  invalidateVisionOcrSession
+} from '../visionOcrLifecycle'
 import { visionOcrService, type VisionTurnRunner } from '../visionOcrService'
 
 vi.unmock('node:fs')
@@ -128,5 +132,59 @@ describe('main-process OCR authorization lifecycle', () => {
     next.beginTurn('', new AbortController().signal, run)
     expect(await next.extract({ file })).toBe('new account')
     expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not revoke active OCR on routine background provider model sync, but revokes on auth/key changes', async () => {
+    const scope = setup()
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<string>()
+    vi.spyOn(visionOcrService, 'extract').mockImplementationOnce(async () => {
+      started.resolve()
+      return finish.promise
+    })
+    scope.beginTurn('', new AbortController().signal, run)
+    const pending = scope.extract({ file })
+    await started.promise
+
+    // Routine background refresh (models / modelSync only, identical credentials & endpoint)
+    handleVisionOcrStoreAction({
+      type: 'llm/updateProviders',
+      payload: [
+        {
+          id: 'example',
+          apiKey: 'test-key',
+          type: 'openai',
+          apiHost: 'https://example.invalid/v1',
+          enabled: true,
+          models: [{ id: 'test', name: 'test' }],
+          modelSync: { syncedAt: Date.now() }
+        }
+      ]
+    })
+    handleVisionOcrStoreAction({
+      type: 'llm/updateProvider',
+      payload: { id: 'example', models: [{ id: 'test', name: 'test' }], modelSync: { syncedAt: Date.now() + 1 } }
+    })
+
+    finish.resolve('completed without spurious cancel')
+    await expect(pending).resolves.toBe('completed without spurious cancel')
+    expect(scope.revoked()).toBe(false)
+
+    // Genuine API key rotation MUST immediately revoke the scope
+    handleVisionOcrStoreAction({
+      type: 'llm/updateProviders',
+      payload: [
+        {
+          id: 'example',
+          apiKey: 'rotated-new-key',
+          type: 'openai',
+          apiHost: 'https://example.invalid/v1',
+          enabled: true,
+          models: [{ id: 'test', name: 'test' }]
+        }
+      ]
+    })
+    expect(scope.revoked()).toBe(true)
+    await expect(scope.extract({ file })).rejects.toMatchObject({ code: 'turn_invalid' })
   })
 })
