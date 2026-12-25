@@ -238,7 +238,10 @@ export async function extractFileContent(message: Message): Promise<string> {
 /**
  * 将文件块转换为文本部分
  */
-export async function convertFileBlockToTextPart(fileBlock: FileMessageBlock): Promise<TextPart | null> {
+export async function convertFileBlockToTextPart(
+  fileBlock: FileMessageBlock,
+  options: { onPdfNoBody?: () => void } = {}
+): Promise<TextPart | null> {
   const file = fileBlock.file
 
   // Handle plain text files.
@@ -266,7 +269,11 @@ export async function convertFileBlockToTextPart(fileBlock: FileMessageBlock): P
         fileContent = await window.api.file.read(file.id + file.ext, true)
       }
       if (file.ext.toLowerCase() === '.pdf' && !hasPdfBody(fileContent)) {
-        window.toast.warning(i18n.t('message.warning.file.pdf_no_body', { name: file.origin_name }))
+        if (options.onPdfNoBody) {
+          options.onPdfNoBody()
+        } else {
+          window.toast.warning(i18n.t('message.warning.file.pdf_no_body', { name: file.origin_name }))
+        }
         return null
       }
       const textPart = buildTextPartFromContent(file.origin_name, fileContent)

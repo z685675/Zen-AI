@@ -203,7 +203,18 @@ async function convertMessageToUserModelMessage(
     // is still a valid multimodal attachment and should not show a failure
     // toast to the user.
     const pdfFallback = !processed && file.type === FILE_TYPE.DOCUMENT && file.ext.toLowerCase() === '.pdf'
-    const pdfText = pdfFallback ? await convertFileBlockToTextPart(fileBlock) : null
+    let pdfHadNoBody = false
+    const pdfText = pdfFallback
+      ? await convertFileBlockToTextPart(fileBlock, {
+          ...(includeDocumentVisuals && isVisionModel
+            ? {
+                onPdfNoBody: () => {
+                  pdfHadNoBody = true
+                }
+              }
+            : {})
+        })
+      : null
     const documentVisualParts =
       includeDocumentVisuals && (!processed || file.ext.toLowerCase() !== '.pdf')
         ? await convertEmbeddedImagesToParts(fileBlock, model, {
@@ -236,9 +247,10 @@ async function convertMessageToUserModelMessage(
         })
       } else if (documentVisualParts.length === 0) {
         logger.warn(`File ${file.origin_name} could not be processed in any format`)
-        // PDF extraction has already shown a specific diagnostic.
-        if (file.type !== FILE_TYPE.DOCUMENT || file.ext.toLowerCase() !== '.pdf') {
-          window.toast.error(i18n.t('message.error.file.process_failed', { name: file.origin_name }))
+        if (pdfHadNoBody) {
+          window.toast?.warning(i18n.t('message.warning.file.pdf_no_body', { name: file.origin_name }))
+        } else if (file.type !== FILE_TYPE.DOCUMENT || file.ext.toLowerCase() !== '.pdf') {
+          window.toast?.error(i18n.t('message.error.file.process_failed', { name: file.origin_name }))
         }
       } else {
         logger.info(`File ${file.origin_name} processed as visual-only attachment`)

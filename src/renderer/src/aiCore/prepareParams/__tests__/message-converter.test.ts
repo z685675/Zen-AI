@@ -421,26 +421,63 @@ describe('messageConverter', () => {
       expect(budget.remaining).toBe(0)
     })
 
-    it('uses visual attachment fallback when a document has no extractable text', async () => {
-      const model = createModel()
-      const message = createMessage('user')
-      message.__mockContent = 'Read this scanned PDF'
-      message.__mockFileBlocks = [createFileBlock(message.id, { file: { ext: '.pdf', type: FILE_TYPE.DOCUMENT } })]
-      convertEmbeddedImagesToPartsMock.mockResolvedValue([
-        { type: 'text', text: '[PDF page 1]' },
-        { type: 'image', image: 'page-image-data', mediaType: 'image/png' }
-      ])
-
-      const result = await convertMessageToSdkParam(message, true, model)
-
-      expect(result).toEqual({
-        role: 'user',
-        content: [
-          { type: 'text', text: 'Read this scanned PDF' },
+    it('uses visual attachment fallback when a document has no extractable text without showing a false pdf_no_body warning', async () => {
+      const warning = vi.fn()
+      const prevToast = window.toast
+      window.toast = { ...(prevToast ?? {}), warning, error: vi.fn() } as any
+      try {
+        const model = createModel()
+        const message = createMessage('user')
+        message.__mockContent = 'Read this scanned PDF'
+        message.__mockFileBlocks = [createFileBlock(message.id, { file: { ext: '.pdf', type: FILE_TYPE.DOCUMENT } })]
+        convertFileBlockToTextPartMock.mockImplementationOnce(async (_block, options) => {
+          options?.onPdfNoBody?.()
+          return null
+        })
+        convertEmbeddedImagesToPartsMock.mockResolvedValue([
           { type: 'text', text: '[PDF page 1]' },
           { type: 'image', image: 'page-image-data', mediaType: 'image/png' }
+        ])
+
+        const result = await convertMessageToSdkParam(message, true, model)
+
+        expect(result).toEqual({
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Read this scanned PDF' },
+            { type: 'text', text: '[PDF page 1]' },
+            { type: 'image', image: 'page-image-data', mediaType: 'image/png' }
+          ]
+        })
+        expect(warning).not.toHaveBeenCalled()
+      } finally {
+        window.toast = prevToast
+      }
+    })
+
+    it('shows the deferred pdf_no_body warning when visual fallback yields no images', async () => {
+      const warning = vi.fn()
+      const prevToast = window.toast
+      window.toast = { ...(prevToast ?? {}), warning, error: vi.fn() } as any
+      try {
+        const model = createModel()
+        const message = createMessage('user')
+        message.__mockContent = 'Read this blank PDF'
+        message.__mockFileBlocks = [
+          createFileBlock(message.id, { file: { ext: '.pdf', origin_name: 'blank.pdf', type: FILE_TYPE.DOCUMENT } })
         ]
-      })
+        convertFileBlockToTextPartMock.mockImplementationOnce(async (_block, options) => {
+          options?.onPdfNoBody?.()
+          return null
+        })
+        convertEmbeddedImagesToPartsMock.mockResolvedValue([])
+
+        await convertMessageToSdkParam(message, true, model)
+
+        expect(warning).toHaveBeenCalledOnce()
+      } finally {
+        window.toast = prevToast
+      }
     })
 
     it('includes reasoning parts for assistant messages with thinking blocks', async () => {
