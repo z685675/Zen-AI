@@ -61,6 +61,7 @@ vi.mock('electron', () => ({
 import AssistantServer from '../assistant'
 import { createDocxBuffer } from '../assistantDocx'
 import * as literature from '../assistantLiterature'
+import { VisionOcrError } from '@main/services/vision/visionOcrError'
 import { assessOcrLayoutRisk, ocrPdf } from '../assistantOcr'
 import * as officeRender from '../assistantOfficeRender'
 import type { AssistantProductOptions } from '../assistantProductTools'
@@ -2263,6 +2264,65 @@ describe('AssistantServer runtime tools', () => {
     })
     expect(listRisk.high).toBe(false)
     expect(listRisk.excludedAs).toBe('numbered_list')
+
+    // Anti-false-positive: Windows WinRT system OCR returns flat single-line prose while Tesseract preserves newlines
+    const proseLines = [
+      '企业级云端算力采购服务合同',
+      '甲方：上海星澜人工智能科技有限公司',
+      '乙方：杭州云算力基础设施有限公司',
+      '第一条 服务内容与总体原则',
+      '甲乙双方本着平等互利诚实信用的原则达成一致协议。',
+      '第二条 交付周期与验收方式',
+      '自本合同签署并收到首笔预付款之日起五个工作日内完成交付。'
+    ]
+    const windowsFlatProseRisk = assessOcrLayoutRisk({
+      rawText: proseLines.join('\n'),
+      candidates: [
+        { rawText: proseLines.join(''), text: proseLines.join('') },
+        { rawText: proseLines.join('\n'), text: proseLines.join('\n') }
+      ]
+    })
+    expect(windowsFlatProseRisk.high).toBe(false)
+    expect(windowsFlatProseRisk.signals).not.toContain('cross_engine_layout_divergence')
+  })
+
+  it('retries a single-page vision timeout once when budget remains and succeeds on the second attempt', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-assistant-ocr-retry-'))
+    tempDirs.push(root)
+    const pdfPath = path.join(root, 'one.pdf')
+    const pdf = await PDFDocument.create()
+    pdf.addPage([200, 200])
+    await fs.writeFile(pdfPath, await pdf.save())
+    const tinyPng = await sharp({ create: { width: 20, height: 20, channels: 3, background: 'white' } })
+      .png()
+      .toBuffer()
+    const screenshotSpy = vi.spyOn(PDFParse.prototype, 'getScreenshot').mockResolvedValue({
+      pages: [{ pageNumber: 1, data: tinyPng }]
+    } as any)
+    let attempts = 0
+    const extractVisionOcr = Object.assign(
+      vi.fn(async () => {
+        attempts++
+        if (attempts === 1) throw new VisionOcrError('timeout')
+        return '| 项目 | 金额 |\n|---|---|\n| 算力 | 519,216.72 |'
+      }),
+      { modelId: 'gpt-6.1-terra' }
+    )
+
+    try {
+      const result = await ocrPdf(pdfPath, 'auto', ['zh-cn'], [1], 1, {
+        mode: 'accurate',
+        visionEnabled: true,
+        visionModel: 'gpt-6.1-terra',
+        extractVisionOcr
+      })
+      expect(extractVisionOcr).toHaveBeenCalledTimes(2)
+      expect(result.status).toBe('completed')
+      expect(result.pages[0].status).toBe('vision_success')
+      expect(result.pages[0].text).toContain('519,216.72')
+    } finally {
+      screenshotSpy.mockRestore()
+    }
   })
 
   it('renders PDF page-by-page (never all pages at once) and isolates single-page failures', async () => {

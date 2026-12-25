@@ -436,7 +436,9 @@ function hasCrossEngineLayoutDivergence(
       const linesA = a.rawText.split(/\r?\n/).filter((line) => line.trim()).length
       const linesB = b.rawText.split(/\r?\n/).filter((line) => line.trim()).length
       const lineDiff = Math.abs(linesA - linesB)
-      if (lineDiff >= 3 && lineDiff / Math.max(linesA, linesB, 1) >= 0.35) {
+      // Windows WinRT system OCR flattens newlines into a single line (lines === 1).
+      // Only treat line-count divergence as multi-column table risk when both engines preserve line breaks.
+      if (Math.min(linesA, linesB) >= 2 && lineDiff >= 3 && lineDiff / Math.max(linesA, linesB, 1) >= 0.35) {
         return true
       }
 
@@ -889,21 +891,32 @@ async function callVisionPage(options: {
   signal?: AbortSignal
 }): Promise<string> {
   const { sourceFilePath, imageBytes, languages, mode, extractVisionOcr, deadline, signal } = options
-  signal?.throwIfAborted()
-  const remainingMs = deadline - Date.now()
-  if (remainingMs <= 0) throw new VisionOcrError('timeout')
-  const timeoutMs = Math.min(OCR_VISION_PAGE_TIMEOUT_MS, remainingMs)
-  const timeoutSignal = AbortSignal.timeout(timeoutMs)
-  const pageSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
-  const text = await extractVisionOcr({
-    file: sourceFilePath,
-    ...(imageBytes ? { imageBytes } : {}),
-    languages,
-    mode,
-    signal: pageSignal
-  })
-  signal?.throwIfAborted()
-  return text.trim()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal?.throwIfAborted()
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) throw new VisionOcrError('timeout')
+    if (attempt > 0 && remainingMs < 15_000) throw new VisionOcrError('timeout')
+    const timeoutMs = Math.min(OCR_VISION_PAGE_TIMEOUT_MS, remainingMs)
+    const timeoutSignal = AbortSignal.timeout(timeoutMs)
+    const pageSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+    try {
+      const text = await extractVisionOcr({
+        file: sourceFilePath,
+        ...(imageBytes ? { imageBytes } : {}),
+        languages,
+        mode,
+        signal: pageSignal
+      })
+      signal?.throwIfAborted()
+      return text.trim()
+    } catch (error) {
+      if (attempt === 0 && !signal?.aborted && isTimeoutError(error, pageSignal)) {
+        continue
+      }
+      throw error
+    }
+  }
+  throw new VisionOcrError('timeout')
 }
 
 export async function ocrImage(
