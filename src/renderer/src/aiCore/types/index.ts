@@ -72,5 +72,7 @@ export interface ProviderCapabilities {
  */
 export type CompletionsResult = {
   getText: () => string
+  finishReason?: string
+  terminalError?: unknown
   usage?: any
 }

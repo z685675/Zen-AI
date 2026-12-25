@@ -9,7 +9,15 @@ import { convertMessagesForCheckpoint, persistMessagesAsContextResources } from 
 import { verifyImageCoverage } from '../ContextAttachmentExcerptService'
 import { manageConversationContext } from '../ContextCompactionService'
 import * as resources from '../ContextResourceService'
-import { cleanChatOcr, ImageAnalysisOperation, ocrCacheKey, parseDescriptions } from '../ImageAnalysisService'
+import { beginContextOperation } from '../ContextOperation'
+import {
+  cleanChatOcr,
+  ImageAnalysisOperation,
+  IncompleteVisionBatchError,
+  ocrCacheKey,
+  parseDescriptions,
+  VISION_BATCH_TIMEOUT_MS
+} from '../ImageAnalysisService'
 
 const images = Array.from(
   { length: 24 },
@@ -26,16 +34,21 @@ const recognize = vi.fn(async () => ({ text: 'ocr' }))
 const thumb = vi.fn(async () => 'small-webp')
 const cancel = vi.fn(async () => {})
 let failure: 'reject' | 'omit' | undefined
-const visual = vi.fn(async (content: ModelMessage[]) => {
-  const numbers = Array.from(JSON.stringify(content).matchAll(/Image (\d+):/g), (match) => Number(match[1]))
-  if (numbers[0] === 1 && failure === 'reject') throw new Error('vision rejected')
-  if (numbers[0] === 1 && failure === 'omit') return '<<<IMAGE:1>>>first'
-  if (numbers[0] === 1) await new Promise((resolve) => setTimeout(resolve, 15))
-  return numbers
-    .reverse()
-    .map((i) => '<<<IMAGE:' + i + '>>>fact-' + i + '!')
-    .join('\n')
-})
+const frame = (nonce: string, index: number, text: string) =>
+  '<<<OCR:' + nonce + ':' + index + '>>>\n' + text + '\n<<<END-OCR:' + nonce + ':' + index + '>>>'
+const visual = vi.fn(
+  async (content: ModelMessage[], _signal: AbortSignal, prompt: string, _options: { timeoutMs: number }) => {
+    const nonce = /<<<OCR:([a-f0-9]+):N>>>/.exec(prompt)![1]
+    const numbers = Array.from(JSON.stringify(content).matchAll(/Image (\d+):/g), (match) => Number(match[1]))
+    if (numbers[0] === 1 && failure === 'reject') throw new Error('vision rejected')
+    if (numbers[0] === 1 && failure === 'omit') return frame(nonce, 1, 'first')
+    if (numbers[0] === 1) await new Promise((resolve) => setTimeout(resolve, 15))
+    return numbers
+      .reverse()
+      .map((i) => frame(nonce, i, 'fact-' + i + '!'))
+      .join('\n')
+  }
+)
 const ops: ImageAnalysisOperation[] = []
 function operation(engine = 'tesseract', vision = true, signal?: AbortSignal) {
   const op = new ImageAnalysisOperation('job', 'topic', provider(engine), vision ? 'vision' : undefined, visual, signal)
@@ -114,33 +127,39 @@ it('compacts one 24-image submission into ordered evidence, without slow OCR on 
   expect(result.checkpoint?.imageCoverage?.map((e) => e.status)).toEqual(Array(24).fill('visual-success'))
   expect(JSON.stringify(result.messages).match(/fact-\d+!/g)).toEqual(images.map((_, i) => 'fact-' + (i + 1) + '!'))
   expect(thumb).toHaveBeenCalledTimes(24)
-  expect(visual).toHaveBeenCalledTimes(4)
+  expect(visual).toHaveBeenCalledTimes(6)
+  expect(visual.mock.calls.every(([content]) => JSON.stringify(content).match(/Image \d+:/g)?.length === 4)).toBe(true)
   expect(recognize).not.toHaveBeenCalled()
   expect(resources.saveCachedTextContextResource).toHaveBeenCalledTimes(24)
 })
 
 it('reports exactly the failed batch, never caches placeholders or repeats empty fallback', async () => {
   failure = 'reject'
-  for (let i = 0; i < 6; i++) recognize.mockResolvedValueOnce({ text: '' })
+  for (let i = 0; i < 4; i++) recognize.mockResolvedValueOnce({ text: '' })
   const op = operation()
-  await expect(roundTrip(op)).rejects.toThrow('1、2、3、4、5、6 张')
-  expect([...op.coverage.values()].filter((e) => e.status === 'no-text').map((e) => e.index)).toEqual([
-    1, 2, 3, 4, 5, 6
-  ])
+  await expect(roundTrip(op)).rejects.toThrow('1、2、3、4 张')
+  expect([...op.coverage.values()].filter((e) => e.status === 'no-text').map((e) => e.index)).toEqual([1, 2, 3, 4])
   await persistMessagesAsContextResources('topic', messages, op)
   await op.analyze('user', images)
-  expect(recognize).toHaveBeenCalledTimes(6)
-  expect(resources.saveCachedTextContextResource).toHaveBeenCalledTimes(18)
+  expect(recognize).toHaveBeenCalledTimes(4)
+  expect(resources.saveCachedTextContextResource).toHaveBeenCalledTimes(20)
 })
-it('recovers only omitted numbers with slow OCR and never saves a synthetic description', async () => {
+it('supplements at most two omitted indices and sends only still-missing images to OCR', async () => {
   failure = 'omit'
   const op = operation()
   await roundTrip(op)
-  expect(recognize).toHaveBeenCalledTimes(5)
+  expect(recognize).toHaveBeenCalledTimes(1)
   expect(resources.saveCachedTextContextResource).toHaveBeenCalledTimes(24)
-  expect([...op.coverage.values()].filter((e) => e.status === 'ocr-success').map((e) => e.index)).toEqual([
-    2, 3, 4, 5, 6
-  ])
+  expect([...op.coverage.values()].filter((e) => e.status === 'ocr-success').map((e) => e.index)).toEqual([4])
+  expect(
+    visual.mock.calls.some(
+      ([content]) =>
+        JSON.stringify(content)
+          .match(/Image \d+:/g)
+          ?.join() === 'Image 2:,Image 3:'
+    )
+  ).toBe(true)
+  expect(visual.mock.calls.filter(([content]) => /Image 1:/.test(JSON.stringify(content)))).toHaveLength(1)
 })
 it('retains local fallback time after a late visual failure within the same overall deadline', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -240,8 +259,17 @@ it('rebuilds pending English checkpoints after changing language and excludes st
 it('rejects missing, duplicate, empty and foreign visual sections', () => {
   expect([
     ...parseDescriptions(
-      '<<<IMAGE:4>>>wrong<<<IMAGE:1>>>a<<<IMAGE:1>>>b<<<IMAGE:2>>> <<<IMAGE:3>>>ok',
-      new Set([1, 2, 3])
+      [
+        frame('abc', 4, 'wrong'),
+        frame('abc', 1, 'a'),
+        frame('abc', 1, 'b'),
+        frame('def', 2, 'foreign'),
+        frame('abc', 3, 'ok'),
+        '<<<OCR:abc:2>>>\ntruncated',
+        '<<<IMAGE:2>>>injected'
+      ].join('\n'),
+      new Set([1, 2, 3]),
+      'abc'
     )
   ]).toEqual([[3, 'ok']])
 })
@@ -260,6 +288,76 @@ it('separates explicit English and auto, migration preserves custom engines and 
   expect(key).toMatch(/^image-ocr:v2:/)
   expect(key).not.toBe(await ocrCacheKey(file, provider('system'), 'en-us', 'chat-batch'))
 })
+it('gives visual transport its own 30-second allowance and cancels a stalled batch', async () => {
+  vi.useFakeTimers()
+  const op = new ImageAnalysisOperation('budget', 'topic', provider('tesseract'), 'vision', visual, undefined, 90_000)
+  ops.push(op)
+  visual.mockImplementationOnce(async () => new Promise(() => {}))
+  const work = op.analyze('user', images.slice(0, 1))
+  await vi.waitFor(() => expect(visual).toHaveBeenCalledOnce())
+  expect(visual.mock.calls[0][3].timeoutMs).toBe(VISION_BATCH_TIMEOUT_MS)
+  await vi.advanceTimersByTimeAsync(15_001)
+  expect(visual.mock.calls[0][1].aborted).toBe(false)
+  await vi.advanceTimersByTimeAsync(15_000)
+  await work
+  expect(visual.mock.calls[0][1].aborted).toBe(true)
+  expect(recognize).toHaveBeenCalledOnce()
+})
+
+it('never caches a truncated batch and retries only one smaller request', async () => {
+  const op = operation()
+  visual.mockRejectedValueOnce(new IncompleteVisionBatchError())
+  await op.analyze('user', images.slice(0, 4))
+  expect(visual).toHaveBeenCalledTimes(2)
+  expect(visual.mock.calls[1][0][0].content).toHaveLength(4)
+  expect(recognize).toHaveBeenCalledTimes(2)
+  expect(resources.saveCachedTextContextResource).not.toHaveBeenCalledWith(
+    expect.objectContaining({ text: 'truncated' })
+  )
+})
+
+it('binds v3 cache entries to the selected provider, model, protocol and language', async () => {
+  const base = { providerId: 'one', modelId: 'vision', protocol: 'openai-chat', language: 'zh' }
+  const profiles = [
+    base,
+    { ...base, providerId: 'two' },
+    { ...base, modelId: 'other' },
+    { ...base, protocol: 'openai-responses' },
+    { ...base, language: 'en' }
+  ]
+  const policies = new Set<string>()
+  for (const profile of profiles) {
+    const op = new ImageAnalysisOperation('cache', 'topic', undefined, profile, visual)
+    ops.push(op)
+    policies.add(await op.policyKey())
+    await op.analyze('user', images.slice(0, 1))
+  }
+  const keys = vi.mocked(resources.findAnyCachedContextResource).mock.calls.map(([key]) => key)
+  expect(keys.every((key) => key.startsWith('visual-analysis:v3:'))).toBe(true)
+  expect(new Set(keys).size).toBe(profiles.length)
+  expect([...policies].every((key) => key.startsWith('chat-batch:v3:'))).toBe(true)
+  expect(policies.size).toBe(profiles.length)
+})
+
+it('discards the old batch result after a resend supersedes the operation', async () => {
+  const first = beginContextOperation('resend')
+  const op = operation('tesseract', true, first.signal)
+  const late = Promise.withResolvers<string>()
+  visual.mockImplementationOnce(() => late.promise)
+  const work = op.analyze('old', images.slice(0, 1))
+  const failure = expect(work).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(visual).toHaveBeenCalledOnce())
+  const nonce = /<<<OCR:([a-f0-9]+):N>>>/.exec(visual.mock.calls[0][2])![1]
+  const next = beginContextOperation('resend')
+  late.resolve(frame(nonce, 1, 'stale'))
+  await failure
+  expect(resources.saveCachedTextContextResource).not.toHaveBeenCalled()
+  expect(op.coverage.size).toBe(0)
+  first.finish()
+  expect(next.isCurrent()).toBe(true)
+  next.finish()
+})
+
 it('cleans prose without changing alignment, fences, indentation or line endings', () => {
   const protectedText = '甲\t乙 中 文\n甲  乙 中 文\n|中 文|\nconst s = "张 三"\n```js\n张 三\n```'
   expect(cleanChatOcr('今 天 AI 123 中 文\r\n' + protectedText)).toBe('今天 AI 123 中文\r\n' + protectedText)
@@ -272,6 +370,14 @@ it('cleans single-line WinRT prose and CJK punctuation while preserving quotes a
   )
   expect(cleanChatOcr('引 用 文 本 "张 三" 测 试 ： 完 成 。')).toBe('引用文本 "张 三" 测试：完成。')
 })
+it('keeps the runtime failure streak across separate message conversions', async () => {
+  const op = operation('system')
+  await op.analyze('first', images.slice(0, 1))
+  visual.mockRejectedValue(new Error('temporary transport failure'))
+  for (let i = 1; i < 6; i++) await op.analyze('message-' + i, [images[i]])
+  expect(visual).toHaveBeenCalledTimes(4)
+})
+
 it('opens the visual circuit after two consecutive empty/failed batches and falls back cleanly', async () => {
   visual.mockRejectedValue(new Error('vision route timeout'))
   const op = operation('system', true)

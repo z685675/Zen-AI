@@ -8,6 +8,7 @@ import { getCachedModelAvailability } from '@main/services/ModelAvailabilityServ
 import { toAsarUnpackedPath } from '@main/utils'
 import { parsePluginMetadata, parseSkillMetadata } from '@main/utils/markdownParser'
 import type { FolderAttachmentChange, FolderAttachmentResult } from '@shared/agents/folderAttachments'
+import { invalidateVisionOcrSession } from '@main/services/vision/visionOcrLifecycle'
 import { DEFAULT_DSH_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agents'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import type { AgentPersistedMessage, SlashCommand, UpdateSessionResponse } from '@types'
@@ -926,6 +927,13 @@ export class SessionService extends BaseService {
 
     const database = await this.getDatabase()
     await database.update(sessionsTable).set(updateData).where(eq(sessionsTable.id, id))
+    if (
+      existing.agent_id === DEFAULT_OPENCODE_AGENT_ID &&
+      (Object.hasOwn(updates, 'configuration') ||
+        Object.hasOwn(updates, 'accessible_paths') ||
+        Object.keys(modelUpdates).length)
+    )
+      invalidateVisionOcrSession(id)
     if (!options?.automaticModelRepair) {
       for (const field of this.modelFields)
         if (Object.hasOwn(updates, field)) forgetSessionModelIntent(field === 'model' ? id : `${id}:${field}`)
@@ -1029,6 +1037,7 @@ export class SessionService extends BaseService {
         .set(patch)
         .where(and(eq(sessionsTable.id, row.id), eq(sessionsTable.model, row.model)))
       if (result.rowsAffected) {
+        invalidateVisionOcrSession(row.id)
         const { broadcastSessionChanged } = await import('./channels/sessionStreamIpc')
         broadcastSessionChanged(DEFAULT_OPENCODE_AGENT_ID, row.id)
       }

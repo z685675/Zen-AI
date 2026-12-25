@@ -407,10 +407,11 @@ The working directory must be inside an allowed workspace/user folder. Omit work
 
 export const OCR_FILE_TOOL: Tool = {
   name: 'ocr_file',
-  description: `Recognize text in a local image or scanned PDF with Zen AI's built-in OCR.
-Use this tool instead of installing or improvising a Python OCR package. Auto mode prefers the operating-system OCR on Windows/macOS, but evaluates the result and compares Tesseract for mixed Chinese/English content or when spacing and line structure look unreliable. Simplified Chinese and English are enabled by default; request zh-tw explicitly for Traditional Chinese.
-TXT and Markdown output preserve available reading order, line breaks, and paragraphs; they do not reproduce exact page coordinates or typography.
-For PDFs, pages are rendered locally and processed in order. The input and optional output paths must be inside allowed workspace/user folders.`,
+  description: `Recognize text in a local image or scanned PDF with Zen AI's hybrid OCR.
+For 1-4 user-attached ordinary images when only answering questions, prefer native image reading. Use ocr_file for scanned PDFs, batch images, or when saving extracted text to disk (.txt/.md).
+Do not install or improvise a Python OCR package. Mode guide: use default mode='auto' for ordinary plain text (runs local OCR first and upgrades low-quality or layout-risk pages to vision when authorized); pass mode='accurate' for tables, invoices, financial statements, mathematical formulas, handwriting, multi-column layouts, or charts; pass mode='fast' (or explicit provider='system'|'tesseract') for strictly zero-network local-only OCR.
+Simplified Chinese and English are enabled by default; request zh-tw explicitly for Traditional Chinese.
+For PDFs, pages are rendered in bounded batches (up to 50 pages per call, cloud vision capped at 20 unique pages per call) with per-page error isolation. Check remaining_pages if partial due to budget. Input and optional output paths must be inside allowed workspace/user folders.`,
   inputSchema: {
     type: 'object',
     properties: {
@@ -418,11 +419,19 @@ For PDFs, pages are rendered locally and processed in order. The input and optio
         type: 'string',
         description: 'Absolute or workspace-relative path to an image or PDF.'
       },
+      mode: {
+        type: 'string',
+        enum: ['auto', 'fast', 'accurate'],
+        default: 'auto',
+        description:
+          'Recognition mode. auto (default) runs local OCR first and upgrades low-quality or table/formula/layout-risk pages when cloud vision is authorized; fast forces zero-network local-only OCR; accurate prefers single-turn vision extraction with per-page local fallback.'
+      },
       provider: {
         type: 'string',
         enum: ['auto', 'system', 'tesseract'],
         default: 'auto',
-        description: 'OCR provider. Auto quality-checks system OCR and falls back to Tesseract when needed.'
+        description:
+          'Local OCR provider. Explicit system or tesseract forces zero-network local-only OCR; auto quality-checks system OCR and falls back to Tesseract or authorized vision as configured by mode.'
       },
       languages: {
         type: 'array',

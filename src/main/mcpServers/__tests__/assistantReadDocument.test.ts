@@ -465,4 +465,27 @@ describe('read_document MCP', () => {
     await fs.writeFile(path.join(root, 'after.txt'), 'slot released')
     expect((await call({ file_path: 'after.txt' })).result.isError).not.toBe(true)
   })
+
+  it('reports ocr_recommended_pages and revision for sparse header/page-number or garbled PDF text layers', async () => {
+    await fs.writeFile(path.join(root, 'mixed.pdf'), '%PDF-1.7\n%%EOF\n')
+    vi.spyOn(fileStorage, 'readStructuredExternalDocument').mockResolvedValue({
+      format: 'pdf',
+      parserVersion: 3,
+      totalPages: 4,
+      sections: [
+        { text: 'Normal full paragraph with plenty of readable content on page one.', metadata: { page: 1 } },
+        { text: '   ', metadata: { page: 2 } },
+        { text: 'Page 3 / 4', metadata: { page: 3 } },
+        { text: '\uE001\uE002\uE003 broken glyph layer', metadata: { page: 4 } }
+      ]
+    })
+    const res = await call({ file_path: 'mixed.pdf', max_pages: 4 })
+    expect(res.result.isError).not.toBe(true)
+    expect(res.payload.revision).toMatch(/^[0-9a-f]{64}$/)
+    expect(res.payload.ocr_required_pages).toEqual([2])
+    expect(res.payload.ocr_recommended_pages).toEqual([3, 4])
+    expect(res.payload.guidance).toContain('ocr_file')
+    expect(res.payload.guidance).toContain(res.payload.revision)
+    expect(res.payload.guidance).toContain('read_document did not run OCR')
+  })
 })

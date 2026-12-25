@@ -24,6 +24,9 @@ import type { AssistantDelivery } from '@main/mcpServers/assistantDelivery'
 import { probeAssistantImageAccess } from '@main/mcpServers/assistantImageAccess'
 import { configManager } from '@main/services/ConfigManager'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
+import { type AuthorizedVisionModel, createAssistantVisionScope } from '@main/services/vision/assistantVisionOcr'
+import { clearPendingVisionAttachments } from '@main/services/vision/visionOcrFiles'
+import { getVisionOcrAuthorizationGeneration } from '@main/services/vision/visionOcrLifecycle'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
 import { getBinaryPath } from '@main/utils/process'
 import { getRipgrepBinaryPath } from '@main/utils/ripgrep'
@@ -92,6 +95,8 @@ async function waitForRetirement(key: string, signal?: AbortSignal): Promise<voi
   })
 }
 
+export const allowsOpenCodeVisionOcr = (mode: unknown, vision: unknown) => mode === 'build' && vision === true
+
 export class OpenCodeProcess {
   profileSnapshot?: string
   imageToolsEnabled = false
@@ -103,6 +108,7 @@ export class OpenCodeProcess {
   private startup?: Promise<void>
   private idleTimer?: ReturnType<typeof setTimeout>
   private gateway?: Awaited<ReturnType<typeof createOpenCodeGateway>>
+  private visionOcr?: ReturnType<typeof createAssistantVisionScope>
   private progressListener?: (event: string, details: Record<string, unknown>) => void
   private deliveryListener?: (delivery: AssistantDelivery) => void
   private turnSignal?: AbortSignal
@@ -199,11 +205,12 @@ export class OpenCodeProcess {
     allowedRoots: string[],
     signal: AbortSignal,
     dailyModel?: string,
-    integrationIds: string[] = []
+    integrationIds: string[] = [],
+    authorizedVision?: AuthorizedVisionModel
   ): Promise<void> {
     this.turnModel = (config as OpenCodeConfig).model
     const startupSignal = AbortSignal.any([signal, this.startupController.signal])
-    const startup = this.startNative(config, allowedRoots, startupSignal, dailyModel, integrationIds)
+    const startup = this.startNative(config, allowedRoots, startupSignal, dailyModel, integrationIds, authorizedVision)
     this.startup = startup
     try {
       await startup
@@ -264,7 +271,8 @@ export class OpenCodeProcess {
     allowedRoots: string[],
     signal: AbortSignal,
     dailyModel?: string,
-    integrationIds: string[] = []
+    integrationIds: string[] = [],
+    authorizedVision?: AuthorizedVisionModel
   ): Promise<void> {
     this.stage('workspace')
     signal.throwIfAborted()
@@ -316,6 +324,20 @@ export class OpenCodeProcess {
         ? { directory: getDataPath('AssistantImageJobs'), session: this.key, provider: imageProvider, availableModels }
         : undefined
     this.imageToolsEnabled = Boolean(imageStudio)
+    const vision =
+      runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.models?.[
+        runtimeConfig.model?.model
+      ]?.capabilities?.input?.includes('image')
+    if (
+      allowsOpenCodeVisionOcr(runtimeConfig.default_agent, vision) &&
+      authorizedVision &&
+      selected?.apiKey &&
+      authorizedVision.model.id === runtimeConfig.model?.model &&
+      authorizedVision.provider.apiKey === selected.apiKey &&
+      (authorizedVision.authorizationGeneration === undefined ||
+        authorizedVision.authorizationGeneration === getVisionOcrAuthorizationGeneration())
+    )
+      this.visionOcr = createAssistantVisionScope(this.key, this.directory, selected.baseURL, authorizedVision)
     registerAssistantMcpContext(
       this.key,
       allowedRoots,
@@ -335,10 +357,8 @@ export class OpenCodeProcess {
           const { confirmPythonPackages } = await import('./fileApproval')
           return confirmPythonPackages(curated, community, offline, this.turnSignal ?? signal)
         },
-        vision:
-          runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.models?.[
-            runtimeConfig.model?.model
-          ]?.capabilities?.input?.includes('image'),
+        vision,
+        ...(this.visionOcr ? { extractVisionOcr: this.visionOcr.extract, revokeVisionOcr: this.visionOcr.revoke } : {}),
         onFileWrite: async (file, backup) => this.fileChangeTurn?.productWrite(file, backup),
         onDelivery: (delivery) => {
           if (this.fileChangeTurn && !this.turnSignal?.aborted) this.deliveryListener?.(delivery)
@@ -433,7 +453,8 @@ export class OpenCodeProcess {
         if (id === this.diagnosticId) this.progressListener?.(event, details)
       },
       managedModel,
-      managedModel ? { sessionId: this.key, modelId: managedModel } : undefined
+      managedModel ? { sessionId: this.key, modelId: managedModel } : undefined,
+      ...(this.visionOcr ? ([() => this.visionOcr?.credentials()] as const) : ([] as const))
     )
     if (signal.aborted) {
       gateway.stop()
@@ -664,6 +685,7 @@ export class OpenCodeProcess {
 
   release() {
     this.active = false
+    this.visionOcr?.endTurn()
     this.turnSignal = undefined
     if (this.closed) return
     clearTimeout(this.idleTimer)
@@ -672,6 +694,16 @@ export class OpenCodeProcess {
     touchAssistantMcpContext(this.key)
     touchBrowserMcpContext(this.key)
     touchDesktopMcpContext(this.key)
+  }
+
+  get visionOcrRevoked() {
+    return this.visionOcr?.revoked() === true
+  }
+
+  beginVisionOcrTurn(prompt: string, signal: AbortSignal) {
+    if (!this.visionOcr || !this.gateway) return
+    this.gateway.beginVisionTurn()
+    this.visionOcr.beginTurn(prompt, signal, this.gateway.captureVisionTurn())
   }
 
   async finishTurn() {
@@ -720,6 +752,7 @@ export class OpenCodeProcess {
     this.startupController.abort(new DOMException('OpenCode process stopped', 'AbortError'))
     this.progressListener = undefined
     this.deliveryListener = undefined
+    this.visionOcr?.revoke()
     this.gateway?.stop()
     clearTimeout(this.idleTimer)
     cleanupAssistantMcpContext(this.key)
@@ -778,7 +811,8 @@ export async function getOpenCodeProcess(
   onStarting?: () => void,
   diagnosticId?: string,
   dailyModel?: string,
-  integrationIds: string[] = []
+  integrationIds: string[] = [],
+  authorizedVision?: AuthorizedVisionModel
 ): Promise<OpenCodeProcess> {
   assertAssistantDataAvailable()
   const shutdownSignal = shutdownController.signal
@@ -793,11 +827,12 @@ export async function getOpenCodeProcess(
   reservations.add(key)
   try {
     signal.throwIfAborted()
-    const configHash = hash(JSON.stringify([config, dailyModel]))
+    const configHash = hash(JSON.stringify([config, dailyModel, authorizedVision]))
     let runtime = processes.get(key)
     if (
       runtime &&
-      (runtime.skillsStale ||
+      (runtime.visionOcrRevoked ||
+        runtime.skillsStale ||
         runtime.configHash !== configHash ||
         runtime.directory !== directory ||
         !touchAssistantMcpContext(key) ||
@@ -821,7 +856,7 @@ export async function getOpenCodeProcess(
       processes.set(key, runtime)
       try {
         onStarting?.()
-        await runtime.start(config, roots, signal, dailyModel, integrationIds)
+        await runtime.start(config, roots, signal, dailyModel, integrationIds, authorizedVision)
       } catch (error) {
         runtime.stop()
         throw error
@@ -958,6 +993,7 @@ export async function archiveOpenCodeSession(key: string, afterArchive?: () => P
   reservations.add(key)
   try {
     const runtime = processes.get(key)
+    clearPendingVisionAttachments(key)
     await runtime?.stopAndWait()
     await waitForRetirement(key)
     const root = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(key))

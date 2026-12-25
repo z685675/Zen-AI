@@ -10,8 +10,9 @@ export const READ_DOCUMENT_TOOL: Tool = {
   name: 'read_document',
   description:
     'Read bounded extracted text from PDF, DOCX, XLS (legacy binary Excel), XLSX, PPTX, or UTF-8/UTF-16 text/JSON. Prefer native read for normal source files. ' +
-    'No raw PDF, images or base64 are returned. Follow next_cursor until null; partial results are NOT a whole-file read. ' +
-    'PDF pages without text require ocr_file. Limits: 64 MiB documents, 256 MiB text, Office ZIP 4096 entries/8 MiB per parsed XML entry/24 MiB parsed XML total; binary media is skipped, ' +
+    'No raw PDF, images or base64 are returned, and read_document never triggers paid vision OCR. Follow next_cursor until null; partial results are NOT a whole-file read. ' +
+    'For PDF pages with no text (ocr_required_pages) or only sparse header/page-number or garbled text layers (ocr_recommended_pages), pass those pages to ocr_file (mode="auto" for plain text, mode="accurate" for tables/invoices/financial statements/formulas/handwriting/multi-column/charts) and merge by page number using revision to verify file version. ' +
+    'Limits: 64 MiB documents, 256 MiB text, Office ZIP 4096 entries/8 MiB per parsed XML entry/24 MiB parsed XML total; binary media is skipped, ' +
     '4 million extracted characters, two concurrent reads. Split files that exceed parse limits.',
   inputSchema: {
     type: 'object',
@@ -152,6 +153,56 @@ function boundedMetadata(metadata: StructuredFileSection['metadata']) {
   )
 }
 
+function shouldRecommendPdfPageOcr(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  const chars = [...trimmed].filter((character) => !/\s/u.test(character))
+  const visibleCount = chars.length
+  if (visibleCount === 0) return false
+
+  // Detect clearly garbled text layers (replacement chars, Private Use Area glyphs, control chars, or symbol soup)
+  const garbledCount = chars.filter((character) => {
+    const code = character.codePointAt(0) ?? 0
+    return (
+      character === '\uFFFD' ||
+      (code >= 0xe000 && code <= 0xf8ff) ||
+      code < 0x20 ||
+      code === 0x7f
+    )
+  }).length
+  if (garbledCount >= 3 || (visibleCount >= 6 && garbledCount / visibleCount >= 0.15)) {
+    return true
+  }
+
+  const normalTextChars = chars.filter((character) =>
+    /[\p{L}\p{N}.,;:!?'"()[\]{}\-_/+%=&$€£¥￥@#，。！？；：、（）《》【】“”‘’—–·]/u.test(character)
+  ).length
+  if (visibleCount >= 12 && normalTextChars / visibleCount < 0.6) {
+    return true
+  }
+
+  // Detect pages with only sparse page-number / header / footer / watermark text
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const pageNumberPattern =
+    /^(?:page\s*\d+(?:\s*(?:of|\/)\s*\d+)?|p\.?\s*\d+|第\s*\d+\s*页(?:\s*[/共]\s*\d+\s*页?)?|[-—–·\s]*\d+(?:\s*\/\s*\d+)?[-—–·\s]*)$/iu
+  if (lines.length > 0 && lines.every((line) => pageNumberPattern.test(line))) {
+    return true
+  }
+  if (visibleCount <= 28 && lines.length <= 2) {
+    const hasHeaderOrPageMarker =
+      /(?:page\s*\d+|第\s*\d+\s*页|\d+\s*\/\s*\d+|confidential|机密|内部资料|草稿|draft|\|)/iu.test(trimmed)
+    if (hasHeaderOrPageMarker) return true
+  }
+  if (visibleCount <= 6 && /^[\d\s\-—–/.|#]+$/.test(trimmed)) {
+    return true
+  }
+
+  return false
+}
+
 /** No cache/agent loop: each request reads one authorized, bounded snapshot. */
 export async function readAssistantDocument(
   args: Record<string, unknown>,
@@ -230,6 +281,7 @@ export async function readAssistantDocument(
       provenance: Record<string, unknown>
     }> = []
     const ocrPages: number[] = []
+    const ocrRecommendedPages: number[] = []
     let next: Cursor | undefined
     let totalSections: number | undefined
     let totalPages: number | undefined
@@ -298,7 +350,10 @@ export async function readAssistantDocument(
         const section = parsed.sections[index]
         if (offset > section.text.length) throw new Error('Invalid document cursor character offset')
         const sectionNumber = ext === '.pdf' ? section.metadata.page! : index + 1
-        if (ext === '.pdf' && !section.text.trim()) ocrPages.push(sectionNumber)
+        if (ext === '.pdf') {
+          if (!section.text.trim()) ocrPages.push(sectionNumber)
+          else if (shouldRecommendPdfPageOcr(section.text)) ocrRecommendedPages.push(sectionNumber)
+        }
         const text = boundedText(section.text, offset, maxChars - returnedChars)
         if (!text && offset < section.text.length) break
         const end = offset + text.length
@@ -351,9 +406,21 @@ export async function readAssistantDocument(
         ? 'Call read_document with the same file_path and next_cursor; do not infer unseen content.'
         : null,
       ocr_required_pages: ocrPages,
-      guidance: ocrPages.length
-        ? 'These PDF pages have no extractable text (possibly scanned or blank). Use ocr_file with file_path and these pages; this tool did not run OCR.'
-        : ext === '.xlsx'
+      ocr_recommended_pages: ocrRecommendedPages,
+      guidance:
+        ocrPages.length || ocrRecommendedPages.length
+          ? [
+              ocrPages.length
+                ? `PDF page(s) ${ocrPages.join(', ')} have no extractable text (ocr_required_pages).`
+                : '',
+              ocrRecommendedPages.length
+                ? `PDF page(s) ${ocrRecommendedPages.join(', ')} have only sparse header/page-number or garbled text layers (ocr_recommended_pages).`
+                : '',
+              `Use ocr_file with file_path and these pages (default mode="auto" for plain text; mode="accurate" for tables, invoices, financial statements, formulas, handwriting, multi-column layouts, or charts), then merge by original page number. Verify file revision (${fileRevision}) if continuing later; read_document did not run OCR.`
+            ]
+              .filter(Boolean)
+              .join(' ')
+          : ext === '.xlsx'
           ? 'Excel XML extraction returns raw/cached cell values and formulas, without recalculation. Styles/date formatting and layout are not interpreted; formatted-date fidelity and workbook completeness are not guaranteed.'
           : ext === '.xls'
             ? 'Legacy Excel extraction preserves sheet names, cell ranges, display values and available formulas/cached results. It does not recalculate formulas or reproduce charts, embedded objects or layout.'

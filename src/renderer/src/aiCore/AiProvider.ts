@@ -476,6 +476,8 @@ export default class AiProvider {
 
         return {
           getText: () => finalText,
+          finishReason: await streamResult.finishReason,
+          terminalError: streamError,
           usage
         }
       } catch (error) {

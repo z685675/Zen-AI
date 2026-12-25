@@ -1,6 +1,7 @@
 import path from 'node:path'
 
 import type { PackageApproval } from '@main/services/python/ManagedPythonPackages'
+import type { VisionOcrCallback } from '@main/services/vision/visionOcrService'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { app } from 'electron'
 
@@ -23,6 +24,10 @@ export type AssistantProductOptions = {
   signal?: AbortSignal
   readOnly?: boolean
   vision?: boolean
+  readonly visionModel?: string
+  readonly offlineOnly?: boolean
+  readonly extractVisionOcr?: VisionOcrCallback
+  readonly revokeVisionOcr?: () => void
   allowedTools?: readonly string[]
   onStage?: (name: string, input?: unknown) => void
   onTool?: (name: string, durationMs: number, failed: boolean) => void

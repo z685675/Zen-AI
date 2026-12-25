@@ -39,12 +39,20 @@ export class OcrService {
     provider: OcrProvider,
     task: OcrTask = { operationId: crypto.randomUUID(), taskId: crypto.randomUUID(), deadline: Date.now() + 120_000 }
   ): Promise<OcrResult> {
-    const handler = this.registry.get(provider.id)
+    const offlineOnly = task.offlineOnly === true || provider.config?.offlineOnly === true
+    const handler = offlineOnly
+      ? provider.id === BuiltinOcrProviderIds.tesseract
+        ? tesseractService.ocr
+        : provider.id === BuiltinOcrProviderIds.system && !isLinux
+          ? systemOcrService.ocr
+          : undefined
+      : this.registry.get(provider.id)
+    if (offlineOnly && !handler) throw new Error('offline_provider_unavailable')
     if (!handler) {
       throw new Error(`Provider ${provider.id} is not registered`)
     }
     return this.tasks.submit(provider.id, task, (signal) =>
-      handler(file, { ...provider.config, preprocessingProfile: task.preprocessingProfile, signal })
+      handler(file, { ...provider.config, preprocessingProfile: task.preprocessingProfile, offlineOnly, signal })
     )
   }
 }

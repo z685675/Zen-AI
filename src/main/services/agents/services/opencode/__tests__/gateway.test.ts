@@ -20,6 +20,71 @@ async function upstream(handler: Parameters<typeof createServer>[0]) {
   })
   return `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`
 }
+describe('OpenCode OCR turn accounting', () => {
+  it('blocks new OCR admission after a native daily quota refusal', async () => {
+    const url = await upstream((req, res) => {
+      if (req.url?.endsWith('/turn/state')) return res.end('{}')
+      res.writeHead(403, { 'X-Zen-Model-Quota-Error': 'model_daily_token_limit_exceeded' }).end('{}')
+    })
+    const gateway = await createOpenCodeGateway(url, () => {}, 'document-model')
+    cleanup.push(gateway.stop)
+    gateway.beginVisionTurn()
+    const run = gateway.captureVisionTurn()
+    const response = await fetch(gateway.baseURL + '/chat/completions', {
+      headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer selected-key' }
+    })
+    expect(response.status).toBe(403)
+    await response.text()
+    const execute = vi.fn()
+    await expect(run('selected-key', new AbortController().signal, execute)).rejects.toMatchObject({
+      code: 'turn_invalid'
+    })
+    expect(execute).not.toHaveBeenCalled()
+    await gateway.finishTurn()
+  })
+
+  it('shares the native permit and waits for OCR before closing it', async () => {
+    const native: string[] = []
+    const closed: string[] = []
+    const url = await upstream(async (req, res) => {
+      if (req.url?.endsWith('/turn/state')) {
+        let raw = ''
+        for await (const chunk of req) raw += chunk
+        closed.push(JSON.parse(raw).permit)
+      } else {
+        native.push(String(req.headers['x-zen-model-turn']))
+      }
+      res.end('{}')
+    })
+    const gateway = await createOpenCodeGateway(url, () => {}, 'document-model')
+    cleanup.push(gateway.stop)
+    gateway.beginVisionTurn()
+    const run = gateway.captureVisionTurn()
+    const request = await fetch(gateway.baseURL + '/chat/completions', {
+      headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer selected-key' }
+    })
+    await request.text()
+    const active = Promise.withResolvers<string | null>()
+    const done = Promise.withResolvers<void>()
+    const page = run('selected-key', new AbortController().signal, async (headers) => {
+      expect(headers.get('X-Zen-Model-Turn-Mode')).toBe('inline-v1')
+      expect(headers.has('X-Zen-Context-Compaction')).toBe(false)
+      active.resolve(headers.get('X-Zen-Model-Turn'))
+      await done.promise
+      return 'ocr'
+    })
+    expect(await active.promise).toBe(native[0])
+    await gateway.finishTurn()
+    expect(closed).toEqual([])
+    await expect(run('selected-key', new AbortController().signal, async () => 'bad')).rejects.toMatchObject({
+      code: 'turn_invalid'
+    })
+    done.resolve()
+    await expect(page).resolves.toBe('ocr')
+    await vi.waitFor(() => expect(closed).toEqual(native))
+  })
+})
+
 describe('native Provider byte-transparent diagnostic bridge', () => {
   it('uses the shared model transport once and forwards its connection evidence without changing the response', async () => {
     const body = 'data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n'

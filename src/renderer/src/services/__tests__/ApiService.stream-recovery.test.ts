@@ -2,13 +2,24 @@ import { beginDiagnostic, getDiagnosticEvidence } from '@renderer/services/Diagn
 import { BlockManager } from '@renderer/services/messageStreaming/BlockManager'
 import { createTextCallbacks } from '@renderer/services/messageStreaming/callbacks/textCallbacks'
 import { createThinkingCallbacks } from '@renderer/services/messageStreaming/callbacks/thinkingCallbacks'
+import { ImageCoverageError } from '@renderer/services/context/ContextAttachmentExcerptService'
+import { hasLearnedModelCapabilityFailure } from '@renderer/config/models/modelCapabilityMemory'
+import * as contextResources from '@renderer/services/context/ContextResourceService'
+import * as messageBlocks from '@renderer/utils/messageUtils/find'
 import { createStreamProcessor } from '@renderer/services/StreamProcessingService'
 import store from '@renderer/store'
 import { updateOneBlock } from '@renderer/store/messageBlock'
 import { newMessagesActions } from '@renderer/store/newMessage'
 import type { Assistant, Model, Provider } from '@renderer/types'
 import { type Chunk, ChunkType } from '@renderer/types/chunk'
-import { AssistantMessageStatus, type Message, MessageBlockStatus, MessageBlockType } from '@renderer/types/newMessage'
+import {
+  AssistantMessageStatus,
+  type FileMessageBlock,
+  type ImageMessageBlock,
+  type Message,
+  MessageBlockStatus,
+  MessageBlockType
+} from '@renderer/types/newMessage'
 import {
   createStreamResumeStitcher,
   findStreamResumeOverlap,
@@ -18,7 +29,7 @@ import { DIAGNOSTIC_OPERATION_HEADER } from '@shared/diagnostics'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AiProvider } from '../../aiCore'
-import { fetchChatCompletion } from '../ApiService'
+import { fetchChatCompletion, fetchGenerate } from '../ApiService'
 import * as assistantService from '../AssistantService'
 
 vi.mock('../AssistantService', async (importOriginal) => ({
@@ -422,5 +433,180 @@ describe('fetchChatCompletion three-layer stream disconnect recovery', () => {
     // Partial content emitted during Attempt 1 was preserved and never overwritten with empty text.
     const textDeltas = received.filter((c) => c.type === ChunkType.TEXT_DELTA)
     expect(textDeltas).toEqual([{ type: ChunkType.TEXT_DELTA, text: partial }])
+  })
+})
+
+describe('vision input recovery', () => {
+  const localOcr = vi.fn(async () => ({ text: '金额 123 元' }))
+  const pdfInfo = vi.fn(async () => 2)
+  const readStructured = vi.fn(async () => ({ format: 'pdf', sections: [], parserVersion: 1 }))
+  const readEmbeddedImages = vi.fn(async () => [])
+  const unsupported = { statusCode: 400, message: 'The model does not support image input' }
+  const image = {
+    id: 'image-block',
+    type: 'image',
+    file: { id: 'img', origin_name: 'invoice.png', type: 'image', ext: '.png', size: 50 }
+  } as ImageMessageBlock
+
+  beforeEach(() => {
+    const cache = new Map<string, unknown>()
+    vi.stubGlobal('keyv', {
+      get: (k: string) => cache.get(k),
+      set: (k: string, v: unknown) => cache.set(k, v),
+      remove: (k: string) => cache.delete(k)
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }))
+    )
+    vi.stubGlobal('api', {
+      file: {
+        pdfInfo,
+        readStructured,
+        readEmbeddedImages,
+        chatThumbnail: vi.fn(async () => 'data:image/webp;base64,AA==')
+      },
+      ocr: {
+        capabilities: async () => ({ providers: ['system', 'tesseract'], languages: [] }),
+        ocr: localOcr,
+        cancel: vi.fn(async () => {})
+      }
+    })
+    vi.mocked(assistantService.getProviderByModel).mockReturnValue(gateway)
+    vi.spyOn(contextResources, 'findAnyCachedContextResource').mockResolvedValue(undefined)
+    vi.spyOn(contextResources, 'listContextResources').mockResolvedValue([])
+    vi.spyOn(contextResources, 'saveCachedTextContextResource').mockResolvedValue({
+      cacheHit: false,
+      resource: {} as never
+    })
+    vi.spyOn(messageBlocks, 'getMainTextContent').mockReturnValue('请读附件')
+    vi.spyOn(messageBlocks, 'findImageBlocks').mockReturnValue([image])
+    vi.spyOn(messageBlocks, 'findFileBlocks').mockReturnValue([])
+    localOcr.mockClear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  const request = (id: string) => {
+    const assistant = fixtureAssistant(id)
+    assistant.model!.capabilities = [{ type: 'vision', isUserSelected: true }]
+    return {
+      assistant,
+      topicId: id,
+      messages: [{ role: 'user' as const, content: [{ type: 'image' as const, image: 'ORIGINAL' }] }],
+      uiMessages: [{ id: 'ask', role: 'user', blocks: [image.id] }] as Message[],
+      onChunkReceived: vi.fn()
+    }
+  }
+
+  it('clears the preparation timer before waiting for the model and recovers a late rejection', async () => {
+    vi.useFakeTimers()
+    const sent: string[] = []
+    const mock = vi.spyOn(AiProvider.prototype, 'completions').mockImplementation(async (_id, params, config) => {
+      sent.push(JSON.stringify(params.messages))
+      expect(config.callType).toBe('chat')
+      if (sent.length === 1) {
+        await vi.advanceTimersByTimeAsync(95_000)
+        expect(params.abortSignal?.aborted).toBe(false)
+        throw unsupported
+      }
+      return { getText: () => 'ok' }
+    })
+    await fetchChatCompletion(request('late-vision-rejection'))
+    expect(mock).toHaveBeenCalledTimes(2)
+    expect(sent[0]).toContain('ORIGINAL')
+    expect(sent[1]).toContain('金额 123 元')
+    expect(sent[1]).not.toContain('ORIGINAL')
+  })
+
+  it('keeps 413 separate from unsupported vision', async () => {
+    const args = request('oversized-vision-payload')
+    const main = vi.spyOn(AiProvider.prototype, 'completions').mockImplementation(async (_id, params, config) => {
+      if (config.callType === 'generate') {
+        const nonce = /<<<OCR:([a-f0-9]+):N>>>/.exec(String(params.system))![1]
+        return { getText: () => '<<<OCR:' + nonce + ':1>>>\nsmaller image text\n<<<END-OCR:' + nonce + ':1>>>' }
+      }
+      if (JSON.stringify(params.messages).includes('ORIGINAL'))
+        throw { statusCode: 413, message: 'image not supported at this size' }
+      return { getText: () => 'ok' }
+    })
+    await fetchChatCompletion(args)
+    expect(main.mock.calls.filter(([, , config]) => config.callType === 'chat')).toHaveLength(2)
+    const firstHeaders = new Headers(main.mock.calls[0][1].headers)
+    const visionCall = main.mock.calls.find(([, , config]) => config.callType === 'generate')!
+    const visionHeaders = new Headers(visionCall[1].headers)
+    expect(firstHeaders.get('X-Zen-Model-Turn')).toMatch(/^[a-f0-9]{64}$/)
+    expect(visionHeaders.get('X-Zen-Model-Turn')).toBe(firstHeaders.get('X-Zen-Model-Turn'))
+    expect(visionHeaders.has('X-Zen-Context-Compaction')).toBe(false)
+    expect(hasLearnedModelCapabilityFailure(args.assistant.model!, 'vision')).toBe(false)
+  })
+
+  it('rejects a length finish reason even when the returned text contains a closed vision frame', async () => {
+    const complete = vi.spyOn(AiProvider.prototype, 'completions').mockResolvedValue({
+      finishReason: 'length',
+      getText: () => '<<<OCR:abc:1>>>\nshould not be cached\n<<<END-OCR:abc:1>>>'
+    })
+    await expect(
+      fetchGenerate({
+        prompt: 'vision OCR',
+        content: request('truncated-vision').messages,
+        model: request('truncated-vision').assistant.model,
+        apiKey: 'offline-fixture',
+        timeoutMs: 30_000,
+        throwOnError: true,
+        visionBatch: true
+      })
+    ).rejects.toThrow('incomplete')
+    expect(complete).toHaveBeenCalledOnce()
+    expect(contextResources.saveCachedTextContextResource).not.toHaveBeenCalled()
+  })
+
+  it('strips incompatible parameters once while preserving the native image', async () => {
+    const args = request('vision-parameters')
+    args.assistant.settings = { ...args.assistant.settings, temperature: 0.7, enableTemperature: true }
+    const complete = vi
+      .spyOn(AiProvider.prototype, 'completions')
+      .mockRejectedValueOnce({ statusCode: 400, message: 'temperature parameter is not supported' })
+      .mockResolvedValueOnce({ getText: () => 'ok' })
+    await fetchChatCompletion(args)
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(complete.mock.calls[1][1]).not.toHaveProperty('temperature')
+    expect(JSON.stringify(complete.mock.calls[1][1].messages)).toContain('ORIGINAL')
+  })
+
+  it('does not replay visual recovery after a subsequent context capacity rejection', async () => {
+    const second = new Error('context_length_exceeded')
+    const complete = vi
+      .spyOn(AiProvider.prototype, 'completions')
+      .mockRejectedValueOnce(unsupported)
+      .mockRejectedValueOnce(second)
+    await expect(fetchChatCompletion(request('one-vision-recovery'))).rejects.toBe(second)
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(localOcr).toHaveBeenCalledOnce()
+  })
+
+  it('fails with ImageCoverageError when a scanned native PDF has no usable page evidence', async () => {
+    const args = request('scanned-pdf-coverage')
+    const scan = {
+      id: 'scan-block',
+      messageId: 'ask',
+      file: { id: 'scan', ext: '.pdf', origin_name: 'scan.pdf', type: 'document' }
+    } as FileMessageBlock
+    vi.mocked(messageBlocks.findImageBlocks).mockReturnValue([])
+    vi.mocked(messageBlocks.findFileBlocks).mockReturnValue([scan])
+    const nativePdf = [
+      {
+        role: 'user' as const,
+        content: [{ type: 'file' as const, filename: 'scan.pdf', mediaType: 'application/pdf', data: 'fixture-pdf' }]
+      }
+    ]
+    const complete = vi.spyOn(AiProvider.prototype, 'completions').mockRejectedValueOnce(unsupported)
+    await expect(fetchChatCompletion({ ...args, messages: nativePdf })).rejects.toBeInstanceOf(ImageCoverageError)
+    expect(complete).toHaveBeenCalledOnce()
+    expect(pdfInfo).toHaveBeenCalledWith('scan.pdf')
   })
 })

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 
+import type { Model, Provider } from '@types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getOpenCodeTempDirectory } from '../workspace'
@@ -23,7 +24,13 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn, execFile: mocks.execFile }))
 vi.mock('node:fs/promises', () => ({
-  default: { access: mocks.access, readFile: mocks.read, mkdir: mocks.mkdir, lstat: mocks.lstat }
+  default: {
+    access: mocks.access,
+    readFile: mocks.read,
+    mkdir: mocks.mkdir,
+    lstat: mocks.lstat,
+    realpath: async (value: string) => value
+  }
 }))
 vi.mock('@main/utils', () => ({
   getDataPath: (name: string) => `/owned/${name}`,
@@ -389,6 +396,60 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     )
     runtime.release()
   })
+  it.each([
+    ['build', true, true],
+    ['build', false, false],
+    ['plan', true, false],
+    ['zen-lightweight', true, false]
+  ])('only injects the controlled vision callback for eligible %s processes', async (mode, vision, expected) => {
+    const { registerAssistantMcpContext } = await import('@main/apiServer/routes/assistant-mcp')
+    const { getOpenCodeProcess } = await import('../process')
+    const { getOpenCodeInputDirectory } = await import('../workspace')
+    const input = config()
+    const runtime = await getOpenCodeProcess(
+      'vision-session',
+      '/workspace',
+      {
+        ...input,
+        default_agent: mode,
+        providers: {
+          'zen-selected': {
+            ...input.providers['zen-selected'],
+            models: { mock: { capabilities: { input: vision ? ['text', 'image'] : ['text'] } } }
+          }
+        }
+      },
+      ['/workspace'],
+      new AbortController().signal,
+      undefined,
+      undefined,
+      undefined,
+      [],
+      {
+        provider: {
+          id: 'test',
+          type: 'openai',
+          apiKey: 'opaque-api-secret',
+          apiHost: 'http://localhost/v1'
+        } as Provider,
+        model: { id: 'mock', provider: 'test' } as Model,
+        workspaceRoots: ['/workspace']
+      }
+    )
+    const product = vi.mocked(registerAssistantMcpContext).mock.calls[0]?.[2]
+    expect(typeof product?.extractVisionOcr === 'function').toBe(expected)
+    if (expected) {
+      const childConfig = mocks.spawn.mock.calls.find((call) => call[0] !== 'taskkill')![2].env.OPENCODE_CONFIG_CONTENT
+      expect(childConfig).not.toContain('extractVisionOcr')
+      product?.revokeVisionOcr?.()
+      expect(runtime.visionOcrRevoked).toBe(true)
+      await expect(
+        product?.extractVisionOcr?.({ file: getOpenCodeInputDirectory('/workspace', 'vision-session') })
+      ).rejects.toMatchObject({ code: 'turn_invalid' })
+    }
+    runtime.release()
+  })
+
   it('keeps runtime temporary files outside the user workspace in Plan without granting tools that private path', async () => {
     const { registerAssistantMcpContext } = await import('@main/apiServer/routes/assistant-mcp')
     const { getOpenCodeProcess } = await import('../process')

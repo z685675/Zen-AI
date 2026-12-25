@@ -8,8 +8,28 @@ import {
   missingCheckpointAttachmentNames,
   missingCheckpointAttachments,
   readCheckpointAttachments,
-  splitAttachmentCheckpointChunks
+  splitAttachmentCheckpointChunks,
+  verifyImageCoverage,
+  ImageCoverageError
 } from '../ContextAttachmentExcerptService'
+
+it('rejects document evidence when a checkpoint omitted a required scan page', () => {
+  const coverage = [
+    {
+      kind: 'document' as const,
+      blockId: 'scan',
+      attachmentId: 'file',
+      index: 0,
+      status: 'visual-success' as const,
+      sourceName: 'scan.pdf',
+      requiredPages: [2, 3]
+    }
+  ]
+  const checkpoint = (extra: string) =>
+    '<file name="scan.pdf">\n<part page="2">\nreceipt\n</part>' + extra + '\n</file>'
+  expect(() => verifyImageCoverage(coverage, checkpoint(''))).toThrow(ImageCoverageError)
+  expect(() => verifyImageCoverage(coverage, checkpoint('\n<part page="3">\namount\n</part>'))).not.toThrow()
+})
 
 const document = (index: number, repeats = 300) => `<file name="${index} 联合实验室任务书.pdf">
 <part page="1">

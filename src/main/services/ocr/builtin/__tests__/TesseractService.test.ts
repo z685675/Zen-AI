@@ -28,6 +28,8 @@ vi.mock('@main/utils/ocr', () => ({
   loadOcrImage: mocks.loadOcrImage
 }))
 
+import { getIpCountry } from '@main/utils/ipService'
+
 import { TesseractService } from '../TesseractService'
 
 describe('TesseractService worker reuse', () => {
@@ -148,6 +150,31 @@ describe('TesseractService worker reuse', () => {
       vi.unstubAllGlobals()
     }
   })
+  it('uses only local uncompressed language files when offline and never reuses an online worker', async () => {
+    const service = new TesseractService()
+    const local = vi.spyOn(fs.promises, 'stat').mockResolvedValue({ size: 12, isFile: () => true } as fs.Stats)
+    const fetchLanguage = vi.fn()
+    vi.stubGlobal('fetch', fetchLanguage)
+    try {
+      const options = { langs: { eng: true } } as const
+      await service.getWorker(options)
+      expect(getIpCountry).toHaveBeenCalledOnce()
+      await service.getWorker({ ...options, offlineOnly: true })
+      expect(getIpCountry).toHaveBeenCalledOnce()
+      expect(fetchLanguage).not.toHaveBeenCalled()
+      const settings = mocks.createWorker.mock.calls[1][2]
+      expect(settings).toMatchObject({ langPath: settings.cachePath, gzip: false, cacheMethod: 'none' })
+      local.mockRejectedValue(new Error('ENOENT'))
+      await expect(service.getWorker({ ...options, offlineOnly: true })).rejects.toThrow('local_language_unavailable')
+      expect(getIpCountry).toHaveBeenCalledOnce()
+      expect(fetchLanguage).not.toHaveBeenCalled()
+      expect(mocks.createWorker).toHaveBeenCalledTimes(2)
+    } finally {
+      local.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('rejects over 50 MB before initialization', async () => {
     const service = new TesseractService()
     const stat = vi.spyOn(fs.promises, 'stat').mockResolvedValueOnce({ size: 51 * 1024 * 1024 } as fs.Stats)

@@ -31,7 +31,6 @@ import {
   MAX_OCR_RESPONSE_CHARS,
   type OcrFileArgs,
   ocrImage,
-  type OcrPageResult,
   ocrPdf,
   SUPPORTED_OCR_IMAGE_EXTENSIONS
 } from './assistantOcr'
@@ -340,7 +339,7 @@ class AssistantServer {
             result = await this.executePython(args as PythonExecuteArgs, extra.signal)
             break
           case 'ocr_file':
-            result = await this.ocrFile(args as OcrFileArgs)
+            result = await this.ocrFile(args as OcrFileArgs, requestSignal)
             break
           default:
             throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${toolName}`)
@@ -1105,9 +1104,18 @@ class AssistantServer {
     }
   }
 
-  private async ocrFile(args: OcrFileArgs) {
+  private async ocrFile(args: OcrFileArgs, requestSignal?: AbortSignal) {
     const filePath = typeof args.file_path === 'string' ? args.file_path.trim() : ''
     if (!filePath) throw new McpError(ErrorCode.InvalidParams, "'file_path' is required for ocr_file")
+
+    const mode = args.mode ?? 'auto'
+    if (!['auto', 'fast', 'accurate'].includes(mode)) {
+      throw new McpError(ErrorCode.InvalidParams, "'mode' must be one of: auto, fast, accurate")
+    }
+    const provider = args.provider ?? 'auto'
+    if (!['auto', 'system', 'tesseract'].includes(provider)) {
+      throw new McpError(ErrorCode.InvalidParams, "'provider' must be one of: auto, system, tesseract")
+    }
 
     const inputPath = this.resolveInputPath(filePath)
     const stat = await fsp.stat(inputPath)
@@ -1117,43 +1125,49 @@ class AssistantServer {
     }
 
     const extension = path.extname(inputPath).toLowerCase()
-    const provider = args.provider ?? 'auto'
     const languages: NonNullable<OcrFileArgs['languages']> = args.languages?.length
       ? args.languages
       : ['zh-cn', 'en-us']
-    let pages: OcrPageResult[]
-    let totalPages = 1
-    let limited = false
 
-    if (extension === '.pdf') {
-      const result = await ocrPdf(inputPath, provider, languages, args.pages, args.max_pages)
-      pages = result.pages
-      totalPages = result.totalPages
-      limited = result.limited
-    } else if (SUPPORTED_OCR_IMAGE_EXTENSIONS.has(extension)) {
-      const result = await ocrImage(inputPath, provider, languages)
-      pages = [
-        {
-          page: 1,
-          provider: result.provider,
-          text: result.text,
-          quality: result.quality,
-          candidateCount: result.candidateCount,
-          confidence: result.confidence
-        }
-      ]
-    } else {
-      throw new McpError(
-        ErrorCode.InvalidParams,
-        `Unsupported OCR file type: ${extension || '(none)'}. Use an image or PDF.`
-      )
+    const ocrContext = {
+      mode,
+      signal: requestSignal,
+      visionEnabled: Boolean(this.product?.vision && this.product?.extractVisionOcr),
+      visionModel: this.product?.visionModel ?? this.product?.extractVisionOcr?.modelId,
+      offlineOnly: this.product?.offlineOnly === true,
+      extractVisionOcr: this.product?.extractVisionOcr
     }
+
+    const runResult =
+      extension === '.pdf'
+        ? await ocrPdf(inputPath, provider, languages, args.pages, args.max_pages, ocrContext)
+        : SUPPORTED_OCR_IMAGE_EXTENSIONS.has(extension)
+          ? await ocrImage(inputPath, provider, languages, ocrContext)
+          : (() => {
+              throw new McpError(
+                ErrorCode.InvalidParams,
+                `Unsupported OCR file type: ${extension || '(none)'}. Use an image or PDF.`
+              )
+            })()
+
+    const {
+      status,
+      pages,
+      totalPages,
+      limited,
+      remainingPages,
+      failedPages,
+      visionPagesUsed,
+      visionModel,
+      cancelled,
+      budgetExhausted
+    } = runResult
 
     const responseFullText = formatOcrPages(pages, totalPages, 'markdown')
     let outputPath: string | undefined
     let writeResult: Awaited<ReturnType<typeof writeAssistantOutput>> | undefined
 
-    if (args.output_path) {
+    if (args.output_path && !cancelled && !requestSignal?.aborted && status !== 'failed') {
       outputPath = this.resolveOutputPath(args.output_path)
       const outputExtension = path.extname(outputPath).toLowerCase()
       if (!['.txt', '.md'].includes(outputExtension)) {
@@ -1163,7 +1177,7 @@ class AssistantServer {
       if (this.product) {
         writeResult = await writeAssistantOutput(outputPath, outputText, this.allowedRoots, {
           overwrite: args.overwrite,
-          signal: this.product.signal,
+          signal: requestSignal ?? this.product.signal,
           approve: this.product.approveOverwrite,
           onWrite: this.product.onFileWrite
         })
@@ -1178,34 +1192,65 @@ class AssistantServer {
       responseFullText.length > MAX_OCR_RESPONSE_CHARS
         ? responseFullText.slice(0, MAX_OCR_RESPONSE_CHARS)
         : responseFullText
-    const lowConfidencePages = pages.filter((entry) => entry.quality.shouldFallback).map((entry) => entry.page)
+    const lowConfidencePages = pages
+      .filter((entry) => entry.status !== 'vision_success' && entry.quality.shouldFallback)
+      .map((entry) => entry.page)
+
+    const warnings: string[] = []
+    if (cancelled) {
+      warnings.push('OCR was cancelled by user request; no output file was written.')
+    }
+    if (budgetExhausted && remainingPages.length > 0) {
+      warnings.push(
+        `OCR reached the 185s internal time budget. Resume remaining page(s) with pages: [${remainingPages.join(', ')}].`
+      )
+    }
+    if (failedPages.length > 0) {
+      warnings.push(`OCR failed on page(s): ${failedPages.join(', ')}.`)
+    }
+    if (pages.some((entry) => entry.status === 'vision_limit_reached')) {
+      warnings.push('Cloud vision page cap (20 unique pages per call) was reached for some pages.')
+    }
+    if (lowConfidencePages.length > 0) {
+      warnings.push(
+        `OCR quality is uncertain on page(s): ${lowConfidencePages.join(', ')}. Verify names, numbers, dates, and missing text against the source image.`
+      )
+    }
+
     return {
       content: [
         {
           type: 'text' as const,
           text: JSON.stringify(
             {
-              status: lowConfidencePages.length > 0 ? 'completed_with_warnings' : 'completed',
+              status,
+              mode,
               input_path: inputPath,
               output_path: outputPath,
               ...writeResult,
               total_pages: totalPages,
               processed_pages: pages.map((entry) => entry.page),
-              providers: [...new Set(pages.map((entry) => entry.provider))],
+              remaining_pages: remainingPages,
+              failed_pages: failedPages,
+              vision_pages_used: visionPagesUsed,
+              vision_model: visionModel,
+              providers: [...new Set(pages.map((entry) => entry.provider).filter((item) => item !== 'none'))],
               requested_languages: languages,
               page_results: pages.map((entry) => ({
                 page: entry.page,
+                status: entry.status,
                 provider: entry.provider,
-                quality_score: entry.quality.score,
-                engine_confidence: entry.confidence,
+                engine_mode: entry.engineMode,
+                upgrade_reason: entry.upgradeReason,
+                vision_model: entry.visionModel,
+                quality_score: entry.status === 'vision_success' ? undefined : entry.quality.score,
+                engine_confidence: entry.status === 'vision_success' ? undefined : entry.confidence,
                 candidate_count: entry.candidateCount,
-                low_confidence: entry.quality.shouldFallback
+                low_confidence: entry.status === 'vision_success' ? false : entry.quality.shouldFallback,
+                error: entry.error
               })),
               low_confidence_pages: lowConfidencePages,
-              warning:
-                lowConfidencePages.length > 0
-                  ? `OCR quality is uncertain on page(s): ${lowConfidencePages.join(', ')}. Verify names, numbers, dates, and missing text against the source image.`
-                  : undefined,
+              warning: warnings.length > 0 ? warnings.join(' ') : undefined,
               limited,
               response_truncated: responseText.length < responseFullText.length,
               character_count: responseFullText.length,
@@ -1215,7 +1260,8 @@ class AssistantServer {
             2
           )
         }
-      ]
+      ],
+      ...(status === 'failed' || status === 'cancelled' ? { isError: true } : {})
     }
   }
 

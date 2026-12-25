@@ -26,6 +26,18 @@ describe('ContextTelemetryService', () => {
     storage.clear()
   })
 
+  it('ignores progress from an aborted preparation phase', () => {
+    const old = new AbortController()
+    old.abort()
+    setContextProcessingStatus('topic-1', 'waiting', '正在等待新请求')
+    setContextProcessingStatus('topic-1', 'extracting', '旧批次', { processedItems: 4 }, old.signal)
+    expect(getContextTelemetry('topic-1')).toMatchObject({
+      status: 'waiting',
+      detail: '正在等待新请求',
+      processedItems: 0
+    })
+  })
+
   it('persists processing progress and cumulative statistics', () => {
     setContextProcessingStatus('topic-1', 'extracting', '正在解析', { processedItems: 2, totalItems: 5 })
     recordContextCache('topic-1', true)

@@ -875,6 +875,7 @@ type ManageConversationContextOptions = {
   attachmentNamesByMessage?: ReadonlyMap<string, string[]>
   generate: GenerateCheckpoint
   signal?: AbortSignal
+  onLockWait?: (durationMs: number) => void
   /** Context injected at the application layer, such as a fetched webpage. */
   additionalContextMessages?: ModelMessage[]
 }
@@ -914,7 +915,8 @@ const waitForContextOperation = async (previous: Promise<void>, signal?: AbortSi
 const withContextOperationLock = async <T>(
   topicId: string,
   operation: () => Promise<T>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onLockWait?: (durationMs: number) => void
 ): Promise<T> => {
   const previous = contextOperationLocks.get(topicId) ?? Promise.resolve()
   let release!: () => void
@@ -928,7 +930,12 @@ const withContextOperationLock = async <T>(
     // Waiting for an earlier compaction must not make a cancelled user
     // request linger. The current placeholder is released in finally so a
     // cancelled queue entry can never block the next request for this topic.
-    await waitForContextOperation(previous, signal)
+    const queuedAt = Date.now()
+    try {
+      await waitForContextOperation(previous, signal)
+    } finally {
+      onLockWait?.(Date.now() - queuedAt)
+    }
     throwIfAborted(signal)
     return await operation()
   } finally {
@@ -955,7 +962,12 @@ export async function manageConversationContext(
   if (!options.topicId) {
     return manageConversationContextUnlocked(options)
   }
-  return withContextOperationLock(options.topicId, () => manageConversationContextUnlocked(options), options.signal)
+  return withContextOperationLock(
+    options.topicId,
+    () => manageConversationContextUnlocked(options),
+    options.signal,
+    options.onLockWait
+  )
 }
 
 async function manageConversationContextUnlocked({
@@ -1120,7 +1132,7 @@ async function manageConversationContextUnlocked({
       throwIfAborted(signal)
       throw error
     }
-    if (pendingImageIds?.(sourceUiMessages).length) throw error
+    if (error instanceof ImageCoverageError || pendingImageIds?.(sourceUiMessages).length) throw error
     // File/OCR/visual extraction is an enhancement to the checkpoint. The
     // already-converted message groups are still enough to preserve a safe,
     // deterministic checkpoint and must not block the user's answer.
@@ -1347,6 +1359,7 @@ async function manageConversationContextUnlocked({
     if (minimalUsage.totalTokens > budget.safeInputTokens) {
       throw new Error('The latest user input alone exceeds the model safe context budget.')
     }
+    throwIfAborted(signal)
     saveContextCheckpoint(checkpoint)
     if (!usedLocalCheckpoint && !directEvidence) {
       generate.markLastModelSuccess?.()
@@ -1362,6 +1375,7 @@ async function manageConversationContextUnlocked({
     }
   }
 
+  throwIfAborted(signal)
   saveContextCheckpoint(checkpoint)
   if (!usedLocalCheckpoint && !directEvidence) {
     generate.markLastModelSuccess?.()

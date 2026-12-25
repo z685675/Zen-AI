@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import { createGoogleGenerativeAI } from '@ai-sdk/google'
-import { createOpenAI } from '@ai-sdk/openai'
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { JSONValue } from '@ai-sdk/provider'
-import { createXai } from '@ai-sdk/xai'
 import type {
   ContentBlockParam,
   Message,
@@ -33,6 +29,8 @@ import {
   type ToolSet
 } from 'ai'
 import type { Response } from 'express'
+
+import { createProtocolLanguageModel } from './protocolLanguageModel'
 
 const logger = apiLogger('AnthropicProtocolBridge')
 
@@ -119,59 +117,12 @@ export function buildBridgeReasoningProviderOptions(
   }
 }
 
-function normalizeGeminiBaseUrl(baseUrl: string): string {
-  const normalized = baseUrl.trim().replace(/\/+$/, '')
-  if (/\/v\d+(?:alpha|beta)?$/i.test(normalized)) {
-    return normalized.replace(/\/v\d+(?:alpha|beta)?$/i, '/v1beta')
-  }
-  return normalized
-}
-
 export function createBridgeLanguageModel(
   provider: Provider,
   modelId: string,
   target: AgentProtocolBridgeTarget
 ): LanguageModel {
-  const headers = provider.extra_headers
-  const observedFetch = diagnosticFetch(fetch, recordMainDiagnostic)
-
-  switch (target) {
-    case 'gemini': {
-      const google = createGoogleGenerativeAI({
-        apiKey: provider.apiKey,
-        baseURL: normalizeGeminiBaseUrl(provider.apiHost),
-        headers,
-        fetch: observedFetch,
-        name: `zen-${provider.id}`
-      })
-      return google(modelId)
-    }
-    case 'xai-chat': {
-      const xai = createXai({ apiKey: provider.apiKey, baseURL: provider.apiHost, headers, fetch: observedFetch })
-      return xai.chat(modelId)
-    }
-    case 'openai-responses': {
-      const openai = createOpenAI({
-        apiKey: provider.apiKey,
-        baseURL: provider.apiHost,
-        headers,
-        fetch: observedFetch,
-        name: `zen-${provider.id}`
-      })
-      return openai.responses(modelId)
-    }
-    case 'openai-chat': {
-      const openaiCompatible = createOpenAICompatible({
-        apiKey: provider.apiKey,
-        baseURL: provider.apiHost,
-        headers,
-        fetch: observedFetch,
-        name: `zen-${provider.id}`,
-        includeUsage: true
-      })
-      return openaiCompatible.chatModel(modelId)
-    }
-  }
+  return createProtocolLanguageModel(provider, modelId, target, diagnosticFetch(fetch, recordMainDiagnostic))
 }
 
 function systemText(system: MessageCreateParams['system']): string | undefined {

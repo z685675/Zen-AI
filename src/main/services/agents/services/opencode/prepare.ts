@@ -6,6 +6,7 @@ import { validateModelId } from '@main/apiServer/utils'
 import { configManager } from '@main/services/ConfigManager'
 import { readProfile } from '@main/services/memory/UserProfileMemory'
 import { modelCapacityService } from '@main/services/ModelCapacityService'
+import { getVisionOcrAuthorizationGeneration } from '@main/services/vision/visionOcrLifecycle'
 import { getDataPath, getResourcePath, toAsarUnpackedPath } from '@main/utils'
 import { getOpenCodeAgentMode } from '@shared/agents/opencodeMode'
 import packs from '@shared/config/skill-packs.lock.json'
@@ -31,8 +32,11 @@ export async function prepareOpenCodeRuntime(
     onStarting?: () => void
     diagnosticId?: string
     onInputBudget?: (tokens: number) => void
+    visionAuthorizationGeneration?: number
+    visionOcrPolicy?: { offlineOnly?: boolean; uploadAllowed?: boolean }
   }
 ) {
+  const authorizationGeneration = options?.visionAuthorizationGeneration ?? getVisionOcrAuthorizationGeneration()
   session = await prepareAutomationSession(session)
   const model = options?.provider ? options : await validateModelId(session.model)
   if (!model.provider || !model.modelId || !session.accessible_paths[0])
@@ -127,6 +131,7 @@ export async function prepareOpenCodeRuntime(
   })
   const limits = config.providers['zen-selected'].models[model.modelId].limit
   options?.onInputBudget?.(limits.input - config.compaction.buffer)
+  const visionModel = model.provider.models.find((candidate) => candidate.id === model.modelId)
   const runtime = await getOpenCodeProcess(
     session.id,
     session.accessible_paths[0],
@@ -136,7 +141,16 @@ export async function prepareOpenCodeRuntime(
     options?.onStarting,
     options?.diagnosticId,
     model.provider.type === 'new-api' ? model.modelId : undefined,
-    integrationIds
+    integrationIds,
+    build && visionModel
+      ? {
+          provider: model.provider,
+          model: visionModel,
+          workspaceRoots: session.accessible_paths,
+          authorizationGeneration,
+          ...options?.visionOcrPolicy
+        }
+      : undefined
   )
   if (!automation && runtime.profileSnapshot === undefined) {
     const snapshot = profiles.get(session.id) ?? (await readProfile().catch(() => ''))

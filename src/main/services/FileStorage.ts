@@ -44,6 +44,7 @@ import { writeFileSync } from 'fs'
 import { open, readFile } from 'fs/promises'
 import { isBinaryFile } from 'isbinaryfile'
 import officeParser from 'officeparser'
+import { recordVisionAttachment } from '@main/services/vision/visionOcrFiles'
 import * as path from 'path'
 import { PDFDocument } from 'pdf-lib'
 import { PDFParse } from 'pdf-parse'
@@ -2346,6 +2347,7 @@ class FileStorage {
     const attachmentDir = await ensureAgentAttachmentDirectory(workspace, sessionId, messageId)
     const destination = path.join(attachmentDir, safeFileName)
     await fs.promises.copyFile(source, destination)
+    await recordVisionAttachment(sessionId, destination).catch(() => undefined)
     logger.debug(`Agent attachment copied successfully: ${id} to ${destination}`)
     return destination
   }

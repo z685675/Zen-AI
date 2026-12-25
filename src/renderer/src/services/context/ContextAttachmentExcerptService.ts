@@ -2,6 +2,8 @@ import { approximateTokenSize } from 'tokenx'
 
 export type ImageCoverage = {
   index: number
+  kind?: 'document'
+  requiredPages?: number[]
   blockId: string
   attachmentId: string
   sourceName: string
@@ -23,10 +25,18 @@ export function verifyImageCoverage(images: ImageCoverage[], summary?: string) {
     if (!image.status.endsWith('-success')) return true
     if (!retained) return false
     const item = retained.get(image.sourceName)
-    return (
-      !item || item.unavailable || !item.body.trim() || item.raw.split('\n')[0].includes('selection="metadata-only"')
+    if (!item || item.unavailable || !item.body.trim() || item.raw.split('\n')[0].includes('selection="metadata-only"'))
+      return true
+    const retainedPages = new Set(
+      [...item.body.matchAll(/<part\s+page="(\d+)">\r?\n([\s\S]*?)\r?\n<\/part>/g)].flatMap((part) =>
+        part[2].trim() ? [Number(part[1])] : []
+      )
     )
+    return image.requiredPages?.some((page) => !retainedPages.has(page)) ?? false
   })
+  const documents = missing.filter((item) => item.kind === 'document')
+  if (documents.length)
+    throw new ImageCoverageError('文档缺少有效视觉证据：' + documents.map((item) => item.sourceName).join('、'))
   if (missing.length)
     throw new ImageCoverageError(
       '图片分析未完成，缺少第 ' + missing.map((image) => image.index).join('、') + ' 张的有效内容。请重试或分批发送。'

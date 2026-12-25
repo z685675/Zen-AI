@@ -28,6 +28,7 @@ enum TesseractLangsDownloadUrl {
 export class TesseractService extends OcrBaseService {
   private worker: Tesseract.Worker | null = null
   private previousLangs: LanguageCode[]
+  private offlineWorker = false
 
   constructor() {
     super()
@@ -63,24 +64,37 @@ export class TesseractService extends OcrBaseService {
       langsArray = defaultLangs
     }
     logger.debug('langsArray', langsArray)
-    if (!this.worker || !isEqual(this.previousLangs, langsArray)) {
+    const offline = options?.offlineOnly === true
+    const cachePath = offline ? await this._getCacheDir() : undefined
+    if (cachePath) {
+      for (const lang of langsArray) {
+        if (!/^[a-z0-9_]+$/i.test(lang)) throw new Error('local_language_unavailable')
+        const local = await fs.promises.stat(path.join(cachePath, lang + '.traineddata')).catch(() => undefined)
+        if (!local?.isFile() || !local.size) throw new Error('local_language_unavailable')
+      }
+    }
+    options?.signal?.throwIfAborted()
+    if (!this.worker || this.offlineWorker !== offline || !isEqual(this.previousLangs, langsArray)) {
       if (this.worker) {
         await this.releaseWorker()
       }
       logger.debug('use langsArray to create worker', langsArray)
-      const cachePath = await this._getCacheDir()
+      const workerCachePath = cachePath ?? (await this._getCacheDir())
       // The v6 Worker isn't exposed until initialization has completed.
       // Keep network I/O out of it so an offline chat can release the slot.
-      const chat = options?.preprocessingProfile === 'chat-batch' && options.signal
-      const langPath = chat
-        ? await this.prepareChatLanguages(langsArray, cachePath, chat)
-        : await this._getLangPath(options?.signal)
+      const chat = !offline && options?.preprocessingProfile === 'chat-batch' && options.signal
+      const langPath = offline
+        ? workerCachePath
+        : chat
+          ? await this.prepareChatLanguages(langsArray, workerCachePath, chat)
+          : await this._getLangPath(options?.signal)
       try {
         options?.signal?.throwIfAborted()
         this.initialization ??= new Promise<Tesseract.Worker>((resolve, reject) => {
           createWorker(langsArray, undefined, {
             langPath,
-            cachePath,
+            cachePath: workerCachePath,
+            ...(offline ? { gzip: false, cacheMethod: 'none' as const } : {}),
             logger: (m) => logger.debug('From worker', { status: m.status }),
             errorHandler: (e) => {
               logger.error('Worker Error', e)
@@ -91,11 +105,15 @@ export class TesseractService extends OcrBaseService {
             .catch(reject)
         })
         this.worker = await this.initialization
+      } catch (error) {
+        if (offline && !options?.signal?.aborted) throw new Error('local_language_unavailable')
+        throw error
       } finally {
         this.initialization = undefined
-        if (chat && langPath !== cachePath) await this.removeDownloads(langPath, langsArray)
+        if (chat && langPath !== workerCachePath) await this.removeDownloads(langPath, langsArray)
       }
       this.previousLangs = [...langsArray]
+      this.offlineWorker = offline
     }
     return this.worker
   }

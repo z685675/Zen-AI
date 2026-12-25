@@ -26,6 +26,8 @@ import { promptForToolApproval } from '../claudecode/tool-permissions'
 import { openCodeCompactionFailure } from './compactionGuard'
 import { OPENCODE_VERSION } from './config'
 import { resolveOpenCodeContext } from './context'
+import { getVisionOcrAuthorizationGeneration } from '@main/services/vision/visionOcrLifecycle'
+
 import { prepareOpenCodeInput } from './inputMaterial'
 import {
   getOpenCodeSharedInstructions,
@@ -62,6 +64,7 @@ export default class OpenCodeService implements AgentServiceInterface {
     const stream = new EventEmitter() as AgentStream
     if (!session.accessible_paths[0])
       return failAgentStreamBeforeStart(stream, new Error('No accessible workspace for new assistant'))
+    const visionAuthorizationGeneration = getVisionOcrAuthorizationGeneration()
     const modelInfo = await validateModelId(session.model)
     if (!modelInfo.valid || !modelInfo.provider || !modelInfo.modelId)
       return failAgentStreamBeforeStart(
@@ -73,7 +76,17 @@ export default class OpenCodeService implements AgentServiceInterface {
     // effective while the native process/MCP inventory is being initialized.
     stream.settled = new Promise<void>((ready) => setImmediate(ready))
       .then(() =>
-        this.run(stream, prompt, session, provider, modelInfo.modelId!, abortController, thinkingOptions, images)
+        this.run(
+          stream,
+          prompt,
+          session,
+          provider,
+          modelInfo.modelId!,
+          abortController,
+          visionAuthorizationGeneration,
+          thinkingOptions,
+          images
+        )
       )
       .catch((error) => {
         stream.emit('data', { type: 'error', error })
@@ -88,6 +101,7 @@ export default class OpenCodeService implements AgentServiceInterface {
     provider: NonNullable<Awaited<ReturnType<typeof validateModelId>>['provider']>,
     modelId: string,
     abortController: AbortController,
+    visionAuthorizationGeneration: number,
     options?: AgentThinkingOptions,
     images?: Array<{ data: string; media_type: string }>
   ) {
@@ -283,6 +297,7 @@ export default class OpenCodeService implements AgentServiceInterface {
       runtime = await prepareOpenCodeRuntime(session, signal, {
         provider,
         modelId,
+        visionAuthorizationGeneration,
         effort: options?.effort,
         diagnosticId: options?.diagnosticId,
         onStarting: () => status('starting'),
@@ -383,6 +398,7 @@ export default class OpenCodeService implements AgentServiceInterface {
       if (first.done || first.value.type !== 'server.connected')
         throw new Error('OpenCode event stream handshake failed')
       const messageId = newOpenCodeMessageId()
+      if (build) runtime.beginVisionOcrTurn?.(prompt, signal)
       if (!getAutomationProfile(session) && getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan')
         runtime.beginFileChanges?.(messageId, session.accessible_paths, signal)
       desktopTurn = beginDesktopMcpTurn(session.id, signal)

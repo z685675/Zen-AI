@@ -70,6 +70,7 @@ export const isOcrProviderApiConfig = (config: unknown): config is OcrProviderAp
  */
 export type OcrProviderBaseConfig = {
   preprocessingProfile?: 'chat-batch'
+  offlineOnly?: boolean
   /** Main process only, never sent across IPC. */
   signal?: AbortSignal
   /** Not used for now. Could safely remove. */
@@ -142,6 +143,7 @@ export type OcrTask = {
   operationId: string
   taskId: string
   deadline: number
+  offlineOnly?: boolean
   preprocessingProfile?: 'chat-batch'
 }
 

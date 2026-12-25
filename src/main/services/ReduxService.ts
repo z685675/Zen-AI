@@ -19,6 +19,7 @@ import { IpcChannel } from '@shared/IpcChannel'
 import { type BrowserWindow, ipcMain, type WebContents } from 'electron'
 
 import { CacheService } from './CacheService'
+import { invalidateVisionOcrAccount } from './vision/visionOcrLifecycle'
 
 type StoreValue = any
 
@@ -75,6 +76,7 @@ export class ReduxService {
 
   private resetReadiness(): void {
     if (!this.isReady) return
+    invalidateVisionOcrAccount()
     this.isReady = false
     this.readiness = Promise.withResolvers<void>()
   }

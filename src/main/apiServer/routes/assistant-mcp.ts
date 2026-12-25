@@ -58,6 +58,7 @@ export function registerAssistantMcpContext(
 }
 
 export function cleanupAssistantMcpContext(contextId: string): void {
+  contexts.get(contextId)?.product?.revokeVisionOcr?.()
   contexts.delete(contextId)
   for (const [sessionId, entry] of sessions) {
     if (entry.contextId !== contextId) continue

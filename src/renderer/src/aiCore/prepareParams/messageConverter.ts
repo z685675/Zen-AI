@@ -133,7 +133,11 @@ async function convertImageBlockToImagePart(imageBlocks: ImageMessageBlock[]): P
         if (!normalized) {
           continue
         }
-        parts.push({ type: 'image', image: normalized.base64, ...(mediaType ? { mediaType: normalized.mediaType } : {}) })
+        parts.push({
+          type: 'image',
+          image: normalized.base64,
+          ...(mediaType ? { mediaType: normalized.mediaType } : {})
+        })
       } else if (url.startsWith('data:')) {
         // Malformed data URL or non-base64 data URL
         logger.error('Malformed or non-base64 data URL detected, image will be excluded:', {
@@ -499,6 +503,7 @@ export async function convertMessagesToTextOnlyMessagesWithOptions(
   messages: Message[],
   options: {
     resolveImageText?: (imageBlock: ImageMessageBlock, message: Message) => Promise<string | undefined>
+    documentVisualEvidence?: ReadonlyMap<string, string[]>
   } = {}
 ): Promise<ModelMessage[]> {
   const converted: ModelMessage[] = []
@@ -508,7 +513,8 @@ export async function convertMessagesToTextOnlyMessagesWithOptions(
     const sdkMessages = Array.isArray(sdkMessage) ? sdkMessage : [sdkMessage]
     const imageBlocks = findImageBlocks(message)
 
-    if (imageBlocks.length === 0) {
+    const documentEvidence = options.documentVisualEvidence?.get(message.id) ?? []
+    if (imageBlocks.length === 0 && !documentEvidence.length) {
       converted.push(...sdkMessages)
       continue
     }
@@ -522,7 +528,8 @@ export async function convertMessagesToTextOnlyMessagesWithOptions(
     const marker: TextPart = {
       type: 'text',
       text: [
-        `[图片附件：${imageNames}；当前请求已回退为文字模式，图片原始内容未发送]`,
+        ...(imageNames ? [`[图片附件：${imageNames}；当前请求已回退为文字模式，图片原始内容未发送]`] : []),
+        ...documentEvidence,
         ...(resolvedImageText.length > 0 ? [`OCR 文字参考：\n${resolvedImageText.join('\n\n')}`] : [])
       ].join('\n')
     }
@@ -535,7 +542,10 @@ export async function convertMessagesToTextOnlyMessagesWithOptions(
       converted.push(...sdkMessages.slice(0, -1), updatedMessage)
       continue
     } else if (lastMessage) {
-      converted.push(...sdkMessages.slice(0, -1), { ...lastMessage, content: [marker] } as ModelMessage)
+      converted.push(...sdkMessages.slice(0, -1), {
+        ...lastMessage,
+        content: [...(lastMessage.content ? [{ type: 'text', text: lastMessage.content }] : []), marker]
+      } as ModelMessage)
       continue
     }
     converted.push(...sdkMessages)

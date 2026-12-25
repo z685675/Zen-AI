@@ -1,5 +1,7 @@
 export type AgentProtocolBridgeTarget = 'gemini' | 'openai-chat' | 'openai-responses' | 'xai-chat'
 
+export type VisionModelProtocol = AgentProtocolBridgeTarget | 'anthropic-messages'
+
 type ProtocolProvider = {
   id?: string
   type?: string
@@ -94,6 +96,33 @@ export function getAgentProtocolBridgeTarget(
   }
 
   return undefined
+}
+
+/** Strict dispatch for stateless vision. Keep legacy bridge fallbacks intact. */
+export function resolveVisionModelProtocol(
+  provider: ProtocolProvider,
+  model: ProtocolModel
+): VisionModelProtocol | undefined {
+  const endpoints = declaredEndpoints(model)
+  const supported = new Set(['openai', 'openai-response', 'anthropic', 'gemini'])
+  if (model.endpoint_type && !supported.has(model.endpoint_type)) return undefined
+  if (endpoints.size && ![...endpoints].some((endpoint) => supported.has(endpoint))) return undefined
+  switch (model.endpoint_type) {
+    case 'anthropic':
+      return 'anthropic-messages'
+    case 'gemini':
+      return 'gemini'
+    case 'openai-response':
+      return 'openai-responses'
+    case 'openai':
+      return provider.type === 'xai' || provider.type === 'grok' ? 'xai-chat' : 'openai-chat'
+  }
+  if (
+    modelDeclaresAnthropicProtocol(model, provider) ||
+    (provider.type === 'anthropic' && (!endpoints.size || endpoints.has('anthropic')))
+  )
+    return 'anthropic-messages'
+  return getAgentProtocolBridgeTarget(provider, model)
 }
 
 export function shouldUseAgentProtocolBridge(

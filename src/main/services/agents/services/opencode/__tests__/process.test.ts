@@ -52,6 +52,19 @@ beforeEach(() => {
   mocks.assistant.mockReturnValue(true)
   mocks.browser.mockReturnValue(true)
 })
+describe('OpenCode vision callback admission', () => {
+  it.each([
+    ['build', true, true],
+    ['build', false, false],
+    ['plan', true, false],
+    ['zen-lightweight', true, false],
+    ['automation', true, false]
+  ])('gates vision on interactive Build plus explicit model capability (%s)', async (mode, vision, allowed) => {
+    const { allowsOpenCodeVisionOcr } = await import('../process')
+    expect(allowsOpenCodeVisionOcr(mode, vision)).toBe(allowed)
+  })
+})
+
 describe('OpenCode owned process leases', () => {
   it('reuses lightweight WeChat/schedule runtimes that intentionally have no browser context', async () => {
     const mod = await import('../process')

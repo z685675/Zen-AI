@@ -18,6 +18,8 @@ import { IpcChannel } from '@shared/IpcChannel'
 import type { StoreSyncAction } from '@types'
 import { BrowserWindow, ipcMain } from 'electron'
 
+import { invalidateVisionOcrAccount, isVisionOcrProviderChange } from './vision/visionOcrLifecycle'
+
 /**
  * StoreSyncService class manages Redux store synchronization between multiple windows in the main process
  * It uses singleton pattern to ensure only one sync service instance exists in the application
@@ -135,6 +137,8 @@ export class StoreSyncService {
    * @param action Redux action to broadcast
    */
   private broadcastToOtherWindows(sourceWindowId: number, action: StoreSyncAction): void {
+    if (isVisionOcrProviderChange(action.type)) invalidateVisionOcrAccount()
+
     // Add metadata to indicate this action came from sync
     const syncAction = {
       ...action,

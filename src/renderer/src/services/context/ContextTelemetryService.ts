@@ -53,8 +53,10 @@ export function setContextProcessingStatus(
   conversationId: string,
   status: ContextProcessingStatus,
   detail?: string,
-  progress?: { processedItems?: number; totalItems?: number }
+  progress?: { processedItems?: number; totalItems?: number },
+  operationSignal?: AbortSignal
 ): ContextTelemetry {
+  if (operationSignal?.aborted) return getContextTelemetry(conversationId) ?? createTelemetry(conversationId)
   return updateContextTelemetry(conversationId, {
     status,
     detail,

@@ -10,6 +10,8 @@ import type { ModelMessage } from 'ai'
 import { approximateTokenSize } from 'tokenx'
 import { v4 as uuid } from 'uuid'
 
+import { escapeContextAttribute } from './ContextAttachmentExcerptService'
+
 export const DEFAULT_RESOURCE_CHUNK_TOKENS = 1_200
 export const DEFAULT_RESOURCE_RETRIEVAL_TOKENS = 6_000
 export const CONTEXT_SEMANTIC_VECTOR_DIMENSIONS = 128
@@ -184,6 +186,7 @@ type SaveTextContextResourceOptions = {
   kind?: ContextResourceKind
   metadata?: Record<string, unknown>
   contentHash?: string
+  guard?: () => void
 }
 
 async function saveTextContextResourceUnlocked({
@@ -193,7 +196,8 @@ async function saveTextContextResourceUnlocked({
   text,
   kind = 'text',
   metadata = {},
-  contentHash
+  contentHash,
+  guard
 }: SaveTextContextResourceOptions): Promise<ContextResource> {
   const resolvedContentHash = contentHash ?? hashContextContent(text)
   const existing = await db.context_resources
@@ -202,6 +206,7 @@ async function saveTextContextResourceUnlocked({
     .and((resource) => resource.conversationId === conversationId)
     .first()
 
+  guard?.()
   if (existing) {
     return existing
   }
@@ -222,6 +227,7 @@ async function saveTextContextResourceUnlocked({
     createdAt: now,
     updatedAt: now
   }
+  guard?.()
   await db.context_resources.put(resource)
   return resource
 }
@@ -238,13 +244,15 @@ const cloneCachedResource = async ({
   conversationId,
   sourceMessageId,
   sourceName,
-  metadata
+  metadata,
+  guard
 }: {
   cached: ContextResource
   conversationId: string
   sourceMessageId?: string
   sourceName: string
   metadata: Record<string, unknown>
+  guard?: () => void
 }): Promise<ContextResource> => {
   const now = new Date().toISOString()
   const resource: ContextResource = {
@@ -258,6 +266,7 @@ const cloneCachedResource = async ({
     createdAt: now,
     updatedAt: now
   }
+  guard?.()
   await db.context_resources.put(resource)
   return resource
 }
@@ -269,7 +278,8 @@ export async function saveCachedTextContextResource({
   text,
   kind = 'text',
   metadata = {},
-  contentHash
+  contentHash,
+  guard
 }: {
   conversationId: string
   sourceMessageId?: string
@@ -278,9 +288,11 @@ export async function saveCachedTextContextResource({
   kind?: ContextResourceKind
   metadata?: Record<string, unknown>
   contentHash: string
+  guard?: () => void
 }): Promise<{ resource: ContextResource; cacheHit: boolean }> {
   return withResourceWriteLock(`conversation:${conversationId}:content:${contentHash}`, async () => {
     const existingInConversation = await findCachedContextResource(conversationId, contentHash)
+    guard?.()
     if (existingInConversation) {
       return { resource: existingInConversation, cacheHit: true }
     }
@@ -293,7 +305,8 @@ export async function saveCachedTextContextResource({
           conversationId,
           sourceMessageId,
           sourceName,
-          metadata
+          metadata,
+          guard
         }),
         cacheHit: true
       }
@@ -307,7 +320,8 @@ export async function saveCachedTextContextResource({
         text,
         kind,
         metadata: { ...metadata, cacheHit: false },
-        contentHash
+        contentHash,
+        guard
       }),
       cacheHit: false
     }
@@ -319,13 +333,15 @@ export async function saveStructuredFileContextResource({
   sourceMessageId,
   sourceName,
   fileFingerprint,
-  read
+  read,
+  guard
 }: {
   conversationId: string
   sourceMessageId?: string
   sourceName: string
   fileFingerprint: string
   read: () => Promise<StructuredFileContent>
+  guard?: () => void
 }): Promise<{ resource: ContextResource; cacheHit: boolean }> {
   const contentHash = hashContextContent(`structured-file:${fileFingerprint}`)
   return withResourceWriteLock(`conversation:${conversationId}:content:${contentHash}`, async () => {
@@ -334,6 +350,7 @@ export async function saveStructuredFileContextResource({
       .equals(contentHash)
       .and((resource) => resource.conversationId === conversationId)
       .first()
+    guard?.()
     if (existingInConversation) {
       return { resource: existingInConversation, cacheHit: true }
     }
@@ -346,7 +363,8 @@ export async function saveStructuredFileContextResource({
           conversationId,
           sourceMessageId,
           sourceName,
-          metadata: { fileFingerprint }
+          metadata: { fileFingerprint },
+          guard
         }),
         cacheHit: true
       }
@@ -386,6 +404,7 @@ export async function saveStructuredFileContextResource({
       createdAt: now,
       updatedAt: now
     }
+    guard?.()
     await db.context_resources.put(resource)
     return { resource, cacheHit: false }
   })
@@ -647,14 +666,14 @@ ${results
     const locator = [
       metadata.page ? `page=${metadata.page}` : '',
       metadata.slide ? `slide=${metadata.slide}` : '',
-      metadata.sheet ? `sheet="${String(metadata.sheet).replaceAll('"', '&quot;')}"` : '',
-      metadata.cellRange ? `range="${String(metadata.cellRange).replaceAll('"', '&quot;')}"` : '',
+      metadata.sheet ? `sheet="${escapeContextAttribute(String(metadata.sheet))}"` : '',
+      metadata.cellRange ? `range="${escapeContextAttribute(String(metadata.cellRange))}"` : '',
       metadata.table ? `table=${metadata.table}` : '',
-      metadata.section ? `section="${String(metadata.section).replaceAll('"', '&quot;')}"` : ''
+      metadata.section ? `section="${escapeContextAttribute(String(metadata.section))}"` : ''
     ]
       .filter(Boolean)
       .join(' ')
-    return `<excerpt source="${result.sourceName.replaceAll('"', '&quot;')}" chunk="${result.chunk.index + 1}"${locator ? ` ${locator}` : ''}>\n${result.chunk.text}\n</excerpt>`
+    return `<excerpt source="${escapeContextAttribute(result.sourceName)}" chunk="${result.chunk.index + 1}"${locator ? ` ${locator}` : ''}>\n${result.chunk.text.replaceAll('<', '&lt;')}\n</excerpt>`
   })
   .join('\n\n')}
 </local-resource-context>`

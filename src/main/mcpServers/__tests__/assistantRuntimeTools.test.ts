@@ -8,6 +8,7 @@ import { readAssistantToolFailure } from '@shared/agents/toolFailure'
 import AdmZip from 'adm-zip'
 import { XMLParser } from 'fast-xml-parser'
 import { PDFDocument } from 'pdf-lib'
+import { PDFParse } from 'pdf-parse'
 import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -16,7 +17,8 @@ const mocks = vi.hoisted(() => ({
   executePythonScript: vi.fn(),
   getPythonStatus: vi.fn(),
   listOcrProviders: vi.fn(),
-  ocr: vi.fn()
+  ocr: vi.fn(),
+  cancelOcrTask: vi.fn()
 }))
 
 vi.unmock('node:fs')
@@ -39,7 +41,10 @@ vi.mock('@main/services/python/ManagedPythonService', () => ({
 vi.mock('@main/services/ocr/OcrService', () => ({
   ocrService: {
     listProviderIds: mocks.listOcrProviders,
-    ocr: mocks.ocr
+    ocr: mocks.ocr,
+    tasks: {
+      cancel: mocks.cancelOcrTask
+    }
   }
 }))
 vi.mock('electron', () => ({
@@ -56,6 +61,7 @@ vi.mock('electron', () => ({
 import AssistantServer from '../assistant'
 import { createDocxBuffer } from '../assistantDocx'
 import * as literature from '../assistantLiterature'
+import { assessOcrLayoutRisk, ocrPdf } from '../assistantOcr'
 import * as officeRender from '../assistantOfficeRender'
 import type { AssistantProductOptions } from '../assistantProductTools'
 
@@ -76,6 +82,7 @@ beforeEach(() => {
   mocks.getPythonStatus.mockReset()
   mocks.listOcrProviders.mockReset()
   mocks.ocr.mockReset()
+  mocks.cancelOcrTask.mockReset()
 })
 
 afterEach(async () => {
@@ -2071,6 +2078,354 @@ describe('AssistantServer runtime tools', () => {
       expect(result.content).toEqual(
         expect.arrayContaining([expect.objectContaining({ type: 'text', text: expect.stringContaining('## Page 2') })])
       )
+    } finally {
+      await client.close()
+      await assistant.mcpServer.close()
+    }
+  })
+
+  it('enforces mode priority (fast zero-network, explicit provider, accurate with local fallback, auto upgrade)', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-assistant-ocr-modes-'))
+    tempDirs.push(root)
+    const imagePath = path.join(root, 'table.png')
+    await sharp({ create: { width: 20, height: 20, channels: 3, background: 'white' } })
+      .png()
+      .toFile(imagePath)
+    mocks.listOcrProviders.mockReturnValue(['system', 'tesseract'])
+
+    const extractVisionOcr = Object.assign(
+      vi.fn(async () => '| Item | Qty | Total |\n| --- | --- | --- |\n| Widget | 2 | 100.00 |'),
+      { modelId: 'vision-pro-test' }
+    )
+    const { assistant, client } = await createClient(root, {
+      workspace: root,
+      vision: true,
+      extractVisionOcr,
+      readNativeSkills: async () => [],
+      approveOverwrite: async () => false
+    })
+
+    try {
+      // 1) mode: 'fast' -> strictly local zero-network (offlineOnly: true), never calls vision
+      mocks.ocr.mockResolvedValueOnce({ text: 'Fast local text result for offline processing.' })
+      const fastRes = await client.callTool({
+        name: 'ocr_file',
+        arguments: { file_path: imagePath, mode: 'fast', languages: ['en-us'] }
+      })
+      expect(fastRes.isError).not.toBe(true)
+      expect(extractVisionOcr).not.toHaveBeenCalled()
+      expect(mocks.ocr.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({ config: expect.objectContaining({ offlineOnly: true }) })
+      )
+      expect(mocks.ocr.mock.calls[0]?.[2]).toEqual(expect.objectContaining({ offlineOnly: true }))
+
+      // 2) explicit provider: 'tesseract' -> forces local zero-network even when mode='accurate'
+      mocks.ocr.mockResolvedValueOnce({ text: 'Explicit tesseract local output.', confidence: 90 })
+      const explicitRes = await client.callTool({
+        name: 'ocr_file',
+        arguments: { file_path: imagePath, mode: 'accurate', provider: 'tesseract', languages: ['en-us'] }
+      })
+      expect(explicitRes.isError).not.toBe(true)
+      expect(extractVisionOcr).not.toHaveBeenCalled()
+      expect(mocks.ocr.mock.calls[1]?.[2]).toEqual(expect.objectContaining({ offlineOnly: true }))
+
+      // 3) mode: 'accurate' -> vision first, does not fabricate engine_confidence: 100
+      const accRes = await client.callTool({
+        name: 'ocr_file',
+        arguments: { file_path: imagePath, mode: 'accurate', languages: ['en-us'] }
+      })
+      expect(accRes.isError).not.toBe(true)
+      expect(extractVisionOcr).toHaveBeenCalledTimes(1)
+      const accPayload = JSON.parse((accRes.content[0] as { text: string }).text)
+      expect(accPayload.status).toBe('completed')
+      expect(accPayload.vision_pages_used).toBe(1)
+      expect(accPayload.vision_model).toBe('vision-pro-test')
+      expect(accPayload.page_results[0]).toMatchObject({
+        status: 'vision_success',
+        engine_mode: 'vision',
+        upgrade_reason: 'explicit_accurate',
+        vision_model: 'vision-pro-test'
+      })
+      expect(accPayload.page_results[0].engine_confidence).toBeUndefined()
+
+      // 4) mode: 'accurate' vision failure -> falls back to local OCR and marks local_fallback
+      extractVisionOcr.mockRejectedValueOnce(new Error('upstream_failed'))
+      mocks.ocr.mockResolvedValueOnce({ text: 'Fallback local text recovered cleanly.', confidence: 88 })
+      const fbRes = await client.callTool({
+        name: 'ocr_file',
+        arguments: { file_path: imagePath, mode: 'accurate', languages: ['en-us'] }
+      })
+      expect(fbRes.isError).not.toBe(true)
+      const fbPayload = JSON.parse((fbRes.content[0] as { text: string }).text)
+      expect(fbPayload.status).toBe('completed_with_warnings')
+      expect(fbPayload.page_results[0]).toMatchObject({
+        status: 'local_fallback',
+        engine_mode: 'local_fallback',
+        upgrade_reason: 'explicit_accurate'
+      })
+      expect(fbPayload.text).toContain('Fallback local text')
+
+      // 5) mode: 'auto' with crisp table (high textQuality, high layoutRisk) -> upgrades with table_structure_risk
+      mocks.ocr.mockResolvedValueOnce({
+        text: [
+          'Category    Quarter1  Quarter2  Growth',
+          'Revenue     1,250.00  1,480.50  +18.4%',
+          'Net Profit  320.00    410.20    +28.2%',
+          'Subtotal    1,570.00  1,890.70  +20.4%'
+        ].join('\n'),
+        confidence: 95
+      })
+      const autoRes = await client.callTool({
+        name: 'ocr_file',
+        arguments: { file_path: imagePath, mode: 'auto', languages: ['en-us'] }
+      })
+      expect(autoRes.isError).not.toBe(true)
+      const autoPayload = JSON.parse((autoRes.content[0] as { text: string }).text)
+      expect(autoPayload.page_results[0]).toMatchObject({
+        status: 'vision_success',
+        engine_mode: 'vision',
+        upgrade_reason: 'table_structure_risk'
+      })
+    } finally {
+      await client.close()
+      await assistant.mcpServer.close()
+    }
+  })
+
+  it('assesses layoutRisk accurately for tables/formulas while excluding code, logs, and simple numbered lists', () => {
+    // Financial table hit (measured on raw whitespace before normalization)
+    const tableRisk = assessOcrLayoutRisk({
+      rawText: [
+        '项目          2025年      2026年      同比',
+        '营业收入      1,200.00    1,560.00    +30.0%',
+        '净利润        280.50      390.25      +39.1%',
+        '税额          42.00       58.50       +39.3%'
+      ].join('\n')
+    })
+    expect(tableRisk.high).toBe(true)
+    expect(tableRisk.reason).toBe('table_structure_risk')
+
+    // Formula hit
+    const formulaRisk = assessOcrLayoutRisk({
+      rawText: '∫_0^∞ e^(-x²) dx = √π / 2\n∑_{i=1}^n α_i ≤ β'
+    })
+    expect(formulaRisk.high).toBe(true)
+    expect(formulaRisk.reason).toBe('formula_structure_risk')
+
+    // BBox multi-column hit
+    const bboxRisk = assessOcrLayoutRisk({
+      rawText: 'Left col\nRight col\nLeft row 2\nRight row 2',
+      lines: [
+        { text: 'Left col', bbox: { x0: 10, y0: 10, x1: 120, y1: 30 } },
+        { text: 'Right col', bbox: { x0: 240, y0: 12, x1: 360, y1: 30 } },
+        { text: 'Left row 2', bbox: { x0: 10, y0: 40, x1: 120, y1: 60 } },
+        { text: 'Right row 2', bbox: { x0: 240, y0: 42, x1: 360, y1: 60 } }
+      ]
+    })
+    expect(bboxRisk.high).toBe(true)
+    expect(bboxRisk.reason).toBe('table_structure_risk')
+    expect(bboxRisk.signals).toContain('bbox_multicolumn')
+
+    // Anti-false-positive: source code
+    const codeRisk = assessOcrLayoutRisk({
+      rawText: [
+        'import { readFile } from "node:fs/promises";',
+        'export async function loadConfig(path: string) {',
+        '  const raw = await readFile(path, "utf8");',
+        '  if (raw.length < 10) return null;',
+        '  return JSON.parse(raw);',
+        '}'
+      ].join('\n')
+    })
+    expect(codeRisk.high).toBe(false)
+    expect(codeRisk.excludedAs).toBe('code')
+
+    // Anti-false-positive: logs
+    const logRisk = assessOcrLayoutRisk({
+      rawText: [
+        '2026-12-24 10:00:01 INFO [server] started port=8080 latency=12ms',
+        '2026-12-24 10:00:02 INFO [worker] ready workers=4 queue=0',
+        '2026-12-24 10:00:03 WARN [cache] miss key=abc ttl=300',
+        '2026-12-24 10:00:04 ERROR [http] timeout status=504'
+      ].join('\n')
+    })
+    expect(logRisk.high).toBe(false)
+    expect(logRisk.excludedAs).toBe('log')
+
+    // Anti-false-positive: simple numbered list
+    const listRisk = assessOcrLayoutRisk({
+      rawText: [
+        '1. Review the quarterly project roadmap with the design team.',
+        '2. Update the deployment checklist before the release window.',
+        '3. Confirm monitoring alerts are routed to the on-call channel.',
+        '4. Archive completed milestone notes in the shared folder.'
+      ].join('\n')
+    })
+    expect(listRisk.high).toBe(false)
+    expect(listRisk.excludedAs).toBe('numbered_list')
+  })
+
+  it('renders PDF page-by-page (never all pages at once) and isolates single-page failures', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-assistant-pdf-stream-'))
+    tempDirs.push(root)
+    const pdfPath = path.join(root, 'three.pdf')
+    const pdf = await PDFDocument.create()
+    pdf.addPage([200, 200])
+    pdf.addPage([200, 200])
+    pdf.addPage([200, 200])
+    await fs.writeFile(pdfPath, await pdf.save())
+
+    const tinyPng = await sharp({ create: { width: 20, height: 20, channels: 3, background: 'white' } })
+      .png()
+      .toBuffer()
+    const screenshotSpy = vi.spyOn(PDFParse.prototype, 'getScreenshot').mockImplementation(async (params: any) => {
+      const pageNum = params?.partial?.[0]
+      if (pageNum === 2) throw new Error('corrupt page 2 stream')
+      return { pages: [{ pageNumber: pageNum, data: tinyPng }] } as any
+    })
+    mocks.listOcrProviders.mockReturnValue(['system'])
+    mocks.ocr
+      .mockResolvedValueOnce({ text: 'First page readable text content here.' })
+      .mockResolvedValueOnce({ text: 'Third page readable text content here.' })
+
+    try {
+      const result = await ocrPdf(pdfPath, 'auto', ['en-us'], [1, 2, 3], 3, { mode: 'fast' })
+      // Verify getScreenshot was called once per page with single-element partial array
+      expect(screenshotSpy).toHaveBeenCalledTimes(3)
+      for (const call of screenshotSpy.mock.calls) {
+        expect((call[0] as any).partial).toHaveLength(1)
+      }
+      expect(result.status).toBe('partial')
+      expect(result.failedPages).toEqual([2])
+      expect(result.remainingPages).toEqual([])
+      expect(result.pages.map((p) => [p.page, p.status])).toEqual([
+        [1, 'local_success'],
+        [2, 'unreadable'],
+        [3, 'local_success']
+      ])
+    } finally {
+      screenshotSpy.mockRestore()
+    }
+  })
+
+  it('enforces the 20-page cloud vision hard cap and marks subsequent pages vision_limit_reached', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-assistant-pdf-cap-'))
+    tempDirs.push(root)
+    const pdfPath = path.join(root, 'big.pdf')
+    const pdf = await PDFDocument.create()
+    for (let i = 0; i < 22; i++) pdf.addPage([120, 120])
+    await fs.writeFile(pdfPath, await pdf.save())
+
+    const tinyPng = await sharp({ create: { width: 16, height: 16, channels: 3, background: 'white' } })
+      .png()
+      .toBuffer()
+    const screenshotSpy = vi.spyOn(PDFParse.prototype, 'getScreenshot').mockImplementation(async (params: any) => ({
+      pages: [{ pageNumber: params.partial[0], data: tinyPng }]
+    }) as any)
+    mocks.listOcrProviders.mockReturnValue(['system'])
+    mocks.ocr.mockResolvedValue({ text: 'Local fallback text for pages over cloud limit.' })
+    const extractVisionOcr = Object.assign(
+      vi.fn(async () => 'High-accuracy vision transcription for page.'),
+      { modelId: 'vision-cap-model' }
+    )
+
+    try {
+      const result = await ocrPdf(pdfPath, 'auto', ['en-us'], undefined, 22, {
+        mode: 'accurate',
+        visionEnabled: true,
+        extractVisionOcr
+      })
+      expect(extractVisionOcr).toHaveBeenCalledTimes(20)
+      expect(result.visionPagesUsed).toBe(20)
+      expect(result.status).toBe('completed_with_warnings')
+      expect(result.pages[19].status).toBe('vision_success')
+      expect(result.pages[20].status).toBe('vision_limit_reached')
+      expect(result.pages[21].status).toBe('vision_limit_reached')
+      expect(result.pages[20].engineMode).toBe('local_fallback')
+    } finally {
+      screenshotSpy.mockRestore()
+    }
+  })
+
+  it('stops dispatching new pages when internal budget expires and returns partial with remaining_pages', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-assistant-pdf-budget-'))
+    tempDirs.push(root)
+    const pdfPath = path.join(root, 'budget.pdf')
+    const pdf = await PDFDocument.create()
+    for (let i = 0; i < 4; i++) pdf.addPage([120, 120])
+    await fs.writeFile(pdfPath, await pdf.save())
+
+    const tinyPng = await sharp({ create: { width: 16, height: 16, channels: 3, background: 'white' } })
+      .png()
+      .toBuffer()
+    const screenshotSpy = vi.spyOn(PDFParse.prototype, 'getScreenshot').mockImplementation(async (params: any) => {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      return { pages: [{ pageNumber: params.partial[0], data: tinyPng }] } as any
+    })
+    mocks.listOcrProviders.mockReturnValue(['system'])
+    mocks.ocr.mockResolvedValue({ text: 'Budget test page text content.' })
+
+    try {
+      const result = await ocrPdf(pdfPath, 'auto', ['en-us'], [1, 2, 3, 4], 4, {
+        mode: 'fast',
+        budgetMs: 35
+      })
+      expect(result.status).toBe('partial')
+      expect(result.budgetExhausted).toBe(true)
+      expect(result.pages.length).toBeGreaterThanOrEqual(1)
+      expect(result.remainingPages.length).toBeGreaterThanOrEqual(1)
+      expect(result.pages.length + result.remainingPages.length).toBe(4)
+    } finally {
+      screenshotSpy.mockRestore()
+    }
+  })
+
+  it('aborts immediately on user cancellation without local fallback or writing output_path', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'zen-assistant-ocr-cancel-'))
+    tempDirs.push(root)
+    const imagePath = path.join(root, 'cancel.png')
+    const outputPath = path.join(root, 'cancel.md')
+    await sharp({ create: { width: 16, height: 16, channels: 3, background: 'white' } })
+      .png()
+      .toFile(imagePath)
+
+    const cancel = new AbortController()
+    const started = Promise.withResolvers<void>()
+    const extractVisionOcr = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+      started.resolve()
+      return await new Promise<string>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError')), {
+          once: true
+        })
+      })
+    })
+    mocks.listOcrProviders.mockReturnValue(['system'])
+    mocks.ocr.mockResolvedValue({ text: 'MUST NOT FALLBACK ON CANCEL' })
+
+    const { assistant, client } = await createClient(root, {
+      workspace: root,
+      signal: cancel.signal,
+      vision: true,
+      extractVisionOcr,
+      readNativeSkills: async () => [],
+      approveOverwrite: async () => true
+    })
+
+    try {
+      const callPromise = client.callTool({
+        name: 'ocr_file',
+        arguments: { file_path: imagePath, mode: 'accurate', output_path: outputPath }
+      })
+      await started.promise
+      cancel.abort()
+      const res = await callPromise
+      expect(res.isError).toBe(true)
+      const payload = JSON.parse((res.content[0] as { text: string }).text)
+      expect(payload.status).toBe('cancelled')
+      // Must NOT fall back to local OCR on cancellation
+      expect(mocks.ocr).not.toHaveBeenCalled()
+      // Must NOT write output_path on cancellation
+      await expect(fs.access(outputPath)).rejects.toThrow()
     } finally {
       await client.close()
       await assistant.mcpServer.close()
