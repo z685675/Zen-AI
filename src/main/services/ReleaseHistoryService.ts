@@ -5,14 +5,17 @@ import path from 'node:path'
 import { loggerService } from '@logger'
 import { APP_UPDATE_FEED_URL } from '@shared/config/constant'
 import {
+  filterPublicReleaseHistory,
   isStableReleaseVersion,
   mergeReleaseHistory,
+  PUBLIC_RELEASE_HISTORY_MIN_VERSION,
   readReleaseHistory,
   RELEASE_HISTORY_MAX_BYTES,
   type ReleaseHistoryData,
   type ReleaseHistorySnapshot
 } from '@shared/releaseHistory'
 import { app, net } from 'electron'
+import { gte, valid } from 'semver'
 
 import bundledArchive from '../../../resources/release-history.json'
 
@@ -36,12 +39,19 @@ export class ReleaseHistoryService {
   private lastAttemptAt = 0
   private refreshFailed = false
 
+  private readonly minVisibleVersion: string
+
   constructor(
     private readonly currentVersion = app.getVersion(),
     private readonly builtin = bundledHistory,
     private readonly cachePath = path.join(app.getPath('userData'), 'Data', 'release-history', 'history.json'),
     private readonly currentNotes = localNotes[`../../../release-notes/v${currentVersion}.md`] ?? ''
-  ) {}
+  ) {
+    this.minVisibleVersion =
+      valid(currentVersion) && gte(currentVersion, PUBLIC_RELEASE_HISTORY_MIN_VERSION)
+        ? PUBLIC_RELEASE_HISTORY_MIN_VERSION
+        : '0.0.0'
+  }
 
   async getSnapshot(refreshFailed = this.refreshFailed): Promise<ReleaseHistorySnapshot> {
     this.loaded ??= this.loadCache()
@@ -52,9 +62,10 @@ export class ReleaseHistoryService {
       isStableReleaseVersion(this.currentVersion) && this.currentNotes.trim()
         ? [{ version: this.currentVersion, notes: this.currentNotes, releaseDate: null }]
         : []
+    const merged = mergeReleaseHistory(installed, this.builtin.entries, this.archive?.entries ?? [])
     return {
       currentVersion: this.currentVersion,
-      entries: mergeReleaseHistory(installed, this.builtin.entries, this.archive?.entries ?? []),
+      entries: filterPublicReleaseHistory(merged, this.minVisibleVersion),
       refreshedAt: this.refreshedAt,
       refreshFailed
     }

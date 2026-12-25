@@ -119,4 +119,24 @@ describe('local release history', () => {
     const service = new ReleaseHistoryService('1.1.79', history(entry('1.1.77')), cachePath, '')
     expect((await service.getSnapshot()).entries[0].version).toBe('1.1.77')
   })
+
+  it('hides pre-1.2.3 legacy history and keeps at most the latest 5 versions for v1.2.3+ builds', async () => {
+    const legacy = [entry('1.1.77', 'Legacy 1.1.77'), entry('1.2.0', 'Legacy 1.2.0'), entry('1.2.2', 'Legacy 1.2.2')]
+    const modern = [
+      entry('1.2.3', 'Clean 1.2.3'),
+      entry('1.2.4', 'Clean 1.2.4'),
+      entry('1.2.5', 'Clean 1.2.5'),
+      entry('1.2.6', 'Clean 1.2.6'),
+      entry('1.2.7', 'Clean 1.2.7'),
+      entry('1.2.8', 'Clean 1.2.8')
+    ]
+    const service = new ReleaseHistoryService('1.2.3', history(...legacy), cachePath, 'Installed 1.2.3 notes')
+    // Offline on 1.2.3: only 1.2.3 is visible; all pre-1.2.3 legacy entries are hidden
+    expect((await service.getSnapshot()).entries.map((item) => item.version)).toEqual(['1.2.3'])
+
+    // Online refresh containing legacy + 6 modern versions: hides legacy and caps at latest 5
+    fetch.mockResolvedValue(response(history(...legacy, ...modern)))
+    const refreshed = await service.refresh(true)
+    expect(refreshed.entries.map((item) => item.version)).toEqual(['1.2.8', '1.2.7', '1.2.6', '1.2.5', '1.2.4'])
+  })
 })

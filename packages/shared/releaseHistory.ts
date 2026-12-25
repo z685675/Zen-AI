@@ -1,4 +1,4 @@
-import { rcompare, valid } from 'semver'
+import { gte, rcompare, valid } from 'semver'
 
 export interface ReleaseHistoryEntry {
   version: string
@@ -20,6 +20,8 @@ export interface ReleaseHistorySnapshot {
 }
 
 export const RELEASE_HISTORY_MAX_BYTES = 5 * 1024 * 1024
+export const PUBLIC_RELEASE_HISTORY_MIN_VERSION = '1.2.3'
+export const PUBLIC_RELEASE_HISTORY_MAX_ENTRIES = 5
 
 export function isStableReleaseVersion(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 32 && /^\d+\.\d+\.\d+$/.test(value) && Boolean(valid(value))
@@ -63,4 +65,16 @@ export function mergeReleaseHistory(...groups: ReleaseHistoryEntry[][]): Release
   const entries = new Map<string, ReleaseHistoryEntry>()
   for (const group of groups) for (const entry of group) entries.set(entry.version, entry)
   return [...entries.values()].sort((a, b) => rcompare(a.version, b.version))
+}
+
+export function filterPublicReleaseHistory(
+  entries: ReleaseHistoryEntry[],
+  minVersion = PUBLIC_RELEASE_HISTORY_MIN_VERSION,
+  maxEntries = PUBLIC_RELEASE_HISTORY_MAX_ENTRIES
+): ReleaseHistoryEntry[] {
+  const cutoff = valid(minVersion) ? minVersion : '0.0.0'
+  return entries
+    .filter((entry) => isStableReleaseVersion(entry.version) && gte(entry.version, cutoff))
+    .sort((a, b) => rcompare(a.version, b.version))
+    .slice(0, Math.max(1, maxEntries))
 }

@@ -1,7 +1,12 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const YAML = require('yaml')
-const { buildReleaseHistory } = require('./build-release-history')
+const {
+  buildReleaseHistory,
+  PUBLIC_RELEASE_HISTORY_MAX_ENTRIES,
+  PUBLIC_RELEASE_HISTORY_MIN_VERSION
+} = require('./build-release-history')
+const semver = require('semver')
 
 function requiredEnv(name) {
   const value = process.env[name]?.trim()
@@ -67,9 +72,16 @@ function main() {
   const release = normalizeRelease(selectedRelease)
   const historyPages = readJson(path.resolve(workDir, requiredEnv('RELEASE_HISTORY_JSON_PATH')))
   if (!Array.isArray(historyPages)) throw new Error('Invalid published release history source')
-  const history = buildReleaseHistory([...historyPages.flat(), selectedRelease])
+  const selectedVersion = release.tagName.replace(/^v/, '')
+  const history = buildReleaseHistory(
+    [...historyPages.flat(), selectedRelease],
+    undefined,
+    semver.valid(selectedVersion) && semver.gte(selectedVersion, PUBLIC_RELEASE_HISTORY_MIN_VERSION)
+      ? { minVersion: PUBLIC_RELEASE_HISTORY_MIN_VERSION, maxEntries: PUBLIC_RELEASE_HISTORY_MAX_ENTRIES }
+      : {}
+  )
   if (
-    !history.entries.some((entry) => entry.version === release.tagName.replace(/^v/, '')) ||
+    !history.entries.some((entry) => entry.version === selectedVersion) ||
     selectedRelease.isDraft === true ||
     selectedRelease.draft === true ||
     selectedRelease.isPrerelease === true ||
