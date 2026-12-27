@@ -103,6 +103,8 @@ jobs:
           META_DEPLOY_PATH: ${{ secrets.META_DEPLOY_PATH }}
           RELEASE_ASSETS_DIR: release-assets
           RELEASE_TAG: ${{ steps.release-tag.outputs.tag }}
+          RELEASE_DOWNLOAD_BASE_URL: ${{ vars.RELEASE_DOWNLOAD_BASE_URL || 'https://download.925636.xyz/zen-ai/' }}
+          RELEASE_DOWNLOAD_ALLOWED_HOSTS: ${{ vars.RELEASE_DOWNLOAD_ALLOWED_HOSTS }}
           UPLOAD_PARALLEL_JOBS: '4'
           KEEP_RELEASES: '2'
         run: bash scripts/upload-release-assets.sh

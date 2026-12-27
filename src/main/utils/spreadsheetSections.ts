@@ -4,7 +4,7 @@ import type { StructuredFileSection } from '@types'
 export class SpreadsheetExtractionLimitError extends Error {}
 
 export function spreadsheetSections(workbook: XLSX.WorkBook, embeddedMedia: string[]): StructuredFileSection[] {
-  return extractSpreadsheetSections(workbook, embeddedMedia, XLSX.utils, SpreadsheetExtractionLimitError)
+  return extractSpreadsheetSections(workbook, embeddedMedia, XLSX.utils, XLSX.SSF, SpreadsheetExtractionLimitError)
 }
 
 /** Also runs in the document worker. Keep all runtime dependencies explicit. */
@@ -12,11 +12,13 @@ export function extractSpreadsheetSections(
   workbook: XLSX.WorkBook,
   embeddedMedia: string[],
   utils: Pick<typeof XLSX.utils, 'decode_cell' | 'encode_cell' | 'encode_col' | 'encode_range'>,
+  ssf: Pick<typeof XLSX.SSF, 'is_date' | 'parse_date_code' | 'format'>,
   LimitError: new (message: string) => Error
 ): StructuredFileSection[] {
   const MAX_CELLS = 100_000
   const MAX_CHARACTERS = 2_000_000
   const sections: StructuredFileSection[] = []
+  const date1904 = workbook.Workbook?.WBProps?.date1904 === true
   let cellCount = 0
   let characters = 0
   const account = (length: number) => {
@@ -39,7 +41,12 @@ export function extractSpreadsheetSections(
         throw new LimitError('表格有效单元格过多，请按工作表或数据范围分批读取原文件。')
       }
       const { r, c } = utils.decode_cell(address)
-      const formatted = cell.w ?? (cell.v instanceof Date ? cell.v.toISOString() : String(cell.v ?? ''))
+      const raw = cell.v instanceof Date ? cell.v.toISOString() : String(cell.v ?? '')
+      const format = cell.z
+      const dated =
+        typeof cell.v === 'number' && format && ssf.is_date(format) && ssf.parse_date_code(cell.v, { date1904 })
+      const display = dated && typeof cell.v === 'number' ? ssf.format(format, cell.v, { date1904 }) : (cell.w ?? raw)
+      const formatted = typeof cell.v === 'number' && display !== raw ? display + ' [原值: ' + raw + ']' : display
       const value = cell.f
         ? formatted && formatted !== cell.f
           ? `=${cell.f} [结果: ${formatted}]`

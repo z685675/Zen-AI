@@ -32,7 +32,12 @@ import type {
 } from 'ai'
 import i18n from 'i18next'
 
-import { convertEmbeddedImagesToParts, convertFileBlockToFilePart, convertFileBlockToTextPart } from './fileProcessor'
+import {
+  convertEmbeddedImagesToParts,
+  convertFileBlockToFilePart,
+  convertFileBlockToTextPart,
+  readModelImage
+} from './fileProcessor'
 import { normalizeVisionImagePayload } from './svgImageNormalizer'
 
 const logger = loggerService.withContext('messageConverter')
@@ -80,7 +85,10 @@ export async function convertMessageToSdkParam(
   }
 }
 
-async function convertImageBlockToImagePart(imageBlocks: ImageMessageBlock[]): Promise<Array<ImagePart>> {
+async function convertImageBlockToImagePart(
+  imageBlocks: ImageMessageBlock[],
+  model?: Model
+): Promise<Array<ImagePart>> {
   const parts: Array<ImagePart> = []
   for (const imageBlock of imageBlocks) {
     if (imageBlock.file) {
@@ -94,7 +102,7 @@ async function convertImageBlockToImagePart(imageBlocks: ImageMessageBlock[]): P
       }
       try {
         const ext = imageBlock.file.ext.startsWith('.') ? imageBlock.file.ext : `.${imageBlock.file.ext}`
-        const image = await window.api.file.base64Image(imageBlock.file.id + ext)
+        const image = await readModelImage(imageBlock.file.id + ext, model)
         if (!image?.base64?.trim()) {
           logger.warn('Empty base64 image payload detected, image will be excluded from message:', {
             fileId: imageBlock.file.id,
@@ -173,7 +181,7 @@ async function convertMessageToUserModelMessage(
 
   // 处理图片（仅在支持视觉的模型中）
   if (isVisionModel) {
-    parts.push(...(await convertImageBlockToImagePart(imageBlocks)))
+    parts.push(...(await convertImageBlockToImagePart(imageBlocks, model)))
   }
   // 处理文件
   for (const fileBlock of fileBlocks) {
@@ -469,7 +477,7 @@ export async function convertMessagesToSdkMessages(messages: Message[], model: M
 
     // Check if there are images from the previous assistant message
     const imageBlocks = prevAssistant ? findImageBlocks(prevAssistant) : []
-    const imageParts = await convertImageBlockToImagePart(imageBlocks)
+    const imageParts = await convertImageBlockToImagePart(imageBlocks, model)
 
     // If no images to merge, return messages as-is
     if (imageParts.length === 0) {

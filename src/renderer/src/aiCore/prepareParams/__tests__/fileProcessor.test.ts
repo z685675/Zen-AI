@@ -180,8 +180,8 @@ describe('fileProcessor PDF routing', () => {
 
   it('excludes 0-byte image file blocks before loading base64 data', async () => {
     mocks.supportsImageInput.mockReturnValue(true)
-    const base64ImageMock = vi.fn()
-    Object.assign(window.api.file, { base64Image: base64ImageMock })
+    const readModelImageMock = vi.fn()
+    Object.assign(window.api.file, { readModelImage: readModelImageMock })
 
     const emptyImageBlock = {
       file: {
@@ -195,17 +195,17 @@ describe('fileProcessor PDF routing', () => {
     } as FileMessageBlock
 
     await expect(convertFileBlockToFilePart(emptyImageBlock, model)).resolves.toBeNull()
-    expect(base64ImageMock).not.toHaveBeenCalled()
+    expect(readModelImageMock).not.toHaveBeenCalled()
   })
 
-  it('excludes image file blocks when base64Image returns empty payload', async () => {
+  it('excludes image file blocks when readModelImage returns empty payload', async () => {
     mocks.supportsImageInput.mockReturnValue(true)
-    const base64ImageMock = vi.fn().mockResolvedValue({
+    const readModelImageMock = vi.fn().mockResolvedValue({
       mime: 'image/png',
       base64: '',
       data: 'data:image/png;base64,'
     })
-    Object.assign(window.api.file, { base64Image: base64ImageMock })
+    Object.assign(window.api.file, { readModelImage: readModelImageMock })
 
     const imageBlock = {
       file: {
@@ -219,7 +219,7 @@ describe('fileProcessor PDF routing', () => {
     } as FileMessageBlock
 
     await expect(convertFileBlockToFilePart(imageBlock, model)).resolves.toBeNull()
-    expect(base64ImageMock).toHaveBeenCalledWith('img-1.png')
+    expect(readModelImageMock).toHaveBeenCalledWith('img-1.png', 'generic')
   })
 
   it('never forwards raw image/svg+xml embedded images when rasterization is unavailable', async () => {

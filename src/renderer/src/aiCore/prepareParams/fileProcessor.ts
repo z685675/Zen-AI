@@ -19,6 +19,14 @@ import { hasPdfBody } from './pdfBody'
 import { supportsNativePdfInput } from './pdfCapabilities'
 import { normalizeVisionImagePayload } from './svgImageNormalizer'
 
+export function readModelImage(fileId: string, model?: Model) {
+  const sdk = model ? getAiSdkProviderId(getProviderByModel(model), model) : undefined
+  return window.api.file.readModelImage(
+    fileId,
+    sdk === 'anthropic' ? 'anthropic' : sdk === 'google' ? 'gemini' : 'generic'
+  )
+}
+
 const logger = loggerService.withContext('fileProcessor')
 
 export const getFileProcessingErrorDetail = (error: unknown): string => {
@@ -487,7 +495,9 @@ export async function convertFileBlockToFilePart(fileBlock: FileMessageBlock, mo
         return null
       }
 
-      const base64Data = await window.api.file.base64Image(file.id + file.ext)
+      const provider = getProviderByModel(model)
+      const aiSdkId = getAiSdkProviderId(provider, model)
+      const base64Data = await readModelImage(file.id + file.ext, model)
       if (!base64Data?.base64?.trim()) {
         logger.warn(`Image file ${file.origin_name} returned empty base64 data, excluding from message`)
         return null
@@ -500,8 +510,6 @@ export async function convertFileBlockToFilePart(fileBlock: FileMessageBlock, mo
 
       // 处理MIME类型，特别是jpg->jpeg的转换（Anthropic要求）
       let mediaType = normalized.mediaType || base64Data.mime
-      const provider = getProviderByModel(model)
-      const aiSdkId = getAiSdkProviderId(provider, model)
 
       if (aiSdkId === 'anthropic' && mediaType === 'image/jpg') {
         mediaType = 'image/jpeg'

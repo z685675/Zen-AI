@@ -882,6 +882,10 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   ipcMain.handle(IpcChannel.File_WriteWithId, fileManager.writeFileWithId.bind(fileManager))
   ipcMain.handle(IpcChannel.File_SaveImage, fileManager.saveImage.bind(fileManager))
   ipcMain.handle(IpcChannel.File_ChatThumbnail, fileManager.chatThumbnail.bind(fileManager))
+  ipcMain.handle(IpcChannel.File_ReadModelImage, (event, id, protocol) => {
+    if (!isMainFrame(event, getMainWindow())) throw Error('Invalid model image sender')
+    return fileManager.readModelImage(event, id, protocol)
+  })
   ipcMain.handle(IpcChannel.File_Base64Image, fileManager.base64Image.bind(fileManager))
   ipcMain.handle(IpcChannel.File_SaveBase64Image, fileManager.saveBase64Image.bind(fileManager))
   ipcMain.handle(IpcChannel.File_SavePastedImage, fileManager.savePastedImage.bind(fileManager))

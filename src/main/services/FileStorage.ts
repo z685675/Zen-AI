@@ -1,10 +1,13 @@
 import { randomUUID as newCopyId } from 'node:crypto'
+import { crc32, inflateRawSync } from 'node:zlib'
 
 import * as XLSX from '@e965/xlsx'
 import { loggerService } from '@logger'
 import { readAssistantOffice } from '@main/mcpServers/assistantDocumentOffice'
-import { createStructuredOfficeReaders } from '@main/mcpServers/assistantDocumentOfficeParsers'
+import { createStructuredOfficeReaders, type OfficeZip } from '@main/mcpServers/assistantDocumentOfficeParsers'
 import { readAssistantPdf } from '@main/mcpServers/assistantDocumentPdf'
+import { createOfficePackageXml } from '@main/mcpServers/officePackageXml'
+import { readOfficeXml, readOfficeZipDirectory } from '@main/mcpServers/officeZipDirectory'
 import { recordVisionAttachment } from '@main/services/vision/visionOcrFiles'
 import { buildDiagnosticArchive } from '@main/utils/diagnosticArchive'
 import {
@@ -24,6 +27,7 @@ import { SpreadsheetExtractionLimitError, spreadsheetSections } from '@main/util
 import { AGENT_MEDIA_MAX_BYTES, isMediaExtension, isSpatialModelExtension } from '@shared/agents/attachmentMedia'
 import { documentExts, imageExts, KB, MB } from '@shared/config/constant'
 import type { FilePathCheck } from '@shared/filePathStatus'
+import type { ModelImageProtocol } from '@shared/modelImage'
 import { parseDataUrl } from '@shared/utils'
 import type {
   EmbeddedFileImage,
@@ -44,7 +48,7 @@ import type { OpenDialogOptions, OpenDialogReturnValue, SaveDialogOptions, SaveD
 import { dialog, net, shell } from 'electron'
 import * as fs from 'fs'
 import { writeFileSync } from 'fs'
-import { open, readFile } from 'fs/promises'
+import { open, readFile, stat as statFile } from 'fs/promises'
 import { isBinaryFile } from 'isbinaryfile'
 import officeParser from 'officeparser'
 import * as path from 'path'
@@ -53,11 +57,13 @@ import { PDFParse } from 'pdf-parse'
 import { v4 as uuidv4 } from 'uuid'
 import WordExtractor from 'word-extractor'
 
-import type { ScopeLease } from './accountScope'
+import { captureAccount, type ScopeLease } from './accountScope'
 import { registerReferenceCopy } from './agents/referenceGrants'
+import { modelImagePayload, prepareModelImage } from './vision/modelImage'
 
 const logger = loggerService.withContext('FileStorage')
-const structuredOfficeReaders = createStructuredOfficeReaders(path)
+const { DOMParser } = require(require.resolve('@xmldom/xmldom', { paths: [require.resolve('officeparser')] }))
+const structuredOfficeReaders = createStructuredOfficeReaders(path, createOfficePackageXml(path, DOMParser))
 
 type DiagnosticPackageFile = {
   path: string
@@ -65,7 +71,7 @@ type DiagnosticPackageFile = {
 }
 
 const SAVE_DIALOG_CANCELED = 'SAVE_DIALOG_CANCELED'
-const STRUCTURED_FILE_PARSER_VERSION = 3
+const STRUCTURED_FILE_PARSER_VERSION = 4
 const MAX_STRUCTURED_DOCUMENT_BYTES = 64 * MB
 const AGENT_ATTACHMENT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,160}$/
 
@@ -184,7 +190,7 @@ const extractXmlTagText = (xml: string, tag: string): string[] =>
     decodeXmlText(match[1].replace(/<[^>]+>/g, '')).trim()
   )
 
-const getZipEntryText = (zip: AdmZip, entryName: string): string =>
+const getZipEntryText = (zip: OfficeZip, entryName: string): string =>
   zip.getEntry(entryName)?.getData().toString('utf8') ?? ''
 
 const MAX_ZIP_ENTRIES = 10_000
@@ -246,7 +252,7 @@ const resolveZipTarget = (baseDirectory: string, target: string): string => {
   return path.posix.normalize(path.posix.join(baseDirectory, normalizedTarget)).replace(/^\/+/, '')
 }
 
-const getZipRelationshipTargets = (zip: AdmZip, relationshipPath: string): Map<string, string> => {
+const getZipRelationshipTargets = (zip: OfficeZip, relationshipPath: string): Map<string, string> => {
   const xml = getZipEntryText(zip, relationshipPath)
   return new Map(
     Array.from(xml.matchAll(/<Relationship\b([^>]*)\/?>(?:<\/Relationship>)?/g))
@@ -256,29 +262,19 @@ const getZipRelationshipTargets = (zip: AdmZip, relationshipPath: string): Map<s
   )
 }
 
-const getPptImageLocations = (zip: AdmZip): Map<string, string[]> => {
+const getPptImageLocations = (zip: OfficeZip): Map<string, string[]> => {
   const locations = new Map<string, string[]>()
-  for (const slideEntry of zip.getEntries().filter((entry) => /^ppt\/slides\/slide\d+\.xml$/i.test(entry.entryName))) {
-    const slideNumber = numericSuffix(slideEntry.entryName)
-    const relationshipPath = `ppt/slides/_rels/slide${slideNumber}.xml.rels`
-    const relationships = getZipRelationshipTargets(zip, relationshipPath)
-    const slideXml = slideEntry.getData().toString('utf8')
-
-    for (const match of slideXml.matchAll(/<a:blip\b([^>]*)\/?>(?:<\/a:blip>)?/g)) {
-      const attributes = parseXmlAttributes(match[1])
-      const target = attributes['r:embed'] ? relationships.get(attributes['r:embed']) : undefined
-      if (!target) continue
-      const mediaPath = resolveZipTarget('ppt/slides', target)
-      if (!mediaPath.toLowerCase().startsWith('ppt/media/')) continue
-      const previous = locations.get(mediaPath) ?? []
-      previous.push(`幻灯片 ${slideNumber}`)
-      locations.set(mediaPath, previous)
+  for (const { slide, media } of structuredOfficeReaders.pptxSlides(zip)) {
+    for (const name of media) {
+      const previous = locations.get(name) ?? []
+      previous.push('幻灯片 ' + slide)
+      locations.set(name, previous)
     }
   }
   return locations
 }
 
-const getXlsxImageLocations = (zip: AdmZip): Map<string, string[]> => {
+const getXlsxImageLocations = (zip: OfficeZip): Map<string, string[]> => {
   const locations = new Map<string, string[]>()
   const workbookXml = getZipEntryText(zip, 'xl/workbook.xml')
   const workbookRelationships = getZipRelationshipTargets(zip, 'xl/_rels/workbook.xml.rels')
@@ -331,8 +327,6 @@ const getXlsxImageLocations = (zip: AdmZip): Map<string, string[]> => {
 
   return locations
 }
-
-const numericSuffix = (value: string): number => Number(value.match(/(\d+)(?:\.[^.]+)?$/)?.[1] ?? 0)
 
 const numberToColumnName = (value: number): string => {
   let current = Math.max(1, value)
@@ -1075,12 +1069,22 @@ class FileStorage {
           })
           if (options.skipUniformPdfBatch && pages.length && (await allPdfPagesUniform(pages.map((page) => page.data))))
             return []
-          return pages.map((page) => ({
-            name: `page-${page.pageNumber}.png`,
-            mediaType: 'image/png',
-            base64: Buffer.from(page.data).toString('base64'),
-            page: page.pageNumber
-          }))
+          const images: EmbeddedFileImage[] = []
+          for (const page of pages) {
+            const original = Buffer.from(page.data)
+            const photo = await prepareModelImage(original, 'generic', undefined, true).catch(() => ({
+              bytes: original,
+              mime: 'image/png'
+            }))
+            const ext = photo.mime === 'image/jpeg' ? 'jpg' : 'png'
+            images.push({
+              name: 'page-' + page.pageNumber + '.' + ext,
+              mediaType: photo.mime,
+              base64: photo.bytes.toString('base64'),
+              page: page.pageNumber
+            })
+          }
+          return images
         } finally {
           await parser.destroy()
         }
@@ -1103,43 +1107,70 @@ class FileStorage {
     }
 
     try {
-      const zip = openSafeZip(filePath)
+      if ((await statFile(filePath)).size > MAX_STRUCTURED_DOCUMENT_BYTES) return []
+      const archive = await readFile(filePath)
+      if (archive.length > MAX_STRUCTURED_DOCUMENT_BYTES) return []
+      const directory = readOfficeZipDirectory(archive)
+      const xml = readOfficeXml(
+        archive,
+        directory,
+        /^(?:ppt\/(?:presentation\.xml|_rels\/presentation\.xml\.rels|slides\/(?:[^/]+\.xml|_rels\/[^/]+\.xml\.rels))|word\/(?:document\.xml|_rels\/document\.xml\.rels)|xl\/(?:workbook\.xml|_rels\/workbook\.xml\.rels|(?:worksheets|drawings)\/(?:[^/]+\.xml|_rels\/[^/]+\.xml\.rels)))$/,
+        inflateRawSync,
+        crc32,
+        DOMParser
+      )
+      const part = (entryName: string) => ({ entryName, getData: () => Buffer.from(xml.get(entryName) ?? '', 'utf8') })
+      const zip: OfficeZip = {
+        getEntry: (name) => (directory.has(name) ? part(name) : null),
+        getEntries: () => [...directory.keys()].map(part)
+      }
       const imageLocations = extension.startsWith('.ppt')
         ? getPptImageLocations(zip)
         : extension.startsWith('.xls')
           ? getXlsxImageLocations(zip)
-          : new Map<string, string[]>()
+          : structuredOfficeReaders.docxMedia(zip)
       const maxImages = 16
       const maxImageBytes = 6 * MB
       const maxTotalBytes = 24 * MB
       let totalBytes = 0
-      const images: EmbeddedFileImage[] = []
-
-      for (const entry of zip.getEntries()) {
-        const entryName = entry.entryName.replace(/\\/g, '/')
-        if (images.length >= maxImages || !entryName.toLowerCase().startsWith(mediaPrefix)) {
+      const unique = new Map<string, { image: EmbeddedFileImage; locations: Set<string> }>()
+      for (const [entryName, entry] of directory) {
+        if (!entryName.toLowerCase().startsWith(mediaPrefix)) continue
+        if (
+          (extension.startsWith('.ppt') || directory.has('word/_rels/document.xml.rels')) &&
+          !imageLocations.has(entryName)
+        )
           continue
-        }
-        const extension = path.posix.extname(entryName).toLowerCase()
-        if (!imageExts.includes(extension) || !getMimeTypeForExtension(extension).startsWith('image/')) {
+        const ext = path.posix.extname(entryName).toLowerCase()
+        const mediaType = getMimeTypeForExtension(ext)
+        if (!imageExts.includes(ext) || !mediaType.startsWith('image/')) continue
+        if (
+          entry.size > maxImageBytes ||
+          totalBytes + entry.size > maxTotalBytes ||
+          !entry.compressedSize ||
+          entry.size / entry.compressedSize > 1000
+        )
           continue
-        }
-        const data = entry.getData()
-        if (data.length > maxImageBytes || totalBytes + data.length > maxTotalBytes) {
-          logger.warn(`Skipping oversized embedded image ${entryName}`)
-          continue
-        }
+        const compressed = archive.subarray(entry.start, entry.start + entry.compressedSize)
+        const data =
+          entry.method === 8 ? inflateRawSync(compressed, { maxOutputLength: Math.max(1, entry.size) }) : compressed
+        if (data.length !== entry.size || crc32(data) !== entry.crc) throw Error('Invalid media size or CRC')
         totalBytes += data.length
-        const location = imageLocations.get(entryName)?.join('、')
-        images.push({
-          name: path.posix.basename(entryName),
-          mediaType: getMimeTypeForExtension(extension),
-          base64: data.toString('base64'),
-          ...(location ? { location } : {})
-        })
+        const digest = crypto.createHash('sha256').update(data).digest('hex')
+        let item = unique.get(digest)
+        if (!item) {
+          if (unique.size >= maxImages) continue
+          item = {
+            image: { name: path.posix.basename(entryName), mediaType, base64: data.toString('base64') },
+            locations: new Set()
+          }
+          unique.set(digest, item)
+        }
+        for (const place of imageLocations.get(entryName) ?? []) item.locations.add(place)
       }
-
-      return images
+      return [...unique.values()].map(({ image, locations }) =>
+        locations.size ? { ...image, location: [...locations].join('、') } : image
+      )
     } catch (error) {
       logger.warn(`Failed to read embedded images from ${path.basename(filePath)}`, error as Error)
       return []
@@ -1313,6 +1344,54 @@ class FileStorage {
       return createChatThumbnail(Buffer.from(parsed.data, 'base64'))
     }
     return createChatThumbnail(this.getStoredFilePath(id))
+  }
+
+  public readModelImage = async (_: Electron.IpcMainInvokeEvent, id: string, protocol: ModelImageProtocol) => {
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,160}\.[a-zA-Z0-9]{1,8}$/.test(id))
+      throw Error('Invalid model image file ID')
+    const lease = await captureAccount()
+    const target = this.getStoredFilePath(id)
+    const canonicalRoot = await fs.promises.realpath(this.storageDir)
+    const canonicalFile = await fs.promises.realpath(target)
+    if (path.relative(canonicalRoot, path.dirname(canonicalFile)) !== '') throw Error('Model image outside storage')
+    const before = await fs.promises.lstat(target)
+    if (!before.isFile() || before.nlink !== 1) throw Error('Invalid model image entry')
+    const file = await open(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+
+    try {
+      const stat = await file.stat()
+      if (
+        !stat.isFile() ||
+        stat.dev !== before.dev ||
+        stat.ino !== before.ino ||
+        stat.nlink !== 1 ||
+        stat.size <= 0 ||
+        stat.size > 32 * MB
+      )
+        throw Error('Invalid model image file size')
+      const bytes = Buffer.alloc(stat.size)
+      let offset = 0
+      while (offset < bytes.length) {
+        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset)
+        if (!bytesRead) throw Error('Model image changed while reading')
+        offset += bytesRead
+      }
+      const after = await file.stat()
+      const current = await fs.promises.lstat(target)
+      if (
+        after.size !== stat.size ||
+        after.mtimeMs !== stat.mtimeMs ||
+        after.ctimeMs !== stat.ctimeMs ||
+        current.dev !== stat.dev ||
+        current.ino !== stat.ino ||
+        after.nlink !== 1 ||
+        path.relative(canonicalFile, await fs.promises.realpath(target)) !== ''
+      )
+        throw Error('Model image changed while reading')
+      return await modelImagePayload(bytes, protocol, lease)
+    } finally {
+      await file.close()
+    }
   }
 
   public base64Image = async (

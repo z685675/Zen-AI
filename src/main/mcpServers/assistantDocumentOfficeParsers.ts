@@ -2,6 +2,8 @@ import type * as NodePath from 'node:path'
 
 import type { StructuredFileSection } from '@types'
 
+import type { createOfficePackageXml } from './officePackageXml'
+
 export type OfficeZip = {
   getEntry(name: string): { getData(): { toString(encoding: 'utf8'): string } } | null
   getEntries(): Array<{ entryName: string; getData(): { toString(encoding: 'utf8'): string } }>
@@ -11,7 +13,10 @@ export type OfficeZip = {
  * Keep all runtime helpers inside this factory: its compiled function is also
  * executed in the worker, so it needs no application/bundler module imports.
  */
-export function createStructuredOfficeReaders(path: Pick<typeof NodePath, 'posix'>) {
+export function createStructuredOfficeReaders(
+  path: Pick<typeof NodePath, 'posix'>,
+  { parse, children, relationships, relationId }: ReturnType<typeof createOfficePackageXml>
+) {
   const decodeXmlText = (value: string): string =>
     value
       .replace(/&lt;/g, '<')
@@ -65,101 +70,220 @@ export function createStructuredOfficeReaders(path: Pick<typeof NodePath, 'posix
     }
   }
 
-  const readStructuredDocx = (zip: OfficeZip): StructuredFileSection[] => {
-    const documentXml = getZipEntryText(zip, 'word/document.xml')
-    if (!documentXml) return []
-
-    const sections: StructuredFileSection[] = []
-    let page = 1
-    let currentSection = ''
-    let currentText: string[] = []
-
-    const flush = () => {
-      const text = currentText.join('\n').trim()
-      if (text) {
-        sections.push({
-          text,
-          metadata: {
-            page,
-            ...(currentSection ? { section: currentSection } : {})
-          }
-        })
-      }
-      currentText = []
+  const wordAttr = (node: Element | undefined, name: string) => node?.getAttribute('w:' + name) || ''
+  const wordEsc = (text: string) => text.replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>')
+  function paragraph(node: Element) {
+    const result: string[] = []
+    const visit = (part: Element, depth: number) => {
+      if (depth > 64) throw Error('Word nesting exceeds safe limits')
+      if (part.localName === 't') result.push(part.textContent ?? '')
+      else if (part.localName === 'tab') result.push('\t')
+      else if (part.localName === 'br' && wordAttr(part, 'type') !== 'page') result.push('\n')
+      else for (const child of children(part)) visit(child, depth + 1)
     }
-
-    const blocks = documentXml.match(/<w:(p|tbl)(?:\s[^>]*)?>[\s\S]*?<\/w:\1>/g) ?? []
-    let table = 0
-    for (const block of blocks) {
-      if (block.startsWith('<w:tbl')) {
-        flush()
-        table += 1
-        const rows = (block.match(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g) ?? [])
-          .map((row) =>
-            (row.match(/<w:tc(?:\s[^>]*)?>[\s\S]*?<\/w:tc>/g) ?? [])
-              .map((cell) => extractXmlTagText(cell, 'w:t').join(''))
-              .filter(Boolean)
-              .join(' | ')
+    visit(node, 0)
+    return result.join('')
+  }
+  function wordTable(table: Element, depth = 0): string {
+    if (depth > 12) throw Error('Word table nesting exceeds safe limits')
+    const count = (node: Element | undefined) => Math.max(1, Math.min(128, Number(wordAttr(node, 'val')) || 1))
+    return children(table, 'tr')
+      .map((row) => {
+        const before = children(children(row, 'trPr')[0], 'gridBefore')[0]
+        const cells: string[] = Array(before ? count(before) : 0).fill('')
+        for (const cell of children(row, 'tc')) {
+          const props = children(cell, 'tcPr')[0]
+          const span = count(children(props, 'gridSpan')[0])
+          const merge = children(props, 'vMerge')[0]
+          const horizontal = children(props, 'hMerge')[0]
+          const continuation = [merge, horizontal].some((el) => el && wordAttr(el, 'val') !== 'restart')
+          const content = children(cell).flatMap((block) =>
+            block.localName === 'p'
+              ? [wordEsc(paragraph(block))]
+              : block.localName === 'tbl'
+                ? ['[嵌套表] ' + wordTable(block, depth + 1).replace(/\n/g, '<br>')]
+                : []
           )
-          .filter(Boolean)
-        if (rows.length > 0) {
-          sections.push({
-            text: rows.join('\n'),
-            metadata: { page, table, ...(currentSection ? { section: currentSection } : {}) }
-          })
+          if (cells.length + span > 512) throw Error('Word table exceeds safe column limits')
+          cells.push(continuation ? '' : content.join('<br>'), ...Array(span - 1).fill(''))
         }
-        continue
-      }
+        const after = children(children(row, 'trPr')[0], 'gridAfter')[0]
+        if (after) cells.push(...Array(count(after)).fill(''))
+        return cells.join(' | ')
+      })
+      .join('\n')
+  }
 
-      const paragraphText = extractXmlTagText(block, 'w:t').join('')
-      const style = block.match(/<w:pStyle[^>]*w:val="([^"]+)"/)?.[1] ?? ''
-      if (/heading|title|标题/i.test(style) && paragraphText) {
-        flush()
-        currentSection = paragraphText
+  const readStructuredDocx = (zip: OfficeZip): StructuredFileSection[] => {
+    const document = parse(getZipEntryText(zip, 'word/document.xml'))
+    const body = children(document, 'body')[0] ?? document
+    if (!body) return []
+    const styles = new Map(
+      children(parse(getZipEntryText(zip, 'word/styles.xml')), 'style')
+        .filter((style) => wordAttr(style, 'type') === 'paragraph')
+        .map((style) => [wordAttr(style, 'styleId'), style])
+    )
+    const heading = (p: Element) => {
+      const props = children(p, 'pPr')[0]
+      const level = (n: Element | undefined) =>
+        wordAttr(children(n, 'outlineLvl')[0], 'val') || wordAttr(children(n, 'outlineLevel')[0], 'val')
+      const explicit = level(props)
+      if (explicit) return /^[0-8]$/.test(explicit)
+      let id = wordAttr(children(props, 'pStyle')[0], 'val')
+      const seen = new Set<string>()
+      while (id && seen.size < 32 && !seen.has(id)) {
+        seen.add(id)
+        if (/^title$/i.test(id)) return false
+        const style = styles.get(id)
+        if (!style) return /^(?:heading|标题)[1-9]$/i.test(id)
+        const depth = level(children(style, 'pPr')[0])
+        if (depth) return /^[0-8]$/.test(depth)
+        id = wordAttr(children(style, 'basedOn')[0], 'val')
       }
-      if (paragraphText) {
-        currentText.push(paragraphText)
-      }
-      if (/<w:(?:br\b[^>]*w:type="page"|lastRenderedPageBreak\b)/i.test(block)) {
+      return false
+    }
+    const sections: StructuredFileSection[] = []
+    let page = 1,
+      table = 0,
+      section = ''
+    let lines: string[] = []
+    const location = () => ({ page, ...(section ? { section } : {}) })
+    const flush = () => {
+      const text = lines.join('\n').trim()
+      if (text) sections.push({ text, metadata: location() })
+      lines = []
+    }
+    for (const node of children(body)) {
+      if (node.localName === 'tbl') {
         flush()
-        page += 1
+        const text = wordTable(node)
+        if (text) sections.push({ text, metadata: { ...location(), table: ++table } })
+      } else if (node.localName === 'p') {
+        const text = paragraph(node)
+        if (text && heading(node)) {
+          flush()
+          section = text
+        }
+        if (text) lines.push(text)
+        const pageBreak = Array.from(node.getElementsByTagName('*')).some(
+          (n) => n.localName === 'lastRenderedPageBreak' || (n.localName === 'br' && wordAttr(n, 'type') === 'page')
+        )
+        if (pageBreak) {
+          flush()
+          page++
+        }
       }
     }
     flush()
     return sections
   }
 
+  const embeddedId = (node: Element) =>
+    node.getAttribute('r:embed') ||
+    node.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed') ||
+    node.getAttributeNS('http://purl.oclc.org/ooxml/officeDocument/relationships', 'embed')
+
+  function pptxSlides(zip: OfficeZip) {
+    const read = (name: string) => getZipEntryText(zip, name)
+    const part = 'ppt/presentation.xml'
+    const main = parse(read(part))
+    const slides = children(children(main, 'sldIdLst')[0], 'sldId')
+    const rels = relationships(read, part)
+    // Older metadata-less imports can still list their isolated slide text.
+    const ordered = slides.length
+      ? slides.map((slide) => {
+          const rel = rels.get(relationId(slide))
+          if (!rel || rel.kind !== 'slide' || !/^ppt\/slides\/[^/]+\.xml$/.test(rel.target) || !read(rel.target))
+            throw Error('Invalid PPT slide relationship')
+          return rel.target
+        })
+      : rels.size || children(main, 'sldIdLst').length
+        ? []
+        : zip
+            .getEntries()
+            .map((e) => e.entryName)
+            .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+            .sort((a, b) => numericSuffix(a) - numericSuffix(b))
+    if (new Set(ordered).size !== ordered.length) throw Error('Duplicate PPT slide relationship')
+    return ordered.map((slide, index) => {
+      const xml = read(slide)
+      const rels = relationships(read, slide)
+      const referenced = new Set<string>()
+      const root = parse(xml)
+      if (root)
+        for (const element of Array.from(root.getElementsByTagName('*'))) {
+          if (element.localName === 'blip') {
+            const id = embeddedId(element)
+            if (id) referenced.add(id)
+          }
+        }
+      const media = [...referenced]
+        .map((id) => rels.get(id))
+        .filter(
+          (rel) =>
+            rel?.kind === 'image' &&
+            /^ppt\/media\/[^/]+\.(?:png|jpe?g|gif|webp|bmp|tiff?|emf|wmf|svg)$/i.test(rel.target) &&
+            zip.getEntry(rel.target)
+        )
+        .map((rel) => rel!.target)
+      const noteRels = [...rels.values()].filter((rel) => rel.kind === 'notesSlide')
+      const notes =
+        noteRels.length === 1 && /^ppt\/notesSlides\/[^/]+\.xml$/.test(noteRels[0].target)
+          ? read(noteRels[0].target)
+          : ''
+      return { slide: index + 1, xml, notes, media }
+    })
+  }
+  function docxMedia(zip: OfficeZip) {
+    const read = (name: string) => getZipEntryText(zip, name)
+    const part = 'word/document.xml'
+    const rels = relationships(read, part)
+    const locations = new Map<string, string[]>()
+    const root = parse(read(part))
+    let page = 1
+    if (root)
+      for (const node of Array.from(root.getElementsByTagName('*'))) {
+        if (
+          node.localName === 'lastRenderedPageBreak' ||
+          (node.localName === 'br' && wordAttr(node, 'type') === 'page')
+        )
+          page++
+        if (node.localName !== 'blip') continue
+        const id = embeddedId(node)
+        const rel = id && rels.get(id)
+        if (!rel || rel.kind !== 'image' || !/^word\/media\/[^/]+$/.test(rel.target) || !zip.getEntry(rel.target))
+          continue
+        const pages = locations.get(rel.target) ?? []
+        const name = '第 ' + page + ' 页'
+        if (!pages.includes(name)) pages.push(name)
+        locations.set(rel.target, pages)
+      }
+    return locations
+  }
+
   const readStructuredPptx = (zip: OfficeZip): StructuredFileSection[] => {
-    const slideSections = zip
-      .getEntries()
-      .filter((entry) => /^ppt\/slides\/slide\d+\.xml$/i.test(entry.entryName))
-      .sort((left, right) => numericSuffix(left.entryName) - numericSuffix(right.entryName))
-      .map((entry, index) => {
-        const text = extractXmlTagText(entry.getData().toString('utf8'), 'a:t').filter(Boolean)
-        const slideNumber = numericSuffix(entry.entryName)
-        const notes = getZipEntryText(zip, `ppt/notesSlides/notesSlide${slideNumber}.xml`)
+    const pages = pptxSlides(zip)
+    const slideSections = pages
+      .map(({ slide, xml, notes, media }) => {
+        const text = extractXmlTagText(xml, 'a:t').filter(Boolean)
         const notesText = extractXmlTagText(notes, 'a:t').filter(Boolean)
-        const mediaEntries = zip
-          .getEntries()
-          .filter((mediaEntry) => /^ppt\/media\//i.test(mediaEntry.entryName))
-          .map((mediaEntry) => path.posix.basename(mediaEntry.entryName))
         return {
           text: [
             ...text,
-            ...(notesText.length > 0 ? [`[备注]\n${notesText.join('\n')}`] : []),
-            ...(mediaEntries.length > 0 ? [`[嵌入图片/媒体]\n${mediaEntries.join(', ')}`] : [])
+            ...(notesText.length ? ['[备注]\n' + notesText.join('\n')] : []),
+            ...(media.length ? ['[嵌入图片/媒体]\n' + media.map((name) => path.posix.basename(name)).join(', ')] : [])
           ].join('\n'),
-          metadata: {
-            slide: index + 1,
-            ...(text[0] ? { section: text[0] } : {})
-          }
+          metadata: { slide, ...(text[0] ? { section: text[0] } : {}) }
         }
       })
       .filter((section) => section.text.trim())
+    return [...slideSections, ...readCharts(zip, 'ppt')]
+  }
 
+  const readCharts = (zip: OfficeZip, kind: 'ppt' | 'xl'): StructuredFileSection[] => {
     const chartSections = zip
       .getEntries()
-      .filter((entry) => /^ppt\/charts\/chart\d+\.xml$/i.test(entry.entryName))
+      .filter((entry) => entry.entryName.startsWith(kind + '/charts/') && /\/chart[^/]*\.xml$/i.test(entry.entryName))
       .map((entry) => {
         const xml = entry.getData().toString('utf8')
         const titles = extractXmlTagText(xml, 'c:t').filter(Boolean)
@@ -177,7 +301,7 @@ export function createStructuredOfficeReaders(path: Pick<typeof NodePath, 'posix
       })
       .filter((section) => section.text.trim())
 
-    return [...slideSections, ...chartSections]
+    return chartSections
   }
 
   const readStructuredXlsxXml = (zip: OfficeZip): StructuredFileSection[] => {
@@ -278,5 +402,12 @@ export function createStructuredOfficeReaders(path: Pick<typeof NodePath, 'posix
     return sections
   }
 
-  return { docx: readStructuredDocx, pptx: readStructuredPptx, xlsx: readStructuredXlsxXml }
+  return {
+    docx: readStructuredDocx,
+    pptx: readStructuredPptx,
+    xlsx: readStructuredXlsxXml,
+    charts: readCharts,
+    pptxSlides,
+    docxMedia
+  }
 }

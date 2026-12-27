@@ -1,3 +1,4 @@
+import type { ModelImage, ModelImageProtocol } from '@shared/modelImage'
 type ProfileEdit = { ticket: string; content: string; saved: string; hasLegacy: boolean }
 import type { TokenUsageData } from '@cherrystudio/analytics-client'
 import { electronAPI } from '@electron-toolkit/preload'
@@ -392,6 +393,8 @@ const api = {
       ipcRenderer.invoke(IpcChannel.File_SaveImage, name, data),
     binaryImage: (fileId: string) => ipcRenderer.invoke(IpcChannel.File_BinaryImage, fileId),
     chatThumbnail: (id: string): Promise<string> => ipcRenderer.invoke(IpcChannel.File_ChatThumbnail, id),
+    readModelImage: (fileId: string, protocol: ModelImageProtocol): Promise<ModelImage> =>
+      ipcRenderer.invoke(IpcChannel.File_ReadModelImage, fileId, protocol),
     base64Image: (fileId: string): Promise<{ mime: string; base64: string; data: string }> =>
       ipcRenderer.invoke(IpcChannel.File_Base64Image, fileId),
     saveBase64Image: (data: string) => ipcRenderer.invoke(IpcChannel.File_SaveBase64Image, data),

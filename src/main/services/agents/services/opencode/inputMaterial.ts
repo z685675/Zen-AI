@@ -37,28 +37,40 @@ export async function prepareOpenCodeInput(input: {
     let maxLineBytes = 1
     try {
       let batch = ''
-      for (let start = 0; start < text.length; ) {
+      let fragment = ''
+      let start = 0
+      let points = 0
+      let batchBytes = 0
+      async function append() {
         signal.throwIfAborted()
-        let end = Math.min(text.length, start + 128)
-        // Native read truncates long lines. Short JSONL records are lossless,
-        // including newlines/control characters, and do not split surrogates.
-        if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
-        const line = JSON.stringify({ start, end, text: text.slice(start, end) }) + '\n'
-        maxLineBytes = Math.max(maxLineBytes, Buffer.byteLength(line))
-        batch += line
-        segments++
-        if (batch.length >= 16_384) {
+        const end = start + fragment.length
+        const line = JSON.stringify({ start, end, text: fragment }) + '\n'
+        const lineBytes = Buffer.byteLength(line)
+        // Native read includes line numbers, a wrapper and a truncation notice.
+        maxLineBytes = Math.max(maxLineBytes, lineBytes + 32)
+        if (batchBytes + lineBytes > 50 * 1024 - 2048) {
           await file.writeFile(batch, 'utf8')
           batch = ''
+          batchBytes = 0
         }
+        batch += line
+        batchBytes += lineBytes
+        segments++
         start = end
+        points = 0
+        fragment = ''
       }
+      for (const point of text) {
+        fragment += point
+        if (++points === 128) await append()
+      }
+      if (fragment) await append()
       if (batch) await file.writeFile(batch, 'utf8')
     } finally {
       await file.close()
     }
     signal.throwIfAborted()
-    const readLines = Math.max(1, Math.floor(Math.min(24_000, inlineBudget / 2) / maxLineBytes))
+    const readLines = Math.max(1, Math.floor(Math.min(50 * 1024 - 2048, Math.floor(inlineBudget / 2)) / maxLineBytes))
     const manifest = {
       version: 1,
       original: 'original.txt',

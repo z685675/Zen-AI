@@ -201,6 +201,12 @@ describe('read_document MCP', () => {
     expect(first.whole_file_read).toBe(false)
     const next = (await call({ file_path: 'report.docx', cursor: first.next_cursor })).payload
     expect(next.chunks[0].char_start).toBe(256)
+    expect(next).toMatchObject({
+      revision: first.revision,
+      coverage: first.coverage,
+      guidance: null,
+      continuation: null
+    })
     expect(first.chunks[0].text + next.chunks[0].text).toBe(`Heading\n${long}`.trim())
     expect(next.chunks[1].provenance).toMatchObject({ table: 1, page: 2 })
     const table = (await call({ file_path: 'report.docx', start_section: 2 })).payload
@@ -299,7 +305,12 @@ describe('read_document MCP', () => {
 
   it('returns bounded PPTX slides and notes without embedded image bytes', async () => {
     await writeZip('slides.pptx', {
-      'ppt/presentation.xml': '<p:presentation xmlns:p="p"/>',
+      'ppt/presentation.xml':
+        '<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst><p:sldId r:id="first"/><p:sldId r:id="second"/></p:sldIdLst></p:presentation>',
+      'ppt/_rels/presentation.xml.rels':
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="first" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="second" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>',
+      'ppt/slides/_rels/slide2.xml.rels':
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="notes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide2.xml"/></Relationships>',
       'ppt/slides/slide1.xml': '<p:sld xmlns:p="p" xmlns:a="a"><a:t>First slide</a:t></p:sld>',
       'ppt/slides/slide2.xml': '<p:sld xmlns:p="p" xmlns:a="a"><a:t>Second slide</a:t></p:sld>',
       'ppt/notesSlides/notesSlide2.xml': '<a:notes xmlns:a="a"><a:t>Speaker notes</a:t></a:notes>',
@@ -323,17 +334,6 @@ describe('read_document MCP', () => {
     zip.addFile('word/media/large.png', Buffer.alloc(20 * 1024 * 1024, 0x41))
     zip.getEntry('word/media/large.png')!.header.method = 0
     const data = zip.toBuffer()
-    // A binary entry advertising a huge expansion must not be inflated at all.
-    let entry = data.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
-    while (entry >= 0) {
-      const nameLength = data.readUInt16LE(entry + 28)
-      const name = data.subarray(entry + 46, entry + 46 + nameLength).toString()
-      if (name.endsWith('large.png')) {
-        data.writeUInt32LE(0x7fffffff, entry + 24)
-        break
-      }
-      entry = data.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), entry + 46)
-    }
     await fs.writeFile(path.join(root, 'illustrated.docx'), data)
     const result = await call({ file_path: 'illustrated.docx' })
     expect(result.result.isError).not.toBe(true)

@@ -163,12 +163,7 @@ function shouldRecommendPdfPageOcr(text: string): boolean {
   // Detect clearly garbled text layers (replacement chars, Private Use Area glyphs, control chars, or symbol soup)
   const garbledCount = chars.filter((character) => {
     const code = character.codePointAt(0) ?? 0
-    return (
-      character === '\uFFFD' ||
-      (code >= 0xe000 && code <= 0xf8ff) ||
-      code < 0x20 ||
-      code === 0x7f
-    )
+    return character === '\uFFFD' || (code >= 0xe000 && code <= 0xf8ff) || code < 0x20 || code === 0x7f
   }).length
   if (garbledCount >= 3 || (visibleCount >= 6 && garbledCount / visibleCount >= 0.15)) {
     return true
@@ -402,28 +397,25 @@ export async function readAssistantDocument(
       total_pages: totalPages,
       chunks,
       next_cursor: next ? encode(next) : null,
-      continuation: next
-        ? 'Call read_document with the same file_path and next_cursor; do not infer unseen content.'
-        : null,
+      continuation:
+        next && !cursor
+          ? 'Call read_document with the same file_path and next_cursor; do not infer unseen content.'
+          : null,
       ocr_required_pages: ocrPages,
       ocr_recommended_pages: ocrRecommendedPages,
-      guidance:
-        ocrPages.length || ocrRecommendedPages.length
+      guidance: cursor
+        ? null
+        : ocrPages.length || ocrRecommendedPages.length
           ? [
-              ocrPages.length
-                ? `PDF page(s) ${ocrPages.join(', ')} have no extractable text (ocr_required_pages).`
-                : '',
-              ocrRecommendedPages.length
-                ? `PDF page(s) ${ocrRecommendedPages.join(', ')} have only sparse header/page-number or garbled text layers (ocr_recommended_pages).`
-                : '',
-              `Use ocr_file with file_path and these pages (default mode="auto" for plain text; mode="accurate" for tables, invoices, financial statements, formulas, handwriting, multi-column layouts, or charts), then merge by original page number. Verify file revision (${fileRevision}) if continuing later; read_document did not run OCR.`
+              ocrPages.length ? 'Some PDF pages have no text layer (ocr_required_pages).' : '',
+              ocrRecommendedPages.length ? 'Some PDF pages have sparse or garbled text (ocr_recommended_pages).' : '',
+              'Use ocr_file for these pages and merge by original page number. Use accurate mode for complex layouts.',
+              'Verify file revision (' + fileRevision + ') if continuing later; read_document did not run OCR.'
             ]
               .filter(Boolean)
               .join(' ')
-          : ext === '.xlsx'
-          ? 'Excel XML extraction returns raw/cached cell values and formulas, without recalculation. Styles/date formatting and layout are not interpreted; formatted-date fidelity and workbook completeness are not guaranteed.'
-          : ext === '.xls'
-            ? 'Legacy Excel extraction preserves sheet names, cell ranges, display values and available formulas/cached results. It does not recalculate formulas or reproduce charts, embedded objects or layout.'
+          : ext === '.xlsx' || ext === '.xls'
+            ? 'Excel extraction preserves display values, original numbers and available formula caches. Formulas are not recalculated.'
             : isDocument
               ? 'Text extraction is not a visual or whole-file inspection. DOCX page numbers reflect explicit page breaks, not rendered pagination.'
               : null

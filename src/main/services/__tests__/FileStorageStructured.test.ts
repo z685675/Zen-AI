@@ -146,19 +146,61 @@ describe('FileStorage structured Office parsing', () => {
 
   it('adds slide location metadata to embedded PPTX images', async () => {
     const zip = new AdmZip()
-    zip.addFile('ppt/slides/slide2.xml', Buffer.from('<p:sld><p:pic><a:blip r:embed="rId7"/></p:pic></p:sld>'))
+    zip.addFile(
+      'ppt/slides/slide2.xml',
+      Buffer.from('<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><p:pic><a:blip r:embed="rId7"/></p:pic></p:sld>')
+    )
     zip.addFile(
       'ppt/slides/_rels/slide2.xml.rels',
-      Buffer.from('<Relationships><Relationship Id="rId7" Target="../media/image3.png"/></Relationships>')
+      Buffer.from(
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image3.png"/></Relationships>'
+      )
     )
     zip.addFile('ppt/media/image3.png', Buffer.from([137, 80, 78, 71]))
     zip.writeZip(path.join(tempDir, 'located.pptx'))
 
     const result = await fileStorage.readEmbeddedImages({} as Electron.IpcMainInvokeEvent, 'located.pptx')
 
-    expect(result[0]).toMatchObject({ name: 'image3.png', location: '幻灯片 2' })
+    expect(result[0]).toMatchObject({ name: 'image3.png', location: '幻灯片 1' })
   })
 
+  it('keeps later Word page references on a duplicate after collecting 16 distinct media', async () => {
+    const zip = new AdmZip()
+    const image = (id: string) => '<w:p><a:blip r:embed="' + id + '"/></w:p>'
+    const relations = Array.from({ length: 17 }, (_, i) => {
+      const filename = 'word/media/image-' + String(i).padStart(2, '0') + '.png'
+      zip.addFile(filename, Buffer.from([137, 80, 78, 71, i === 16 ? 0 : i]))
+      return (
+        '<Relationship Id="image' +
+        i +
+        '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="' +
+        filename.slice(5) +
+        '"/>'
+      )
+    })
+    zip.addFile(
+      'word/_rels/document.xml.rels',
+      Buffer.from(
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          relations.join('') +
+          '</Relationships>'
+      )
+    )
+    zip.addFile(
+      'word/document.xml',
+      Buffer.from(
+        '<w:document xmlns:w="w" xmlns:a="a" xmlns:r="r"><w:body>' +
+          Array.from({ length: 16 }, (_, i) => image('image' + i)).join('') +
+          '<w:p><w:br w:type="page"/></w:p>' +
+          image('image16') +
+          '</w:body></w:document>'
+      )
+    )
+    zip.writeZip(path.join(tempDir, 'duplicates.docx'))
+    const images = await fileStorage.readEmbeddedImages({} as Electron.IpcMainInvokeEvent, 'duplicates.docx')
+    expect(images).toHaveLength(16)
+    expect(images.find((item) => item.name === 'image-00.png')?.location).toBe('第 1 页、第 2 页')
+  })
   it('renders PDF pages for visual fallback when native PDF input is unavailable', async () => {
     const document = await PDFDocument.create()
     const page = document.addPage([400, 300])

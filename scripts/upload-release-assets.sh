@@ -57,7 +57,75 @@ while read -r digest filename; do
   referenced["$filename"]=1
 done <<< "$checksums"
 
-ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "mkdir -p '${ALI_DEPLOY_PATH}' '${ALI_DEPLOY_PATH}/.rsync-partial'"
+script_dir="$(dirname "$0")"
+node "$script_dir/verify-release-downloads.js" --check-config
+# Remote paths are passed to both SSH shells and rsync. Keep their grammar explicit.
+for value in "$ALI_DEPLOY_PATH" "$META_DEPLOY_PATH"; do
+  [[ "$value" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "/$value/" != */../* && "/$value/" != */./* ]] || {
+    echo "Invalid deployment directory" >&2
+    exit 1
+  }
+done
+for value in "$SSH_TARGET" "$META_SSH_USER${META_SSH_HOST:+@$META_SSH_HOST}"; do
+  [[ "$value" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$ ]] || exit 1
+done
+[[ "$PORT" =~ ^[0-9]+$ && "$META_SSH_PORT" =~ ^[0-9]+$ && "$PARALLEL_JOBS" =~ ^[1-9][0-9]*$ ]] || exit 1
+TRANSACTION=".zen-release-$(date +%s)-$$-$RANDOM"
+META_TARGET="${META_SSH_USER}@${META_SSH_HOST}"
+META_KEY="$HOME/.ssh/id_rsa"
+if [[ -f "$HOME/.ssh/id_meta" ]]; then META_KEY="$HOME/.ssh/id_meta"; fi
+META_SSH_OPTS=("-i" "$META_KEY" "-p" "$META_SSH_PORT" "${SSH_OPTS[@]:4}")
+META_SSH_CMD="ssh -i $META_KEY -p $META_SSH_PORT -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=20"
+has_meta=false
+if [[ -n "$META_SSH_HOST" && ( "$META_SSH_HOST" != "$ALI_SSH_HOST" || "$META_DEPLOY_PATH" != "$ALI_DEPLOY_PATH" || "$META_SSH_PORT" != "$PORT" ) ]]; then
+  has_meta=true
+fi
+primary_staged=false
+meta_staged=false
+committed=false
+remote_transaction() {
+  local server="$1" directory="$2" mode="$3"
+  shift 3
+  local command="bash -s -- '$mode' '$directory' '$TRANSACTION'" name
+  for name in "$@"; do command+=" '$name'"; done
+  if [[ "$server" == primary ]]; then
+    ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "$command" < "$script_dir/release-remote-transaction.sh"
+  else
+    ssh "${META_SSH_OPTS[@]}" "$META_TARGET" "$command" < "$script_dir/release-remote-transaction.sh"
+  fi
+}
+finish_transaction() {
+  local code=$?
+  trap - EXIT
+  set +e
+  for server in feed primary; do
+    local directory="$ALI_DEPLOY_PATH"
+    if [[ "$server" == feed ]]; then
+      "$meta_staged" || continue
+      directory="$META_DEPLOY_PATH"
+    else
+      "$primary_staged" || continue
+    fi
+    if ! "$committed"; then
+      local restored=false
+      for attempt in 1 2 3; do
+        if remote_transaction "$server" "$directory" rollback; then restored=true; break; fi
+        sleep "$attempt"
+      done
+      if ! "$restored"; then
+        echo "Rollback connection failed for $server; recovery retained at $directory/$TRANSACTION" >&2
+        code=1
+        continue
+      fi
+    fi
+    remote_transaction "$server" "$directory" discard || echo "Retained staging directory $directory/$TRANSACTION" >&2
+  done
+  exit "$code"
+}
+trap finish_transaction EXIT
+trap 'exit 1' HUP INT TERM
+primary_staged=true
+ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "mkdir -p '$ALI_DEPLOY_PATH/$TRANSACTION/payload' '$ALI_DEPLOY_PATH/$TRANSACTION/feed'"
 
 # Categorize files:
 # 1. Keep only needed cloud installers:
@@ -73,6 +141,10 @@ shopt -s nullglob
 for file_path in "${SOURCE_DIR}"/*; do
   [[ -f "$file_path" ]] || continue
   base_name="$(basename "$file_path")"
+  if [[ ! "$base_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9._\ +\(\)-]*$ ]]; then
+    echo "Invalid asset filename: $base_name" >&2
+    exit 1
+  fi
 
   if [[ "$base_name" == Zen-AI-*-macos-arm64.dmg || "$base_name" == Zen-AI-*-macos-x64.dmg ]]; then
     canonical_dmgs+=("$base_name")
@@ -127,7 +199,7 @@ upload_payload_file() {
       --stats \
       -e "$SSH_CMD" \
       "$file_path" \
-      "${SSH_TARGET}:${ALI_DEPLOY_PATH}/"; then
+      "${SSH_TARGET}:${ALI_DEPLOY_PATH}/${TRANSACTION}/payload/"; then
       echo "[done] ${base_name}"
       return 0
     fi
@@ -203,62 +275,41 @@ if (( ${#payload_files[@]} > 0 )); then
   fi
 fi
 
-# Create zero-cost hardlink aliases for legacy macOS DMG names on the server.
-if (( ${#canonical_dmgs[@]} > 0 )); then
-  remote_alias_script="set -euo pipefail; cd '${ALI_DEPLOY_PATH}'"
-  for dmg in "${canonical_dmgs[@]}"; do
-    alias_space="Zen AI-${dmg#Zen-AI-}"
-    alias_dot="Zen.AI-${dmg#Zen-AI-}"
-    remote_alias_script+="; ln -f '${dmg}' '${alias_space}'; ln -f '${dmg}' '${alias_dot}'; echo 'Hardlinked aliases for ${dmg}'"
-  done
-  ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "$remote_alias_script"
-fi
+# Stage aliases and verify all bytes before changing a public path.
+payload_names=()
+for file in "${payload_files[@]}"; do payload_names+=("$(basename "$file")"); done
+alias_script="set -e; cd '$ALI_DEPLOY_PATH/$TRANSACTION/payload'"
+for dmg in "${canonical_dmgs[@]}"; do
+  alias_space="Zen AI-${dmg#Zen-AI-}"
+  alias_dot="Zen.AI-${dmg#Zen-AI-}"
+  alias_script+="; ln -- '$dmg' '$alias_space'; ln -- '$dmg' '$alias_dot'"
+  payload_names+=("$alias_space" "$alias_dot")
+done
+ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "$alias_script; sha512sum --check --strict -" <<< "$checksums"
 
-# Publish mutable metadata files last so clients never fetch metadata before installers are ready.
+feed_names=()
 if (( ${#metadata_files[@]} > 0 )); then
-  # Verify destination bytes including the hardlinked DMG aliases.
-  ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "cd '${ALI_DEPLOY_PATH}' && sha512sum --check --strict -" <<< "$checksums"
-  echo "Publishing ${#metadata_files[@]} metadata files to ${SSH_TARGET}:${ALI_DEPLOY_PATH}..."
-  rsync -av \
-    --checksum \
-    --chmod=F644 \
-    -e "$SSH_CMD" \
-    "${metadata_files[@]}" \
-    "${SSH_TARGET}:${ALI_DEPLOY_PATH}/"
-
-  # If a separate metadata/update-feed server is configured (e.g. download.925636.xyz redirecting
-  # large binaries to the high-bandwidth mirror), publish ONLY the tiny metadata/checksum files
-  # there AFTER the primary payload mirror has passed strict SHA-512 verification.
-  if [[ -n "$META_SSH_HOST" && ( "$META_SSH_HOST" != "$ALI_SSH_HOST" || "$META_DEPLOY_PATH" != "$ALI_DEPLOY_PATH" ) ]]; then
-    META_KEY="${HOME}/.ssh/id_rsa"
-    if [[ -f "${HOME}/.ssh/id_meta" ]]; then
-      META_KEY="${HOME}/.ssh/id_meta"
-    fi
-    META_TARGET="${META_SSH_USER}@${META_SSH_HOST}"
-    META_SSH_OPTS=(
-      -i "$META_KEY"
-      -p "$META_SSH_PORT"
-      -o StrictHostKeyChecking=accept-new
-      -o BatchMode=yes
-      -o Compression=no
-      -o ServerAliveInterval=15
-      -o ServerAliveCountMax=4
-      -o ConnectTimeout=20
-    )
-    META_SSH_CMD="ssh -i ${META_KEY} -p ${META_SSH_PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o Compression=no -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20"
-    echo "Publishing ${#metadata_files[@]} metadata files to feed server ${META_TARGET}:${META_DEPLOY_PATH}..."
-    ssh "${META_SSH_OPTS[@]}" "$META_TARGET" "mkdir -p '${META_DEPLOY_PATH}'"
-    rsync -av \
-      --checksum \
-      --chmod=F644 \
-      -e "$META_SSH_CMD" \
-      "${metadata_files[@]}" \
-      "${META_TARGET}:${META_DEPLOY_PATH}/"
+  for file in "${metadata_files[@]}"; do feed_names+=("$(basename "$file")"); done
+  rsync -av --checksum --chmod=F644 -e "$SSH_CMD" "${metadata_files[@]}" "$SSH_TARGET:$ALI_DEPLOY_PATH/$TRANSACTION/feed/"
+  if "$has_meta"; then
+    meta_staged=true
+    ssh "${META_SSH_OPTS[@]}" "$META_TARGET" "mkdir -p '$META_DEPLOY_PATH/$TRANSACTION/feed'"
+    rsync -av --checksum --chmod=F644 -e "$META_SSH_CMD" "${metadata_files[@]}" "$META_TARGET:$META_DEPLOY_PATH/$TRANSACTION/feed/"
   fi
 fi
 
+# Public URLs must resolve to candidate payloads before either feed is advanced.
+remote_transaction primary "$ALI_DEPLOY_PATH" payload "${payload_names[@]}"
+ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "cd '$ALI_DEPLOY_PATH' && sha512sum --check --strict -" <<< "$checksums"
+node "$script_dir/verify-release-downloads.js" "$SOURCE_DIR" <<< "$checksums"
+if (( ${#feed_names[@]} > 0 )); then
+  remote_transaction primary "$ALI_DEPLOY_PATH" feed "${feed_names[@]}"
+  if "$has_meta"; then remote_transaction feed "$META_DEPLOY_PATH" feed "${feed_names[@]}"; fi
+fi
+committed=true
+
 # Clean up partial transfer directory and prune old versioned installers to prevent disk exhaustion.
-ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "$ALI_DEPLOY_PATH" "$RELEASE_VERSION" "$KEEP_RELEASES" <<'REMOTE_CLEANUP'
+ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "$ALI_DEPLOY_PATH" "$RELEASE_VERSION" "$KEEP_RELEASES" <<'REMOTE_CLEANUP' || echo "Release published; old-file pruning failed" >&2
 set -euo pipefail
 DEPLOY_DIR="$1"
 CURRENT_VERSION="$2"

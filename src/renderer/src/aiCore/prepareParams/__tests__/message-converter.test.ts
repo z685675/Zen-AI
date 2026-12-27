@@ -23,6 +23,7 @@ const { convertEmbeddedImagesToPartsMock, convertFileBlockToFilePartMock, conver
 
 vi.mock('../fileProcessor', () => ({
   convertEmbeddedImagesToParts: convertEmbeddedImagesToPartsMock,
+  readModelImage: (id: string) => window.api.file.readModelImage(id, 'generic'),
   convertFileBlockToFilePart: convertFileBlockToFilePartMock,
   convertFileBlockToTextPart: convertFileBlockToTextPartMock
 }))
@@ -243,9 +244,9 @@ describe('messageConverter', () => {
       })
     })
 
-    it('skips 0-byte image files without calling base64Image', async () => {
-      const base64ImageMock = vi.fn()
-      Object.assign(window.api.file, { base64Image: base64ImageMock })
+    it('skips 0-byte image files without calling readModelImage', async () => {
+      const readModelImageMock = vi.fn()
+      Object.assign(window.api.file, { readModelImage: readModelImageMock })
 
       const model = createModel()
       const message = createMessage('user')
@@ -269,7 +270,7 @@ describe('messageConverter', () => {
 
       const result = await convertMessageToSdkParam(message, true, model)
 
-      expect(base64ImageMock).not.toHaveBeenCalled()
+      expect(readModelImageMock).not.toHaveBeenCalled()
       expect(result).toEqual({
         role: 'user',
         content: [{ type: 'text', text: 'Empty pasted image' }]
@@ -277,12 +278,12 @@ describe('messageConverter', () => {
     })
 
     it('skips image files whose base64 payload is empty', async () => {
-      const base64ImageMock = vi.fn().mockResolvedValue({
+      const readModelImageMock = vi.fn().mockResolvedValue({
         mime: 'image/png',
         base64: '',
         data: 'data:image/png;base64,'
       })
-      Object.assign(window.api.file, { base64Image: base64ImageMock })
+      Object.assign(window.api.file, { readModelImage: readModelImageMock })
 
       const model = createModel()
       const message = createMessage('user')
@@ -306,7 +307,7 @@ describe('messageConverter', () => {
 
       const result = await convertMessageToSdkParam(message, true, model)
 
-      expect(base64ImageMock).toHaveBeenCalledWith('broken-img.png')
+      expect(readModelImageMock).toHaveBeenCalledWith('broken-img.png', 'generic')
       expect(result).toEqual({
         role: 'user',
         content: [{ type: 'text', text: 'Broken image payload' }]
@@ -424,7 +425,7 @@ describe('messageConverter', () => {
     it('uses visual attachment fallback when a document has no extractable text without showing a false pdf_no_body warning', async () => {
       const warning = vi.fn()
       const prevToast = window.toast
-      window.toast = { ...(prevToast ?? {}), warning, error: vi.fn() } as any
+      window.toast = { ...prevToast, warning, error: vi.fn() }
       try {
         const model = createModel()
         const message = createMessage('user')
@@ -458,7 +459,7 @@ describe('messageConverter', () => {
     it('shows the deferred pdf_no_body warning when visual fallback yields no images', async () => {
       const warning = vi.fn()
       const prevToast = window.toast
-      window.toast = { ...(prevToast ?? {}), warning, error: vi.fn() } as any
+      window.toast = { ...prevToast, warning, error: vi.fn() }
       try {
         const model = createModel()
         const message = createMessage('user')

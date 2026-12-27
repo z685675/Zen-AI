@@ -23,6 +23,40 @@ const prepare = (text: string, signal = new AbortController().signal) =>
   prepareOpenCodeInput({ text, directory: path.join(root, 'inputs'), usableInput: 104_000, system: 'system', signal })
 
 describe('large native input material', () => {
+  it('writes complete UTF-8 JSONL records in bounded 50 KiB batches and reconstructs the exact hash', async () => {
+    const text = ('中文😀"\\\t\u0001\n🔒'.repeat(119) + '预算结果').repeat(130)
+    const open = fs.open
+    const writes: Buffer[] = []
+    vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const file = await open(...args)
+      const write = file.writeFile.bind(file)
+      vi.spyOn(file, 'writeFile').mockImplementation(async (data, options) => {
+        writes.push(Buffer.from(String(data), 'utf8'))
+        return write(data, options)
+      })
+      return file
+    })
+    const { material } = await prepareOpenCodeInput({
+      text,
+      directory: path.join(root, 'input'),
+      usableInput: 200000,
+      system: '',
+      signal: new AbortController().signal
+    })
+    expect(writes.length).toBeGreaterThan(2)
+    expect(writes.every((w) => w.length <= 50 * 1024 - 2048 && w.at(-1) === 10)).toBe(true)
+    const records = writes.flatMap((w) =>
+      new TextDecoder('utf-8', { fatal: true })
+        .decode(w)
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+    )
+    const restored = records.map((record) => record.text).join('')
+    expect(createHash('sha256').update(restored).digest('hex')).toBe(createHash('sha256').update(text).digest('hex'))
+    const manifest = JSON.parse(await fs.readFile(path.join(material!.directory, 'manifest.json'), 'utf8'))
+    expect(manifest.sha256).toBe(createHash('sha256').update(text).digest('hex'))
+  })
   it('leaves ordinary requests unchanged without creating files', async () => {
     expect(await prepare('你好，请分析附件')).toEqual({ text: '你好，请分析附件' })
     expect(await fs.readdir(root)).toEqual([])
@@ -61,7 +95,7 @@ describe('large native input material', () => {
     expect(records.map((record) => record.text).join('')).toBe(text)
     for (let index = 0; index < records.length; index++) {
       expect(lines[index].length).toBeLessThan(2000)
-      expect(Buffer.byteLength(lines[index]) * manifest.readLines).toBeLessThan(24_000)
+      expect((Buffer.byteLength(lines[index] + '\n') + 32) * manifest.readLines + 2048).toBeLessThanOrEqual(50 * 1024)
       expect(records[index].start).toBe(index === 0 ? 0 : records[index - 1].end)
       expect(records[index].text).toBe(text.slice(records[index].start, records[index].end))
       expect(records[index].text).not.toMatch(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/)
