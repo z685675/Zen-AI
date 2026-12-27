@@ -1,5 +1,5 @@
 import type { ImageCanvasBridge, ImageCanvasTask } from '@shared/config/imageCanvas'
-import { type PointerEvent, type WheelEvent, useEffect, useRef, useState } from 'react'
+import { type PointerEvent, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PromptEditorModal } from '../PromptEditorModal'
@@ -145,11 +145,37 @@ export function CreationGallery({
     setStageZoom(1)
     setStagePan({ x: 0, y: 0 })
   }
-  const handleStageWheel = (event: WheelEvent<HTMLDivElement>) => {
-    if ((event.target as Element).closest('.creation-zoom-hud')) return
-    event.preventDefault()
-    zoomStage(stageZoom * Math.exp(-event.deltaY * 0.0016), { x: event.clientX, y: event.clientY }, false)
-  }
+  const showSingleStage = !grid && Boolean(data)
+  useEffect(() => {
+    const el = stageViewport.current
+    if (!showSingleStage || !el) return
+    const onWheel = (event: globalThis.WheelEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      if ((event.target as Element | null)?.closest('.creation-zoom-hud')) return
+      const factor = Math.exp(-event.deltaY * 0.0016)
+      setStageSmooth(false)
+      setStageZoom((prevZoom) => {
+        const clamped = clampZoom(prevZoom * factor)
+        if (Math.abs(clamped - prevZoom) < 0.0001) return prevZoom
+        if (clamped <= 1.001) {
+          setStagePan({ x: 0, y: 0 })
+        } else {
+          const rect = el.getBoundingClientRect()
+          const cx = event.clientX - rect.left - rect.width / 2
+          const cy = event.clientY - rect.top - rect.height / 2
+          const ratio = clamped / prevZoom
+          setStagePan((prev) => ({
+            x: cx - (cx - prev.x) * ratio,
+            y: cy - (cy - prev.y) * ratio
+          }))
+        }
+        return clamped
+      })
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [showSingleStage])
   const handleStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     if ((event.target as Element).closest('.creation-zoom-hud')) return
@@ -372,7 +398,6 @@ export function CreationGallery({
             ref={stageViewport}
             className={`creation-stage-viewport${stagePanning ? ' panning' : ''}${stageMoved ? ' transformed' : ''}`}
             data-testid="creation-stage-viewport"
-            onWheel={handleStageWheel}
             onPointerDown={handleStagePointerDown}
             onPointerMove={handleStagePointerMove}
             onPointerUp={handleStagePointerUp}

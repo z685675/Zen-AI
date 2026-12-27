@@ -1,4 +1,4 @@
-import { type PointerEvent, type WheelEvent, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { type PointerEvent, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 type Point = { x: number; y: number }
@@ -171,11 +171,31 @@ export function ImageViewerModal({ src, alt, title, onClose }: Props) {
     setDraggingWindow(false)
   }
 
-  const handleStageWheel = (event: WheelEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    const factor = Math.exp(-event.deltaY * 0.0016)
-    zoomAt(zoom * factor, { x: event.clientX, y: event.clientY }, false)
-  }
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const onWheel = (event: globalThis.WheelEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const factor = Math.exp(-event.deltaY * 0.0016)
+      setSmooth(false)
+      setZoom((prevZoom) => {
+        const clamped = clamp(prevZoom * factor, MIN_ZOOM, MAX_ZOOM)
+        if (Math.abs(clamped - prevZoom) < 0.0001) return prevZoom
+        const rect = el.getBoundingClientRect()
+        const cx = event.clientX - rect.left - rect.width / 2
+        const cy = event.clientY - rect.top - rect.height / 2
+        const ratio = clamped / prevZoom
+        setPan((prevPan) => ({
+          x: cx - (cx - prevPan.x) * ratio,
+          y: cy - (cy - prevPan.y) * ratio
+        }))
+        return clamped
+      })
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
 
   const handleStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
@@ -287,7 +307,6 @@ export function ImageViewerModal({ src, alt, title, onClose }: Props) {
         ref={stageRef}
         className={`image-viewer-stage${panning ? ' panning' : ''}`}
         data-testid="image-viewer-stage"
-        onWheel={handleStageWheel}
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}

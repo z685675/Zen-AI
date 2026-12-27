@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as DraftModule from '../../../../../../packages/image-workbench/src/draft'
 import { emptyDraft, emptyVideoDraft } from '../../../../../../packages/image-workbench/src/draft'
 import { canvasTransform } from '../../../../../../packages/image-workbench/src/editor/canvasTransform'
+import { StandaloneImageViewer } from '../../../../../../packages/image-workbench/src/StandaloneImageViewer'
 import { VideoWorkbench } from '../../../../../../packages/image-workbench/src/VideoWorkbench'
 import Workbench from '../../../../../../packages/image-workbench/src/Workbench'
 import { readWorkbench, writeWorkbench } from '../../../../../../packages/image-workbench/src/workbenchDatabase'
@@ -1778,6 +1779,23 @@ describe('refinement workspace', () => {
     fireEvent.click(within(viewport).getByRole('button', { name: 'Fit window' }))
     expect(within(viewport).getByText('100%')).toBeInTheDocument()
 
+    // Mouse wheel over canvas zooms image and blocks outer <main> scroll; wheel outside canvas still scrolls <main>
+    const mainEl = container.querySelector('main')!
+    const mainWheelSpy = vi.fn()
+    mainEl.addEventListener('wheel', mainWheelSpy)
+    const canvasWheel = new WheelEvent('wheel', { deltaY: -180, bubbles: true, cancelable: true })
+    viewport.dispatchEvent(canvasWheel)
+    expect(canvasWheel.defaultPrevented).toBe(true)
+    expect(mainWheelSpy).not.toHaveBeenCalled()
+    await waitFor(() => expect(within(viewport).queryByText('100%')).not.toBeInTheDocument())
+
+    const actionsBar = container.querySelector('.gallery-actions')!
+    const outsideWheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true })
+    actionsBar.dispatchEvent(outsideWheel)
+    expect(outsideWheel.defaultPrevented).toBe(false)
+    expect(mainWheelSpy).toHaveBeenCalledTimes(1)
+    mainEl.removeEventListener('wheel', mainWheelSpy)
+
     // Upload a reference image and open it in the draggable/zoomable ImageViewerModal
     fireEvent.change(container.querySelector('input[type=file]')!, {
       target: { files: [new File([png], 'ref.png', { type: 'image/png' })] }
@@ -2652,5 +2670,56 @@ describe('prompt enhancement and image-to-prompt workflows', () => {
     })
     expect(cancelAudioStream).toHaveBeenCalled()
     expect(stopTrack).toHaveBeenCalled()
+  })
+
+  it('renders StandaloneImageViewer via push payload fallback and closes via window.close() if viewerClose rejects', async () => {
+    const validPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII='
+    let pushListener: ((payload: { src: string; title: string; alwaysOnTop?: boolean }) => void) | undefined
+    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => {})
+    window.imageCanvas!.viewerGetPayload = vi.fn(async () => {
+      throw new Error('invalid_canvas_sender')
+    })
+    window.imageCanvas!.onViewerPayload = vi.fn((cb) => {
+      pushListener = cb
+      return () => {
+        pushListener = undefined
+      }
+    })
+    window.imageCanvas!.viewerClose = vi.fn(async () => {
+      throw new Error('invalid_canvas_sender')
+    })
+
+    render(<StandaloneImageViewer />)
+    expect(screen.getByText('Loading…')).toBeInTheDocument()
+
+    // Main-process push immediately delivers the image even when initial pull rejected
+    act(() => {
+      pushListener?.({ src: validPng, title: 'Reference 1', alwaysOnTop: true })
+    })
+    const img = await screen.findByRole('img', { name: 'Reference 1' })
+    expect(img).toHaveAttribute('src', validPng)
+    expect(screen.getByText('Reference 1')).toBeInTheDocument()
+
+    // Close button falls back to window.close() when viewerClose IPC rejects
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce())
+    closeSpy.mockRestore()
+  })
+
+  it('opens preview when clicking uploaded first-frame image in VideoWorkbench', async () => {
+    mockVideoBridge()
+    const openImageViewer = vi.fn(async () => true)
+    window.imageCanvas!.openImageViewer = openImageViewer
+    const { container } = render(<VideoWorkbench active />)
+    await waitFor(() => expect(screen.getByLabelText('Prompt')).toBeEnabled())
+    const fileInput = container.querySelector('input[type=file]')!
+    fireEvent.change(fileInput, {
+      target: { files: [new File([png], 'frame.png', { type: 'image/png' })] }
+    })
+    const previewBtn = await screen.findByRole('button', { name: 'Open full image' })
+    fireEvent.click(previewBtn)
+    await waitFor(() => expect(openImageViewer).toHaveBeenCalledOnce())
+    expect(openImageViewer.mock.calls[0][0].src).toMatch(/^data:image\/png;base64,/)
   })
 })

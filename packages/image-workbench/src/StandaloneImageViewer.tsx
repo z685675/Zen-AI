@@ -1,4 +1,4 @@
-import { type PointerEvent, type WheelEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type PointerEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 type Point = { x: number; y: number }
@@ -18,6 +18,7 @@ export function StandaloneImageViewer() {
 
   const [src, setSrc] = useState('')
   const [title, setTitle] = useState('')
+  const [loadFailed, setLoadFailed] = useState(false)
   const [pinned, setPinned] = useState(false)
   const [maximized, setMaximized] = useState(false)
   const [zoom, setZoom] = useState(1)
@@ -27,22 +28,64 @@ export function StandaloneImageViewer() {
   const [natural, setNatural] = useState<Size>({ width: 0, height: 0 })
   const [stageSize, setStageSize] = useState<Size>({ width: 1, height: 1 })
 
+  const applyPayload = useCallback(
+    (payload: { src: string; title: string; alwaysOnTop?: boolean } | null | undefined) => {
+      if (!payload?.src) return false
+      setSrc(payload.src)
+      setTitle(payload.title)
+      setPinned(Boolean(payload.alwaysOnTop))
+      setLoadFailed(false)
+      document.title = payload.title || t('preview')
+      return true
+    },
+    [t]
+  )
+
+  const requestPayload = useCallback(async () => {
+    const getter = window.imageCanvas?.viewerGetPayload
+    if (!getter) return false
+    try {
+      return applyPayload(await getter())
+    } catch {
+      return false
+    }
+  }, [applyPayload])
+
   useEffect(() => {
     let active = true
-    void window.imageCanvas
-      ?.viewerGetPayload?.()
-      .then((payload) => {
-        if (!active || !payload) return
-        setSrc(payload.src)
-        setTitle(payload.title)
-        setPinned(Boolean(payload.alwaysOnTop))
-        document.title = payload.title || t('preview')
-      })
-      .catch(() => {})
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let received = false
+
+    const unsubscribe = window.imageCanvas?.onViewerPayload?.((payload) => {
+      if (!active) return
+      if (applyPayload(payload)) received = true
+    })
+
+    const load = async () => {
+      if (await requestPayload()) {
+        received = true
+        return
+      }
+      if (!active || received) return
+      retryTimer = setTimeout(() => {
+        void (async () => {
+          if (!active || received) return
+          if (await requestPayload()) {
+            received = true
+            return
+          }
+          if (active && !received) setLoadFailed(true)
+        })()
+      }, 250)
+    }
+
+    void load()
     return () => {
       active = false
+      if (retryTimer) clearTimeout(retryTimer)
+      unsubscribe?.()
     }
-  }, [t])
+  }, [applyPayload, requestPayload])
 
   useEffect(() => {
     const el = stageRef.current
@@ -102,7 +145,14 @@ export function StandaloneImageViewer() {
   }, [natural, stageSize, resetView])
 
   const closeWindow = useCallback(() => {
-    void window.imageCanvas?.viewerClose?.()
+    const closeIpc = window.imageCanvas?.viewerClose
+    if (!closeIpc) {
+      window.close()
+      return
+    }
+    void closeIpc().catch(() => {
+      window.close()
+    })
   }, [])
 
   const togglePin = useCallback(() => {
@@ -141,11 +191,31 @@ export function StandaloneImageViewer() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [zoom, zoomAt, resetView, closeWindow])
 
-  const handleStageWheel = (event: WheelEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    const factor = Math.exp(-event.deltaY * 0.0016)
-    zoomAt(zoom * factor, { x: event.clientX, y: event.clientY }, false)
-  }
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const onWheel = (event: globalThis.WheelEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const factor = Math.exp(-event.deltaY * 0.0016)
+      setSmooth(false)
+      setZoom((prevZoom) => {
+        const clamped = clamp(prevZoom * factor, MIN_ZOOM, MAX_ZOOM)
+        if (Math.abs(clamped - prevZoom) < 0.0001) return prevZoom
+        const rect = el.getBoundingClientRect()
+        const cx = event.clientX - rect.left - rect.width / 2
+        const cy = event.clientY - rect.top - rect.height / 2
+        const ratio = clamped / prevZoom
+        setPan((prevPan) => ({
+          x: cx - (cx - prevPan.x) * ratio,
+          y: cy - (cy - prevPan.y) * ratio
+        }))
+        return clamped
+      })
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
 
   const handleStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
@@ -255,7 +325,6 @@ export function StandaloneImageViewer() {
         ref={stageRef}
         className={`image-viewer-stage${panning ? ' panning' : ''}`}
         data-testid="standalone-viewer-stage"
-        onWheel={handleStageWheel}
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}
@@ -273,7 +342,25 @@ export function StandaloneImageViewer() {
               const img = event.currentTarget
               setNatural({ width: img.naturalWidth || 0, height: img.naturalHeight || 0 })
             }}
+            onError={() => {
+              setSrc('')
+              setLoadFailed(true)
+            }}
           />
+        ) : loadFailed ? (
+          <div className="image-viewer-error">
+            <span className="muted">{t('errors.invalid_image')}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setLoadFailed(false)
+                void requestPayload().then((ok) => {
+                  if (!ok) setLoadFailed(true)
+                })
+              }}>
+              {t('refresh')}
+            </button>
+          </div>
         ) : (
           <span className="muted">{t('loading')}</span>
         )}

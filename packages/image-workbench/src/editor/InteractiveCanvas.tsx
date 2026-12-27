@@ -399,20 +399,26 @@ export function InteractiveCanvas({
         : `+${exp.top}/+${exp.right}/+${exp.bottom}/+${exp.left} · ${exp.targetWidth}×${exp.targetHeight}`
     return { left, right, top, bottom, label }
   })()
+  const wheelZoomRef = useRef<(e: globalThis.WheelEvent) => void>(() => {})
+  wheelZoomRef.current = (e) => {
+    if ((e.target as Element | null)?.closest('.pin-popover,.canvas-subbar,.canvas-flyout,.element-drawer')) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (!gesture.current) {
+      setSmoothCamera(false)
+      setCamera(transform.zoomAt(local(e), camera.zoom * Math.exp(-e.deltaY * 0.0015)))
+    }
+  }
+  useEffect(() => {
+    const el = viewport.current
+    if (!el) return
+    const onWheel = (e: globalThis.WheelEvent) => wheelZoomRef.current(e)
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
   return (
     <>
-      <div
-        className="canvas-viewport"
-        ref={viewport}
-        onWheel={(e) => {
-          if (
-            !gesture.current &&
-            !(e.target as Element).closest('.pin-popover,.canvas-subbar,.canvas-flyout,.element-drawer')
-          ) {
-            setSmoothCamera(false)
-            setCamera(transform.zoomAt(local(e), camera.zoom * Math.exp(-e.deltaY * 0.0015)))
-          }
-        }}>
+      <div className="canvas-viewport" ref={viewport}>
         <div
           className={`gesture-area${showElementDrawer ? ' drawer-stage-squeezed' : ''}`}
           aria-label={t('canvas')}

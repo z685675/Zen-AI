@@ -79,6 +79,54 @@ function extractFirstAudioApiKey(rawKey?: string): string {
   }
   return ''
 }
+function normalizeLocalFileUrl(url: string): string {
+  const base = url.split('#')[0].split('?')[0]
+  if (process.platform === 'win32') {
+    return base.replace(/^file:\/\/\/([a-z]):/i, (_, drive: string) => `file:///${drive.toUpperCase()}:`)
+  }
+  return base
+}
+
+function validateViewerImageDataUrl(src: string): string {
+  if (typeof src !== 'string' || src.length > MAX_VIEWER_DATA_URL_CHARS) {
+    throw new Error('invalid_image')
+  }
+  try {
+    decodeImage(src)
+    return src
+  } catch {
+    // Allow local raster reference images whose filename extension/MIME disagrees
+    // with actual raster magic bytes (e.g. WeChat .jpg actually encoded as WebP/PNG),
+    // while still strictly rejecting remote URLs, SVG, HTML, or malformed data URLs.
+    const match = /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(src)
+    if (!match) throw new Error('invalid_image')
+    const compact = match[1].replace(/\s+/g, '')
+    const bytes = Buffer.from(compact, 'base64')
+    if (!bytes.length || bytes.length > 24 * 1024 * 1024) throw new Error('invalid_image')
+    let actualMime: string | undefined
+    if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+      actualMime = 'image/png'
+    } else if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      actualMime = 'image/jpeg'
+    } else if (
+      bytes.length >= 12 &&
+      bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      actualMime = 'image/webp'
+    } else if (
+      bytes.length >= 6 &&
+      (bytes.subarray(0, 6).toString('ascii') === 'GIF87a' || bytes.subarray(0, 6).toString('ascii') === 'GIF89a')
+    ) {
+      actualMime = 'image/gif'
+    } else if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+      actualMime = 'image/bmp'
+    }
+    if (!actualMime) throw new Error('invalid_image')
+    return `data:${actualMime};base64,${bytes.toString('base64')}`
+  }
+}
+
 function canvasAppearance(input: ImageCanvasAppearance = {}): Required<ImageCanvasAppearance> {
   return {
     theme: input.theme === 'dark' ? 'dark' : 'light',
@@ -120,16 +168,51 @@ export class ImageCanvasService {
     return this.apiRequest(input, init)
   }
 
+  private isAuthorizedPageUrl(rawUrl?: string): boolean {
+    if (!rawUrl) return false
+    const actual = normalizeLocalFileUrl(rawUrl)
+    const expected = normalizeLocalFileUrl(pathToFileURL(this.page).href)
+    if (actual === expected) return true
+    // Packaged apps may unpack resources/image-workbench into app.asar.unpacked.
+    return actual.replace('/app.asar.unpacked/', '/app.asar/') === expected.replace('/app.asar.unpacked/', '/app.asar/')
+  }
+
+  private isAuthorizedLocalAssetUrl(rawUrl: string): boolean {
+    const actual = normalizeLocalFileUrl(rawUrl).replace('/app.asar.unpacked/', '/app.asar/')
+    const expectedDir = normalizeLocalFileUrl(pathToFileURL(join(this.page, '..')).href).replace(
+      '/app.asar.unpacked/',
+      '/app.asar/'
+    )
+    return actual.startsWith(expectedDir + '/')
+  }
+
   constructor(private readonly window: BrowserWindow) {
     const authorized = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
       this.view &&
       event.sender === this.view.webContents &&
       event.senderFrame === event.sender.mainFrame &&
-      event.senderFrame?.url.split('#')[0] === pathToFileURL(this.page).href
-    const authorizedViewer = (event: Electron.IpcMainInvokeEvent) =>
-      this.viewerWindows.has(event.sender.id) &&
-      event.senderFrame === event.sender.mainFrame &&
-      event.senderFrame?.url.split('#')[0] === pathToFileURL(this.page).href
+      this.isAuthorizedPageUrl(event.senderFrame?.url)
+    const authorizedViewer = (event: Electron.IpcMainInvokeEvent) => {
+      const entry = this.viewerWindows.get(event.sender.id)
+      const ok = Boolean(
+        entry &&
+          !entry.window.isDestroyed() &&
+          event.sender === entry.window.webContents &&
+          event.senderFrame === event.sender.mainFrame &&
+          this.isAuthorizedPageUrl(event.senderFrame?.url)
+      )
+      if (!ok) {
+        logger.warn('Rejected floating image viewer IPC', {
+          senderId: event.sender.id,
+          knownViewer: Boolean(entry),
+          sameContents: Boolean(entry && event.sender === entry.window.webContents),
+          sameMainFrame: event.senderFrame === event.sender.mainFrame,
+          frameUrl: event.senderFrame?.url?.split('#')[0],
+          expectedUrl: pathToFileURL(this.page).href
+        })
+      }
+      return ok
+    }
     const handle = (channel: string, handler: (input: any) => unknown) => {
       ipcMain.removeHandler(channel)
       ipcMain.handle(channel, (event, input) => {
@@ -496,7 +579,7 @@ export class ImageCanvasService {
       throw new Error('invalid_image')
     }
     // Strict data-URL raster validation (rejects http/https/file/svg/malformed payloads)
-    decodeImage(input.src)
+    const normalizedSrc = validateViewerImageDataUrl(input.src)
     const title =
       typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 120) : 'Preview'
 
@@ -524,7 +607,7 @@ export class ImageCanvasService {
     let imgW = 860
     let imgH = 660
     try {
-      const size = nativeImage?.createFromDataURL?.(input.src)?.getSize?.()
+      const size = nativeImage?.createFromDataURL?.(normalizedSrc)?.getSize?.()
       if (size && size.width > 0 && size.height > 0) {
         imgW = size.width
         imgH = size.height
@@ -571,14 +654,28 @@ export class ImageCanvasService {
     })
 
     const wcId = viewer.webContents.id
+    const payload: ImageViewerPayload = { src: normalizedSrc, title, alwaysOnTop: false }
     this.viewerWindows.set(wcId, {
       window: viewer,
-      payload: { src: input.src, title, alwaysOnTop: false }
+      payload
     })
+
+    const pushPayload = () => {
+      const entry = this.viewerWindows.get(wcId)
+      if (!entry || entry.window.isDestroyed() || entry.window.webContents.isDestroyed()) return
+      entry.window.webContents.send(channels.viewerPayload, entry.payload)
+    }
 
     viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     viewer.webContents.on('will-navigate', (event) => event.preventDefault())
     viewer.webContents.on('will-redirect', (event) => event.preventDefault())
+    viewer.webContents.on('preload-error', (_event, preloadPath, error) => {
+      logger.error('Floating image viewer preload failed', { preloadPath, error: error?.message ?? String(error) })
+    })
+    viewer.webContents.on('did-fail-load', (_event, code, desc) => {
+      logger.warn('Floating image viewer failed to load', { code, desc })
+    })
+    viewer.webContents.on('did-finish-load', pushPayload)
     viewer.once('ready-to-show', () => {
       if (!viewer.isDestroyed()) viewer.show()
     })
@@ -595,6 +692,7 @@ export class ImageCanvasService {
         os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'mac' : 'linux'
       }).toString()
     })
+    pushPayload()
     if (!viewer.isDestroyed() && !viewer.isVisible?.()) {
       viewer.show()
     }
@@ -807,7 +905,6 @@ export class ImageCanvasService {
       this.sync(input.providers)
       this.store()
       const isolated = session.fromPartition('persist:zen-image-canvas')
-      const expectedPageUrl = pathToFileURL(this.page).href
       const isAuthorizedCanvasAudioContents = (webContents: Electron.WebContents | null | undefined) =>
         Boolean(
           webContents &&
@@ -817,12 +914,12 @@ export class ImageCanvasService {
             this.viewVisible &&
             !this.closing &&
             Date.now() <= this.audioGrantExpiresAt &&
-            webContents.mainFrame?.url.split('#')[0] === expectedPageUrl
+            this.isAuthorizedPageUrl(webContents.mainFrame?.url)
         )
       // Strengthened S1 dual permission handlers (Electron 40.8.0):
       // 1) setPermissionRequestHandler inspects details.mediaTypes === ['audio'], isMainFrame !== false, exact local URL
       isolated.setPermissionRequestHandler((webContents, permission, callback, details) => {
-        const reqUrl = typeof details?.requestingUrl === 'string' ? details.requestingUrl.split('#')[0] : ''
+        const reqUrl = typeof details?.requestingUrl === 'string' ? details.requestingUrl : ''
         const isMainFrame = (details as { isMainFrame?: unknown } | undefined)?.isMainFrame
         const mediaTypes = (details as { mediaTypes?: unknown } | undefined)?.mediaTypes
         const audioOnly =
@@ -831,7 +928,7 @@ export class ImageCanvasService {
           permission === 'media' &&
           audioOnly &&
           isMainFrame !== false &&
-          reqUrl === expectedPageUrl &&
+          this.isAuthorizedPageUrl(reqUrl) &&
           isAuthorizedCanvasAudioContents(webContents)
         callback(allowed)
       })
@@ -851,7 +948,7 @@ export class ImageCanvasService {
       })
       // The page has no reason to access the network. Generation goes through main.
       isolated.webRequest.onBeforeRequest((details, callback) => {
-        const local = details.url.startsWith(pathToFileURL(join(this.page, '..')).href + '/')
+        const local = this.isAuthorizedLocalAssetUrl(details.url)
         callback({ cancel: !local && !/^(?:data|blob):/.test(details.url) })
       })
       const view = new WebContentsView({

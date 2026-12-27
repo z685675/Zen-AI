@@ -17,6 +17,7 @@ import { blobToDataUrl } from './browserImages'
 import { downloadSize } from './DownloadProgress'
 import { emptyVideoDraft, type VideoDraft } from './draft'
 import { DraftHistoryItem } from './DraftHistoryItem'
+import { ImageViewerModal } from './ImageViewerModal'
 import { PromptEditorModal } from './PromptEditorModal'
 import { useDraftHistory, useWorkbenchFlush } from './useDraftHistory'
 import { usePromptEnhancement } from './usePromptEnhancement'
@@ -104,6 +105,22 @@ export function VideoWorkbench({
   const [historyOpen, setHistoryOpen] = useState(false)
   const [selected, setSelected] = useState('')
   const [promptEditorOpen, setPromptEditorOpen] = useState(false)
+  const [imagePreview, setImagePreview] = useState<{ src: string; alt: string }>()
+  const openImagePreview = useCallback(
+    (target: { src: string; alt: string }) => {
+      if (window.imageCanvas?.openImageViewer) {
+        void window.imageCanvas
+          .openImageViewer({ src: target.src, title: target.alt || t('preview') })
+          .then((opened) => {
+            if (!opened) setImagePreview(target)
+          })
+          .catch(() => setImagePreview(target))
+        return
+      }
+      setImagePreview(target)
+    },
+    [t]
+  )
   const [viewingPrompt, setViewingPrompt] = useState<VideoTask | null>(null)
   const [promptCopied, setPromptCopied] = useState(false)
   const [error, setError] = useState('')
@@ -854,7 +871,19 @@ export function VideoWorkbench({
                 }}>
                 {firstFrame ? (
                   <>
-                    <img src={firstFrame} alt={t(needsFrame ? 'video.requiredFrame' : 'video.firstFrame')} />
+                    <button
+                      type="button"
+                      className="video-frame-preview"
+                      aria-label={t('preview')}
+                      title={t('preview')}
+                      onClick={() =>
+                        openImagePreview({
+                          src: firstFrame,
+                          alt: t(needsFrame ? 'video.requiredFrame' : 'video.firstFrame')
+                        })
+                      }>
+                      <img src={firstFrame} alt={t(needsFrame ? 'video.requiredFrame' : 'video.firstFrame')} />
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -1123,6 +1152,9 @@ export function VideoWorkbench({
           onCopy={() => void copyPrompt(viewingPrompt.id)}
           onClose={() => setViewingPrompt(null)}
         />
+      )}
+      {imagePreview && (
+        <ImageViewerModal src={imagePreview.src} alt={imagePreview.alt} onClose={() => setImagePreview(undefined)} />
       )}
     </div>
   )

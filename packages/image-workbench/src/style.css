@@ -1072,6 +1072,14 @@ textarea.prompt-just-enhanced {
   .preview {
     min-height: 240px;
   }
+  .result-gallery {
+    flex: none;
+  }
+  .gallery-stage {
+    flex: none;
+    height: 320px;
+    min-height: 240px;
+  }
   .empty-preview {
     padding: 15px;
   }
@@ -1171,10 +1179,11 @@ textarea.prompt-just-enhanced {
   overflow: auto;
 }
 .result-gallery {
-  flex-shrink: 0;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   gap: 12px;
   border: 0;
   border-radius: var(--zen-radius-lg);
@@ -1186,6 +1195,7 @@ textarea.prompt-just-enhanced {
 }
 .gallery-thumbnails {
   display: flex;
+  flex-shrink: 0;
   gap: 8px;
   min-width: 0;
   overflow-x: auto;
@@ -1232,6 +1242,7 @@ textarea.prompt-just-enhanced {
 }
 .gallery-toolbar {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -1265,10 +1276,11 @@ textarea.prompt-just-enhanced {
   font-variant-numeric: tabular-nums;
 }
 .gallery-stage {
+  position: relative;
   display: grid;
   place-items: center;
-  height: clamp(160px, calc(100dvh - 370px), 640px);
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: clamp(220px, calc(100dvh - 390px), 480px);
   min-width: 0;
   border-radius: 10px;
   background: var(--soft);

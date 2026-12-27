@@ -424,6 +424,7 @@ export type ImageCanvasBridge = {
   copyPrompt: (id: string) => Promise<void>
   openImageViewer?: (input: ImageViewerOpenInput) => Promise<boolean>
   viewerGetPayload?: () => Promise<ImageViewerPayload | null>
+  onViewerPayload?: (callback: (payload: ImageViewerPayload) => void) => () => void
   viewerSetAlwaysOnTop?: (pinned: boolean) => Promise<boolean>
   viewerToggleMaximize?: () => Promise<boolean>
   viewerClose?: () => Promise<void>
@@ -477,6 +478,7 @@ export const imageCanvasChannels = {
   copyPrompt: 'image-canvas:copy-prompt',
   openImageViewer: 'image-canvas:open-image-viewer',
   viewerGetPayload: 'image-canvas:viewer-get-payload',
+  viewerPayload: 'image-canvas:viewer-payload',
   viewerSetAlwaysOnTop: 'image-canvas:viewer-set-always-on-top',
   viewerToggleMaximize: 'image-canvas:viewer-toggle-maximize',
   viewerClose: 'image-canvas:viewer-close',

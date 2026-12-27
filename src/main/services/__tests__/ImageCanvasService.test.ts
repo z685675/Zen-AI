@@ -618,10 +618,40 @@ describe('bundled canvas isolation', () => {
     // Viewer can read its own payload, toggle alwaysOnTop & maximize; workbench view cannot spoof viewer IPC
     expect(() => getPayload(canvasSender)).toThrow('invalid_canvas_sender')
     expect(getPayload(viewerSender)).toEqual({ src: validPng, title: '参考图 1', alwaysOnTop: false })
+    expect(viewerWin.webContents.send).toHaveBeenCalledWith(channels.viewerPayload, {
+      src: validPng,
+      title: '参考图 1',
+      alwaysOnTop: false
+    })
+
+    // Windows drive-letter casing & app.asar.unpacked equivalence must still authorize viewer IPC
+    const originalUrl = viewerWin.webContents.mainFrame.url
+    if (process.platform === 'win32') {
+      viewerWin.webContents.mainFrame.url = originalUrl.replace(
+        /^file:\/\/\/([a-z]):/i,
+        (_, drive: string) => `file:///${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}:`
+      )
+      expect(getPayload(viewerSender)).toEqual({ src: validPng, title: '参考图 1', alwaysOnTop: false })
+    }
+    viewerWin.webContents.mainFrame.url = originalUrl.replace('/resources/', '/app.asar.unpacked/resources/')
+    // Only app.asar <-> app.asar.unpacked equivalence is allowed; arbitrary path injection still rejected
+    expect(() => getPayload(viewerSender)).toThrow('invalid_canvas_sender')
+    viewerWin.webContents.mainFrame.url = originalUrl
+
     expect(setPin(viewerSender, true)).toBe(true)
     expect(viewerWin.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating')
     expect(toggleMax(viewerSender)).toBe(true)
     expect(viewerWin.maximize).toHaveBeenCalledOnce()
+
+    // Local raster reference image with mismatched extension/MIME (e.g. PNG bytes labelled as image/jpeg) is normalized safely
+    const pngBase64 = validPng.slice('data:image/png;base64,'.length)
+    expect(await openViewer(canvasSender, { src: `data:image/jpeg;base64,${pngBase64}`, title: '参考图 2' })).toBe(true)
+    const viewerWin2 = mocks.viewerWindows[1]
+    expect(getPayload({ sender: viewerWin2.webContents, senderFrame: viewerWin2.webContents.mainFrame })).toEqual({
+      src: validPng,
+      title: '参考图 2',
+      alwaysOnTop: false
+    })
 
     // Appearance sync propagates to open floating viewer windows
     service.setAppearance({ theme: 'light', themePreset: 'zen-paper', language: 'en-US' })
@@ -633,5 +663,6 @@ describe('bundled canvas isolation', () => {
     // Closing the main window cleans up all open floating viewer windows
     onMainClosed?.()
     expect(viewerWin.close).toHaveBeenCalledOnce()
+    expect(viewerWin2.close).toHaveBeenCalledOnce()
   })
 })

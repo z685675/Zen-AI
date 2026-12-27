@@ -130,11 +130,32 @@
   font-size: 12px;
   text-align: center;
 }
+.video-drop .video-frame-preview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  cursor: zoom-in;
+  border-radius: 6px;
+}
+.video-drop .video-frame-preview:hover {
+  background: transparent;
+  box-shadow: 0 0 0 2px var(--accent);
+}
 .video-drop img {
   width: min(88px, 50%);
   height: 64px;
   object-fit: contain;
   border-radius: 6px;
+}
+.video-drop .video-frame-preview img {
+  width: 88px;
+  height: 64px;
 }
 .video-options {
   min-width: 0;

@@ -1,7 +1,8 @@
 import {
   type ImageCanvasAppearance,
   type ImageCanvasBridge,
-  imageCanvasChannels as channels
+  imageCanvasChannels as channels,
+  type ImageViewerPayload
 } from '@shared/config/imageCanvas'
 import { type VideoBridge, videoChannels } from '@shared/config/videoGeneration'
 import type { AudioStreamClientEvent } from '@shared/managedAudio'
@@ -49,6 +50,11 @@ const bridge: ImageCanvasBridge = {
   copyPrompt: (id) => ipcRenderer.invoke(channels.copyPrompt, id),
   openImageViewer: (input) => ipcRenderer.invoke(channels.openImageViewer, input),
   viewerGetPayload: () => ipcRenderer.invoke(channels.viewerGetPayload),
+  onViewerPayload: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: ImageViewerPayload) => callback(payload)
+    ipcRenderer.on(channels.viewerPayload, listener)
+    return () => ipcRenderer.removeListener(channels.viewerPayload, listener)
+  },
   viewerSetAlwaysOnTop: (pinned) => ipcRenderer.invoke(channels.viewerSetAlwaysOnTop, pinned),
   viewerToggleMaximize: () => ipcRenderer.invoke(channels.viewerToggleMaximize),
   viewerClose: () => ipcRenderer.invoke(channels.viewerClose),
