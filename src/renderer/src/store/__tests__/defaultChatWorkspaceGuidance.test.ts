@@ -46,3 +46,22 @@ describe('default chat workspace handoff guidance migration (230)', () => {
     expect(state.assistants.assistants[0].prompt).toBe('My custom built-in prompt')
   })
 })
+
+it('migrates only an exact built-in prompt, never a custom prefix, blank or other role', async () => {
+  const { V232_SYSTEM_PROMPT: old, migrateDefaultPrompt233 } = await import('../migrations/defaultPrompt233')
+  const data = {
+    assistants: {
+      defaultAssistant: { prompt: old },
+      assistants: [
+        { id: 'default', prompt: old + ' ' },
+        { id: 'default', prompt: '' },
+        { id: 'custom', prompt: old },
+        { id: 'default', prompt: old }
+      ]
+    }
+  }
+  migrateDefaultPrompt233(data)
+  expect(data.assistants.defaultAssistant.prompt).toBe(DEFAULT_AI_CHAT_SYSTEM_PROMPT)
+  expect(data.assistants.assistants.map((a) => a.prompt)).toEqual([old + ' ', '', old, DEFAULT_AI_CHAT_SYSTEM_PROMPT])
+  expect(DEFAULT_AI_CHAT_SYSTEM_PROMPT.split(/\s+/).length).toBeLessThanOrEqual(150)
+})

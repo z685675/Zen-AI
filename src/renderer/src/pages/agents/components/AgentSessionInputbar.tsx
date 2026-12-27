@@ -638,7 +638,7 @@ const AgentSessionInputbarInner: FC<InnerProps> = ({
       } else {
         // Wait for persistence/queue admission, not for model completion. This
         // closes the small gap before the normal pipeline marks the task busy.
-        await dispatch(dispatchSendMessage(userMessage, userMessageBlocks, assistant, sessionTopicId, context))
+        await dispatch(dispatchSendMessage(userMessage, userMessageBlocks, assistant, sessionTopicId, context, text))
       }
 
       // Emit event to trigger scroll to bottom in AgentSessionMessages

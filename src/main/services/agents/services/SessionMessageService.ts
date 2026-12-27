@@ -28,6 +28,7 @@ import { BaseService } from '../BaseService'
 import { sessionMessagesTable, sessionsTable } from '../database/schema'
 import { agentMessageRepository } from '../database/sessionMessageRepository'
 import type { AgentStream, AgentStreamEvent } from '../interfaces/AgentStreamInterface'
+import { attachReferences, type consumeReferenceTicket, releaseReferences } from '../referenceGrants'
 import { admitRoot } from '../turnContext'
 import { broadcastAgentActionRequired } from './agentIpc'
 import {
@@ -91,6 +92,7 @@ type SessionMirrorResult = {
 }
 
 export type CreateMessageOptions = {
+  referenceInput?: ReturnType<typeof consumeReferenceTicket>
   diagnosticId?: string
   /** When true, persist user+assistant messages to DB on stream complete. Use for headless callers (channels, scheduler) where no UI handles persistence. */
   persist?: boolean
@@ -421,10 +423,16 @@ export class SessionMessageService extends BaseService {
       }
       assertCurrent(turn.stamp)
       await options?.onAdmitted?.(session.model)
+      attachReferences(turn.rootTaskId, options?.referenceInput)
       const result = await this.startSessionMessageStream(session, messageData, abortController, turn, options)
-      void result.completion.then(release, release)
+      const finish = () => {
+        releaseReferences(turn.rootTaskId)
+        release()
+      }
+      void result.completion.then(finish, finish)
       return result
     } catch (error) {
+      releaseReferences(turn.rootTaskId)
       release()
       throw error
     }

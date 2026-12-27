@@ -325,6 +325,12 @@ describe('OpenCode isolated model config', () => {
     })
     expect(result.providers['zen-selected'].models['future-model'].capabilities.input).not.toContain('pdf')
     expect(result.agents.title.disabled).toBe(true)
+    expect(result.agents.build).not.toHaveProperty('system')
+    expect(result.agents.plan).not.toHaveProperty('system')
+    expect(result.plugins).toEqual(
+      expect.arrayContaining(['-opencode.tool.session-search', '-opencode.tool.cross-session'])
+    )
+    expect(evaluate(result.permissions, 'opencode_session_search')).toBe('deny')
     expect(result.plugins).toContain('-opencode.browser')
     expect(result.providers['zen-selected'].headers.Originator).toBe('zenai_opencode')
   })

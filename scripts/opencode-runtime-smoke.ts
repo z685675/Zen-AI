@@ -1,6 +1,6 @@
 // Real pinned runtime and product gateway, using generated files and loopback services only.
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { registerModelCapabilities } from '../packages/shared/modelCapabilities'
 import { listenOnLoopback } from '../packages/shared/utils/loopbackServer'
 import { authorizeNativeFileChange } from '../src/main/mcpServers/assistantFileSafety'
+import { registerPreview } from '../src/main/services/agents/imagePreviews'
 import { applyAutomationProfile, LIGHTWEIGHT_TOOLS } from '../src/main/services/agents/services/automation/profile'
 import { openCodeCompactionFailure } from '../src/main/services/agents/services/opencode/compactionGuard'
 import {
@@ -20,6 +21,7 @@ import { prepareOpenCodeInput } from '../src/main/services/agents/services/openc
 import { LOOP_SUMMARY_AGENT, OpenCodeLoopRecovery } from '../src/main/services/agents/services/opencode/loopRecovery'
 import { newOpenCodeMessageId } from '../src/main/services/agents/services/opencode/turnInput'
 import { getOpenCodeTempDirectory } from '../src/main/services/agents/services/opencode/workspace'
+import { bindNativeMessage, type TurnContext } from '../src/main/services/agents/turnContext'
 import { smokeGateway } from './opencode-smoke-support'
 import {
   executionTerminal,
@@ -30,6 +32,8 @@ import {
 } from './opencode-smoke-support'
 
 const scenarios = [
+  '--preview',
+  '--preview-direct',
   '--lightweight',
   '--permissions',
   '--plan',
@@ -101,6 +105,15 @@ async function main() {
   const toolBinDir = path.join(root, 'tools')
   const signal = AbortSignal.timeout(120_000)
   const modelId = mode === '--reasoning' ? 'gpt-smoke' : 'zen-smoke'
+  const preview = mode?.startsWith('--preview')
+  let previewTurn: TurnContext | undefined
+  const jpeg = preview
+    ? await (await import('sharp'))
+        .default({ create: { width: 22, height: 19, channels: 3, background: 'blue' } })
+        .jpeg({ quality: 78 })
+        .toBuffer()
+    : Buffer.alloc(0)
+  const previewDir = path.join(root, 'preview-fixture')
   const runIsReadOnly = mode === '--plan' || mode === '--context-recovery'
   let session = {
     id: 'zen-local-smoke',
@@ -132,6 +145,7 @@ async function main() {
   let port = 0
   let gateway: Awaited<ReturnType<typeof smokeGateway>> | undefined
   let runtime: Awaited<ReturnType<typeof startSmokeRuntime>> | undefined
+  let steerPreview: (() => Promise<void>) | undefined
   const mock = createServer(async (req, res) => {
     try {
       if (req.url === '/raw-paper.pdf') {
@@ -166,7 +180,7 @@ async function main() {
               ? {
                   tools: (mode === '--lightweight'
                     ? LIGHTWEIGHT_TOOLS
-                    : !mode && mcp === 'assistant'
+                    : (!mode || preview) && mcp === 'assistant'
                       ? ['ping', 'slow_read', ...productTools]
                       : ['ping']
                   ).map((name) => ({
@@ -183,6 +197,31 @@ async function main() {
               : await (async () => {
                   assert.equal(payload.method, 'tools/call')
                   mcpCalls.push(mcp + ':' + payload.params.name)
+                  if (preview) {
+                    const name = payload.params.name
+                    const previewId =
+                      name === 'ping'
+                        ? undefined
+                        : await registerPreview(
+                            previewDir,
+                            previewTurn!,
+                            { taskId: 'fixture', path: 'demo.png', model: modelId, width: 22, height: 19, tool: name },
+                            jpeg,
+                            jpeg
+                          )
+                    return {
+                      content: [
+                        {
+                          type: 'text',
+                          text: JSON.stringify({
+                            status: 'completed',
+                            preview_meta: previewId ? { kind: 'zen_generated_preview', previewId } : undefined
+                          })
+                        },
+                        { type: 'image', mimeType: 'image/jpeg', data: jpeg.toString('base64') }
+                      ]
+                    }
+                  }
                   if (payload.params.name === 'slow_read') await delay(500)
                   gateway?.observeExecutionArguments(
                     'mcp__' + mcp + '__' + payload.params.name,
@@ -262,6 +301,17 @@ async function main() {
         task: req.headers['x-zen-task-id'] as string | undefined,
         originator: req.headers.originator as string | undefined
       })
+      if (preview && requestAudits.length === 2) {
+        res
+          .writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' })
+          .end(JSON.stringify({ error: { message: 'retry fixture' } }))
+        return
+      }
+      if (preview && steerPreview && input?.includes('SAME_ROOT_STEER')) {
+        const send = steerPreview
+        steerPreview = undefined
+        await send()
+      }
       if (input?.includes('WAIT_FOR_CANCEL')) {
         cancelStarted.resolve()
         res.writeHead(200, { 'Content-Type': 'text/event-stream' }).flushHeaders()
@@ -287,7 +337,18 @@ async function main() {
         function: { name, arguments: JSON.stringify(args) }
       })
       let calls: ReturnType<typeof tool>[] | undefined
-      if (summary) {
+      if (preview && input?.includes('PREVIEW_FIRST') && requestAudits.length === 1) {
+        calls =
+          mode === '--preview-direct'
+            ? [tool('mcp__assistant__generate_image', { value: 'one' })]
+            : [
+                tool('execute', {
+                  code: ['generate_image', 'ping', 'edit_image']
+                    .map((name) => 'console.log(await tools.mcp__assistant_.' + name + '({value:"image"}))')
+                    .join('\n')
+                })
+              ]
+      } else if (summary) {
         // OpenCode can keep tool definitions in the cacheable summary prefix.
       } else if (plain.includes('INVALID_LOOP_SENTINEL') && !plain.includes('No further tool use is available')) {
         calls = plain.includes(evidence) ? [tool('webfetch', {})] : [tool('read', { path: evidenceFile })]
@@ -385,7 +446,7 @@ async function main() {
         JSON.stringify(untrustedMarker) +
         ', "unexpected"); export default {}'
     )
-    if (mode === '--capacity')
+    if (mode === '--capacity' || preview)
       registerModelCapabilities('local', modelId, {
         context_length: 1_000_000,
         max_input_tokens: 900_000,
@@ -419,6 +480,7 @@ async function main() {
       inputDirectory,
       api: { host: '127.0.0.1', port, apiKey: 'fixture-application-secret' }
     })
+    if (mode === '--preview-direct') Object.assign(config.mcp!.servers.mcp__assistant_, { codemode: false })
     const provider = config.providers[OPENCODE_PROVIDER_ID]
     if (mode === '--completion-guard')
       config.plugins.push({
@@ -432,20 +494,23 @@ async function main() {
       (_id, event, details) => diagnostics.push({ event, details }),
       session.id,
       modelId,
-      true
+      true,
+      preview ? previewDir : undefined
     )
     runtime = await startSmokeRuntime({
       root,
       workspace,
       resources,
-      config: gateway.wire,
+      config: structuredClone(gateway.wire),
+      previewBridge: gateway.previewBridge,
       signal,
       toolBinDir,
       temporaryDirectory,
       fileBridge: { url: 'http://127.0.0.1:' + port + '/file-changes', token: 'local-file-token' },
       environment: { ZEN_FILE_CHANGES_AUTH: 'fake-file-auth', ZEN_FILE_CHANGES_TOKEN: 'fake-file-token' }
     })
-    const { client, address } = runtime
+    const { address } = runtime
+    let client = runtime.client
     assert.equal((await fetch(address + '/api/info', { signal })).status, 401)
     await assert.rejects(
       client.request('/api/zen-smoke-unknown', 'GET', undefined, signal),
@@ -472,7 +537,12 @@ async function main() {
         permission?: 'once' | 'always' | 'reject'
       } = {}
     ) => {
-      const handle = gateway!.open()
+      const previewMessage = newOpenCodeMessageId()
+      if (preview) {
+        if (prompt !== 'SAME_ROOT_STEER') previewTurn = gateway!.newTurn()
+        bindNativeMessage(previewTurn!, id, previewMessage)
+      }
+      const handle = gateway!.open(previewTurn)
       const task = 'local-smoke-' + ++operation
       gateway!.setOperation(task)
       const balance = () => [...ledger.values()].reduce((sum, x) => sum + x, 0)
@@ -484,7 +554,20 @@ async function main() {
       const result = await observeTurn(
         client,
         id,
-        () => smokePrompt(client, id, prompt, signal),
+        () =>
+          preview
+            ? client.prompt(
+                id,
+                {
+                  id: previewMessage,
+                  text: prompt,
+                  ...(prompt === 'PREVIEW_USER'
+                    ? { files: [{ uri: 'data:image/jpeg;base64,' + jpeg.toString('base64') }] }
+                    : {})
+                },
+                signal
+              )
+            : smokePrompt(client, id, prompt, signal),
         signal,
         async (event) => {
           if (event.type === 'permission.asked') {
@@ -558,7 +641,70 @@ async function main() {
       })
     const id = await create('OpenCode ' + (mode ?? 'build') + ' smoke')
 
-    if (mode === '--lightweight' || mode === '--plan') {
+    if (preview) {
+      const first = await turn(id, 'PREVIEW_FIRST')
+      const count = (wire: unknown) => JSON.stringify(wire).split(jpeg.toString('base64')).length - 1
+      const mixed = mode === '--preview'
+      steerPreview = async () => {
+        const steerId = newOpenCodeMessageId()
+        bindNativeMessage(previewTurn!, id, steerId)
+        await client.prompt(
+          id,
+          { id: steerId, text: 'PREVIEW_STEERED', metadata: { zenSteered: true }, delivery: 'steer', resume: false },
+          signal
+        )
+      }
+      const retained = await turn(id, 'SAME_ROOT_STEER')
+      line('PREVIEW steer ' + JSON.stringify(retained.audits.map((a) => count(a.body))))
+      assert(!steerPreview)
+      assert(retained.audits.every((a) => count(a.body) === (mixed ? 3 : 1)))
+      await runtime.stop()
+      runtime = await startSmokeRuntime({
+        root,
+        workspace,
+        resources,
+        config: structuredClone(gateway.wire),
+        signal,
+        toolBinDir,
+        temporaryDirectory,
+        previewBridge: gateway.previewBridge
+      })
+      client = runtime.client
+      line('PREVIEW restarted')
+      assert.equal(count(retained.audits[0].body), mixed ? 3 : 1)
+      const second = await turn(id, 'PREVIEW_NEXT')
+      const user = await turn(id, 'PREVIEW_USER')
+      const stats = [first.audits.map((a) => count(a.body)), count(second.audits[0].body), count(user.audits[0].body)]
+      line('PREVIEW ' + JSON.stringify({ stats, mcpCalls, tools: first.audits[0].tools }))
+      const history = JSON.stringify(await client.messages(id, signal))
+      line('PREVIEW history tags ' + (history.match(/zen-preview-/g) ?? []).length)
+      assert.deepEqual(stats, [[0, mixed ? 3 : 1, mixed ? 3 : 1], mixed ? 1 : 0, mixed ? 2 : 1])
+      assert(history.includes('zen-preview-') && history.includes(jpeg.toString('base64')))
+      assert.equal(mcpCalls.length, mixed ? 3 : 1)
+      await rename(previewDir, previewDir + '-unavailable')
+      const fallback = await turn(id, 'PREVIEW_INDEX_UNAVAILABLE')
+      assert.equal(count(fallback.audits[0].body), mixed ? 4 : 2)
+      await rename(previewDir + '-unavailable', previewDir)
+      const branch = await client.fork(id, undefined, signal)
+      const forked = await turn(branch.id, 'PREVIEW_FORK')
+      assert.equal(count(forked.audits[0].body), mixed ? 4 : 2)
+      const start = requestAudits.length
+      gateway.open(previewTurn)
+      const compacted = await compact(branch.id)
+      await gateway.finishTurn()
+      assert(compacted.events.some((e) => e.type === 'session.compaction.ended'))
+      const summaries = requestAudits.slice(start)
+      assert(summaries.length && summaries.every((a) => a.summary && count(a.body) === 0))
+      const afterCompact = JSON.stringify(await client.messages(branch.id, signal))
+      assert(afterCompact.includes('zen-preview-') && afterCompact.includes(jpeg.toString('base64')))
+      line(
+        'PREVIEW missing-index and fork retained ' +
+          count(forked.audits[0].body) +
+          '; text-only summary, history intact'
+      )
+      assert(JSON.stringify(await client.messages(id, signal)).includes('PREVIEW_STEERED'))
+      line('PASS preview retained same-root retry, steer, restart, user, branch, compact and native history')
+    } else if (mode === '--lightweight' || mode === '--plan') {
       const readOnly = mode === '--plan'
       const inventory = readOnly
         ? ['glob', 'grep', 'question', 'read']

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 
 import { Plugin } from '@opencode/plugin'
@@ -86,7 +87,7 @@ export default Plugin.define({
       const allowed = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA|LANG|LC_ALL|LC_CTYPE|TEMP|TMP|TMPDIR|SHELL|USER|LOGNAME|TZ|TERM|CI|NO_COLOR|GIT_TERMINAL_PROMPT|GIT_EDITOR|GIT_PAGER|PAGER|PYTHONUTF8|PYTHONIOENCODING|DEBIAN_FRONTEND|GCM_INTERACTIVE|EDITOR|VISUAL|GIT_SEQUENCE_EDITOR|PIP_NO_INPUT|YARN_ENABLE_IMMUTABLE_INSTALLS|npm_config_yes)$/i
       invocation.env = Object.fromEntries(Object.entries(invocation.env).filter(([key]) => allowed.test(key)))
     })
-    const { mode, subagentConcurrency, subagentTurnLimit, fileBridge } = ctx.options
+    const { mode, subagentConcurrency, subagentTurnLimit, fileBridge, previewBridge } = ctx.options
     const turns = new Map()
     const subagentCalls = new Map()
     const pendingFiles = new Map()
@@ -98,6 +99,7 @@ export default Plugin.define({
         for (const name of pinnedAssistantTools) {
           // update ignores missing tools, including image tools unavailable to this account.
           editor.update('mcp__assistant__' + name, (tool) => {
+            if (tool.options?.codemode === false) return
             tool.options = { ...tool.options, codemode: { ...tool.options?.codemode, pinned: true } }
           })
         }
@@ -136,13 +138,20 @@ export default Plugin.define({
       }))
     })
 
-    await ctx.session.hook('context', (event) => {
+    await ctx.session.hook('context', async (event) => {
+      if (previewBridge) await foldZenPreviews(event, previewBridge).catch(() => {})
+      for (const name of Object.keys(event.tools)) if (name.startsWith('opencode_session_')) delete event.tools[name]
       if (event.agent !== 'explore') return
       for (const tool of Object.keys(event.tools)) {
         if (!exploreTools.has(tool)) delete event.tools[tool]
       }
     })
     await ctx.permission.hook('evaluate', (event) => {
+      if (event.action.startsWith('opencode_session_') ||
+          (event.action === 'tool.use' && event.resources.some(r => r.startsWith('opencode_session_')))) {
+        event.effect = 'deny'
+        return
+      }
       if (event.action === 'shell' && event.resources.some((value) => /^opencode api\b/i.test(value))) {
         event.effect = 'deny'
       }
@@ -199,6 +208,7 @@ export default Plugin.define({
     })
 
     await ctx.tool.hook('execute.after', async (event) => {
+      if (previewBridge) await markZenPreviews(event, previewBridge).catch(() => {})
       const call = `${event.sessionID}:${event.id}`
       const turn = subagentCalls.get(call)
       if (turn) {
@@ -235,3 +245,142 @@ export default Plugin.define({
     return () => eventController.abort()
   }
 })
+
+const generated = /^mcp__assistant__(generate_image|edit_image)$/
+function previewDigest(block) {
+  if (
+    block?.type !== 'file' ||
+    block.mime !== 'image/jpeg' ||
+    typeof block.uri !== 'string' ||
+    !block.uri.startsWith('data:image/jpeg;base64,')
+  )
+    return
+  return createHash('sha256')
+    .update(Buffer.from(block.uri.split(',')[1], 'base64'))
+    .digest('hex')
+}
+function tagged(part) {
+  return /^zen-preview-([a-f0-9-]{36})\.jpg$/.exec(part?.name)?.[1]
+}
+async function exchangePreviews(bridge, events) {
+  const response = await fetch(bridge.url, {
+    method: 'POST',
+    redirect: 'error',
+    headers: { 'x-zen-preview': bridge.token, 'content-type': 'application/json' },
+    body: JSON.stringify(events),
+    signal: AbortSignal.timeout(2000)
+  })
+  if (!response.ok) return []
+  const result = await response.json()
+  return Array.isArray(result) && result.length === events.length ? result : []
+}
+export async function markZenPreviews(e, bridge) {
+  if (
+    e.status !== 'completed' ||
+    !e.messageID ||
+    !e.id ||
+    !e.sessionID ||
+    e.result?.metadata?.error ||
+    e.result?.output?.error
+  )
+    return
+  const parts = e.result?.content
+  if (!Array.isArray(parts)) return
+  const common = { native: e.sessionID, id: e.id, message: e.messageID, tool: e.tool }
+  if (e.tool === 'execute') {
+    const matches = parts.flatMap((p) => {
+      const previewId = tagged(p)
+      if (!previewId || parts.filter((x) => tagged(x) === previewId).length !== 1) return []
+      const sha = previewDigest(p)
+      return sha ? [{ ...common, previewId, sha, action: 'parent' }] : []
+    })
+    if (matches.length) await exchangePreviews(bridge, matches)
+    return
+  }
+  if (!generated.test(e.tool)) return
+  const receipts = parts.flatMap((p) => {
+    if (p.type !== 'text') return []
+    try {
+      const data = JSON.parse(p.text)
+      if (data.status === 'completed' && data.preview_meta?.kind === 'zen_generated_preview')
+        return [data.preview_meta.previewId]
+    } catch {
+      /* A tool may return unrelated text. */
+    }
+    return []
+  })
+  const files = parts.filter((p) => p.type === 'file')
+  if (receipts.length !== 1 || files.length !== 1) return
+  const previewId = receipts[0],
+    sha = previewDigest(files[0])
+  if (!sha || !/^[a-f0-9-]{36}$/.test(previewId)) return
+  const [ok] = await exchangePreviews(bridge, [{ ...common, previewId, sha, action: 'child', aggregate: !!e.codemode }])
+  if (ok === true)
+    e.result = {
+      ...e.result,
+      content: parts.map((p) => (p === files[0] ? { ...p, name: 'zen-preview-' + previewId + '.jpg' } : p))
+    }
+}
+export async function foldZenPreviews(event, bridge) {
+  const calls = new Map()
+  const files = []
+  for (const m of event.messages) {
+    if (!Array.isArray(m.content)) continue
+    for (const part of m.content) {
+      if (m.role === 'assistant' && part.type === 'tool-call') calls.set(part.id, calls.has(part.id) ? null : part.name)
+      if (
+        m.role !== 'tool' ||
+        part.type !== 'tool-result' ||
+        part.result?.type !== 'content' ||
+        calls.get(part.id) !== part.name ||
+        !(part.name === 'execute' || generated.test(part.name))
+      )
+        continue
+      for (const block of part.result.value) {
+        const previewId = tagged(block)
+        if (!previewId) continue
+        const sha = previewDigest(block)
+        if (sha)
+          files.push({
+            block,
+            part,
+            previewId,
+            sha,
+            id: part.id,
+            tool: part.name,
+            native: event.sessionID,
+            action: 'fold'
+          })
+      }
+    }
+  }
+  const targets = files.filter(
+    (f) => calls.get(f.id) === f.tool && files.filter((x) => x.previewId === f.previewId).length === 1
+  )
+  if (!targets.length) return
+  const flags = await exchangePreviews(
+    bridge,
+    targets.map(({ previewId, sha, id, tool, native, action }) => ({ previewId, sha, id, tool, native, action }))
+  )
+  const folded = new Set(targets.filter((_, i) => flags[i] === true).map((f) => f.block))
+  if (!folded.size) return
+  event.messages = event.messages.map((m) =>
+    m.role !== 'tool'
+      ? m
+      : {
+          ...m,
+          content: m.content.map((part) => {
+            if (
+              part.type !== 'tool-result' ||
+              part.result?.type !== 'content' ||
+              !targets.some((f) => f.part === part && folded.has(f.block))
+            )
+              return part
+            const value = part.result.value.flatMap((block) => (folded.has(block) ? [] : [block]))
+            if (!value.some((b) => b.type === 'text' && b.text))
+              value.push({ type: 'text', text: '[Generated image preview folded. Original retained.]' })
+            return { ...part, result: { ...part.result, value } }
+          })
+        }
+  )
+}

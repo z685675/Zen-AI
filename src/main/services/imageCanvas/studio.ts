@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+
 import { loggerService } from '@logger'
 import { isRoutableApiRequest } from '@shared/clientConnections'
 import type {
@@ -32,7 +34,8 @@ export type CanvasRemoteJob = {
   remoteId?: string
   results?: string[]
 }
-type Capability = {
+export type Capability = {
+  priced?: boolean
   revision?: string
   id: string
   protocol: string
@@ -126,7 +129,8 @@ function endpoint(provider: ImageCanvasProvider, remote?: CanvasRemoteJob): stri
   const origin = new URL(provider.apiHost.replace(/#$/, '')).origin
   if (remote && (remote.origin !== origin || !/^[a-f0-9-]{36}$/.test(remote.submissionId)))
     throw new Error('studio_job_unavailable')
-  return `${origin}/api/image-studio`
+  const prefix = new URL(provider.apiHost).pathname.replace(/\/+$/, '').replace(/\/v1(?:beta)?$/, '')
+  return origin + prefix + '/api/image-studio'
 }
 
 function headers(provider: ImageCanvasProvider): Headers {
@@ -146,16 +150,69 @@ function headers(provider: ImageCanvasProvider): Headers {
   return result
 }
 
-export async function studioModels(provider: ImageCanvasProvider, request: ImageFetch): Promise<ImageCanvasModel[]> {
-  const data = await json<{ models: Capability[]; submission_lookup?: boolean }>(
-    request,
-    `${endpoint(provider)}/bootstrap`,
+export type StudioBootstrap = {
+  models: Capability[]
+  scope?: string
+  assetReuse: boolean
+  submissionLookup: boolean
+  uploadLimit: number
+  assistantDefaultModel?: string
+  recommendedModels?: string[]
+}
+export async function fetchImageStudioBootstrap(
+  provider: ImageCanvasProvider,
+  request: ImageFetch,
+  signal?: AbortSignal
+): Promise<StudioBootstrap> {
+  const data = await json<{
+    models: Capability[]
+    submission_lookup?: boolean
+    scope?: string
+    asset_reuse?: boolean
+    upload_limit?: number
+    assistant_default_image_model?: string
+    assistant_recommended_models?: string[]
+  }>(
+    (url, init) =>
+      request(url, {
+        ...init,
+        signal: signal && init?.signal ? AbortSignal.any([signal, init.signal]) : (signal ?? init?.signal),
+        redirect: 'error'
+      }),
+    endpoint(provider) + '/bootstrap',
     headers(provider),
     undefined,
     { operation: 'bootstrap' }
   )
-  if (data.submission_lookup !== true) throw new Error('studio_upgrade_required')
-  if (!Array.isArray(data.models) || data.models.length > 3000) throw new Error('studio_invalid_result')
+  signal?.throwIfAborted()
+  if (!Array.isArray(data.models) || data.models.length > 3000) throw Error('studio_invalid_result')
+  const models = data.models.filter(
+    (m) =>
+      m &&
+      typeof m.id === 'string' &&
+      m.id.length <= 256 &&
+      m.id.length > 0 &&
+      Object.hasOwn(studioProtocols, m.protocol)
+  )
+  const ids = new Set(models.map((m) => m.id))
+  return {
+    models,
+    scope: typeof data.scope === 'string' ? data.scope : undefined,
+    assetReuse: data.asset_reuse === true,
+    submissionLookup: data.submission_lookup === true,
+    uploadLimit:
+      Number.isSafeInteger(data.upload_limit) && data.upload_limit! > 0 ? data.upload_limit! : 16 * 1024 * 1024,
+    assistantDefaultModel: ids.has(data.assistant_default_image_model ?? '')
+      ? data.assistant_default_image_model
+      : undefined,
+    recommendedModels: Array.isArray(data.assistant_recommended_models)
+      ? [...new Set(data.assistant_recommended_models.filter((m) => ids.has(m)))]
+      : undefined
+  }
+}
+export async function studioModels(provider: ImageCanvasProvider, request: ImageFetch): Promise<ImageCanvasModel[]> {
+  const data = await fetchImageStudioBootstrap(provider, request)
+  if (!data.submissionLookup) throw Error('studio_upgrade_required')
   return provider.models.flatMap((configured) => {
     const remote = data.models.find((model) => model.id === configured.id)
     if (!remote || !Object.hasOwn(studioProtocols, remote.protocol)) return []
@@ -209,7 +266,8 @@ export async function generateStudioImages(
   studioAssets?: StudioAssets,
   signal?: AbortSignal,
   onConfirmed?: () => void | Promise<void>,
-  beforeJobPost?: (remote: CanvasRemoteJob) => Promise<void>
+  beforeJobPost?: (remote: CanvasRemoteJob) => Promise<void>,
+  expected?: StudioBootstrap
 ): Promise<Buffer[]> {
   const root = endpoint(provider)
   const auth = headers(provider)
@@ -220,7 +278,13 @@ export async function generateStudioImages(
   }
   const originalRequest = request
   request = taskFetch(request, route)
-  let capabilities: { models: Capability[]; submission_lookup?: boolean; asset_reuse?: boolean }
+  let capabilities: {
+    scope?: string
+    upload_limit?: number
+    models: Capability[]
+    submission_lookup?: boolean
+    asset_reuse?: boolean
+  }
   progress('configuring')
   try {
     capabilities = await json(request, `${root}/bootstrap`, auth, undefined, {
@@ -235,7 +299,17 @@ export async function generateStudioImages(
   if (route.ownerNode && studioAssets?.forNode) studioAssets = studioAssets.forNode(route.ownerNode)
   if (capabilities.submission_lookup !== true) throw new Error('studio_upgrade_required')
   const model = capabilities.models?.find((model) => model.id === input.modelId)
-  if (!model) throw new Error('studio_model_unavailable')
+  if (!model || model.priced === false) throw new Error('studio_model_unavailable')
+  if (expected) {
+    const prior = expected.models.find((m) => m.id === model.id)
+    if (
+      !prior ||
+      expected.scope !== capabilities.scope ||
+      !isDeepStrictEqual(model, prior) ||
+      (capabilities.upload_limit && capabilities.upload_limit < expected.uploadLimit)
+    )
+      throw Error('studio_capability_changed')
+  }
   if (!Object.hasOwn(studioProtocols, model.protocol)) throw new Error('studio_upgrade_required')
   progress('preparing', {
     protocol: studioProtocols[model.protocol],

@@ -256,6 +256,8 @@ export enum IpcChannel {
   File_SavePastedImage = 'file:savePastedImage',
   File_Download = 'file:download',
   File_Copy = 'file:copy',
+  Reference_Capture = 'reference:capture',
+  Reference_Seal = 'reference:seal',
   File_CopyToAgentAttachment = 'file:copyToAgentAttachment',
   File_BinaryImage = 'file:binaryImage',
   File_Base64File = 'file:base64File',

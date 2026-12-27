@@ -21,7 +21,7 @@ import {
   touchDesktopMcpContext
 } from '@main/apiServer/routes/desktop-mcp'
 import type { AssistantDelivery } from '@main/mcpServers/assistantDelivery'
-import { probeAssistantImageAccess } from '@main/mcpServers/assistantImageAccess'
+import { candidates, probeAssistantImageAccess } from '@main/mcpServers/assistantImageAccess'
 import { configManager } from '@main/services/ConfigManager'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
 import { type AuthorizedVisionModel, createAssistantVisionScope } from '@main/services/vision/assistantVisionOcr'
@@ -142,7 +142,8 @@ export class OpenCodeProcess {
     readonly directory: string,
     readonly configHash: string,
     readonly scope: ScopeLease,
-    readonly profileVersion: string
+    readonly profileVersion: string,
+    readonly catalog?: Awaited<ReturnType<typeof probeAssistantImageAccess>>
   ) {
     this.unsubscribe = onScopeInvalidated((change) => {
       if (change.reason !== 'root-revoked' || change.sessionId === this.key) this.stop('authorization-expired')
@@ -346,31 +347,35 @@ export class OpenCodeProcess {
       !lightweight && !readOnly && managed
         ? { id: 'zen', name: 'Zen API', apiHost: managed.baseURL, apiKey: managed.apiKey, models: [] }
         : undefined
-    const availableModels = imageProvider ? await probeAssistantImageAccess(imageProvider) : undefined
+    const catalog = this.catalog
     signal.throwIfAborted()
-    const imageStudio =
-      imageProvider && availableModels?.length
-        ? {
-            directory: getDataPath('AssistantImageJobs'),
-            session: this.key,
-            provider: imageProvider,
-            availableModels,
-            currentTurn: () => this.imageContext,
-            approveExtra: async (signal: AbortSignal) => {
-              const { dialog } = await import('electron')
-              const { response } = await dialog.showMessageBox({
-                type: 'question',
-                message: '本次任务已达到生图额度，是否允许再生成 1 张付费图片？',
-                buttons: ['停止生成', '再生成 1 张'],
-                defaultId: 0,
-                cancelId: 0,
-                signal
-              })
-              return response === 1 && !signal.aborted
-            }
+    const imageStudio = imageProvider
+      ? {
+          directory: getDataPath('AssistantImageJobs'),
+          session: this.key,
+          provider: imageProvider,
+          catalog,
+          assets: catalog?.assetReuse
+            ? new (await import('../../../imageCanvas/StudioAssetCache')).StudioAssetCache(
+                getDataPath('AssistantImageJobs')
+              )
+            : undefined,
+          currentTurn: () => this.imageContext,
+          approveExtra: async (signal: AbortSignal) => {
+            const { dialog } = await import('electron')
+            const { response } = await dialog.showMessageBox({
+              type: 'question',
+              message: '本次任务已达到生图额度，是否允许再生成 1 张付费图片？',
+              buttons: ['停止生成', '再生成 1 张'],
+              defaultId: 0,
+              cancelId: 0,
+              signal
+            })
+            return response === 1 && !signal.aborted
           }
-        : undefined
-    this.imageToolsEnabled = Boolean(imageStudio)
+        }
+      : undefined
+    this.imageToolsEnabled = Boolean(imageStudio && catalog?.submissionLookup && candidates(catalog).length > 0)
     const vision =
       runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.models?.[
         runtimeConfig.model?.model
@@ -482,6 +487,7 @@ export class OpenCodeProcess {
     }
     this.stage('local-gateway')
     const gateway = await createOpenCodeGateway({
+      previewDirectory: imageStudio?.directory,
       binding,
       record: (id, event, details) => {
         const progressLogAt =
@@ -516,6 +522,7 @@ export class OpenCodeProcess {
     registerOpenCodeCompletionGuard(expected, completionPlugin, {
       subagentConcurrency: OPENCODE_SUBAGENT_CONCURRENCY,
       subagentTurnLimit: OPENCODE_SUBAGENT_TURN_LIMIT,
+      ...(gateway.previewBridge ? { previewBridge: gateway.previewBridge } : {}),
       ...(fileChangeToken && assistant
         ? { fileBridge: { url: assistant.url.slice(0, -4) + '/file-changes', token: fileChangeToken } }
         : {})
@@ -524,6 +531,7 @@ export class OpenCodeProcess {
       this.diagnosticSecrets = [
         password,
         gateway.token,
+        ...(gateway.previewBridge ? [gateway.previewBridge.token] : []),
         fileChangeToken,
         ...collectRuntimeSecrets(runtimeConfig),
         ...collectRuntimeSecrets(expected)
@@ -767,12 +775,12 @@ export class OpenCodeProcess {
   async beginTurn(ctx: TurnContext) {
     if (!this.gateway) throw Error('Gateway unavailable')
     this.turnClose = this.gateway.beginTurn(ctx)
+    this.imageContext = ctx
     if (this.imageToolsEnabled) {
       const { openImageBudget } = await import('../../taskBudget')
       this.detachBudget = await openImageBudget(ctx)
       assertCurrent(ctx.scope)
       ctx.signal.throwIfAborted()
-      this.imageContext = ctx
     }
   }
   private turnClose?: TurnClose
@@ -918,7 +926,18 @@ export async function getOpenCodeProcess(
     const lease = await captureAccount(key, directory)
     const revision = await profileRevision(lease)
     assertCurrent(lease)
-    const configHash = hash(JSON.stringify([config, dailyModel, authorizedVision, lease, revision]))
+    const cfg = config as OpenCodeConfig
+    const selected = cfg.providers?.[OPENCODE_PROVIDER_ID]?.settings
+    const catalog =
+      cfg.default_agent === 'build' && selected?.apiKey && (dailyModel || isZenManagedApiHost(selected.baseURL))
+        ? await probeAssistantImageAccess(
+            { id: 'zen', name: 'Zen API', apiHost: selected.baseURL, apiKey: selected.apiKey, models: [] },
+            lease
+          )
+        : undefined
+    assertCurrent(lease)
+    signal.throwIfAborted()
+    const configHash = hash(JSON.stringify([config, dailyModel, authorizedVision, lease, revision, catalog]))
     let runtime = processes.get(key)
     if (
       runtime &&
@@ -943,7 +962,7 @@ export async function getOpenCodeProcess(
         if (processes.size >= 4) throw new Error('Too many concurrent new assistant sessions; stop another task first')
       }
       assertCurrent(lease)
-      runtime = new OpenCodeProcess(key, directory, configHash, lease, revision)
+      runtime = new OpenCodeProcess(key, directory, configHash, lease, revision, catalog)
       runtime.setDiagnosticOperation(diagnosticId, signal)
       processes.set(key, runtime)
       try {

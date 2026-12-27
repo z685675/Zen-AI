@@ -11,6 +11,9 @@ import {
   parseAssistantFileResults
 } from '../MessageAgentTools/AssistantCreateFileTool'
 
+// Keep Iconify's asynchronous icon loader out of this offline tool rendering test.
+vi.mock('@iconify/react', () => ({ Icon: () => null }))
+
 vi.mock('@renderer/services/AssistantService', () => ({
   getDefaultAssistant: vi.fn(() => ({
     id: 'test-assistant',

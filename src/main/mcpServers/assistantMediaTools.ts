@@ -12,6 +12,13 @@ import type { ImageCanvasProvider } from '@shared/config/imageCanvas'
 import * as z from 'zod'
 
 import { assertCurrent } from '../services/accountScope'
+import { registerPreview } from '../services/agents/imagePreviews'
+import {
+  authorizeReferenceBatch,
+  checkReferenceIntent,
+  type ReferenceBatch,
+  snapshotReferences
+} from '../services/agents/referenceGrants'
 import {
   type ImageIntent,
   importLegacySubmission,
@@ -22,9 +29,11 @@ import {
   reserveImageSlot
 } from '../services/agents/taskBudget'
 import type { TurnContext } from '../services/agents/turnContext'
+import type { StudioBootstrap } from '../services/imageCanvas/studio'
+import type { StudioAssetCache } from '../services/imageCanvas/StudioAssetCache'
 import { notifyDelivery } from './assistantDelivery'
 import { assertSafeOutput, writeAssistantOutput } from './assistantFileSafety'
-import { type AssistantImageModel, assistantImageModels as models } from './assistantImageAccess'
+import { candidates, chooseImage } from './assistantImageAccess'
 import type { AssistantProductOptions } from './assistantProductTools'
 import { inlineThree } from './assistantThree'
 
@@ -32,7 +41,9 @@ export type AssistantStudio = {
   provider: ImageCanvasProvider
   session: string
   directory: string
-  availableModels: readonly AssistantImageModel[]
+  catalog?: StudioBootstrap
+  assets?: StudioAssetCache
+  confirmReferences?: ReferenceBatch['confirm']
   currentTurn?: () => TurnContext | undefined
   approveExtra?: (signal: AbortSignal) => Promise<boolean>
   request?: ImageFetch
@@ -45,9 +56,19 @@ const file = z
   .refine((s) => !s.includes('\0'))
 const image = z
   .object({
-    prompt: z.string().trim().min(1).max(16000),
+    prompt: z
+      .string()
+      .min(1)
+      .max(16000)
+      .refine((s) => !!s.trim()),
     quality: z.enum(['fast', 'high']).optional(),
-    model: z.enum([models.fast, models.high]).optional(),
+    model: file.optional(),
+    aspect_ratio: z
+      .string()
+      .regex(/^\d{1,4}:\d{1,4}$/)
+      .optional(),
+    resolution: z.enum(['1K', '2K']).optional(),
+    reference_image_paths: z.array(file).max(16).optional(),
     output_path: file.optional()
   })
   .strict()
@@ -62,14 +83,14 @@ export const assistantMediaTools: Tool[] = [
       (name === 'edit_image'
         ? 'Edit a workspace image with prompt and optional same-size PNG mask. Always writes a numbered copy.'
         : 'Generate one PNG illustration or concept image.') +
-      ' New jobs require prompt and, for edits, image_path. Uses the current Zen API image studio (billable). Fast selects Grok, high selects GPT. To recover pending work send task_id alone with optional output_path. Do not resubmit with a modified prompt.',
+      ' New jobs require prompt and, for edits, image_path. Uses the current Zen API image studio (billable). Quality is a selection preference. Use only supported ratios, resolution and reference counts. To recover pending work send task_id alone with optional output_path. Do not resubmit with a modified prompt.',
     inputSchema: {
       type: 'object' as const,
       additionalProperties: false,
       properties: {
         prompt: { type: 'string', minLength: 1, maxLength: 16000 },
         quality: { type: 'string', enum: ['fast', 'high'] },
-        model: { type: 'string', enum: Object.values(models) },
+        model: pathField,
         task_id: { type: 'string', format: 'uuid' },
         output_path: pathField,
         ...(name === 'edit_image' ? { image_path: pathField, mask_path: pathField } : {})
@@ -90,23 +111,40 @@ export const assistantMediaTools: Tool[] = [
 ]
 
 export function getAssistantMediaTools(studio?: AssistantStudio): Tool[] {
-  const available = studio?.availableModels ?? []
-  return assistantMediaTools.flatMap((tool) => {
+  const choices = candidates(studio?.catalog)
+  return assistantMediaTools.flatMap((tool): Tool[] => {
     if (tool.name === 'inline_three') return [tool]
-    if (!available.length) return []
+    if (!studio) return []
+    const models = choices.filter((c) => tool.name !== 'edit_image' || c.max >= 1)
+    const ratios = [...new Set(models.flatMap((m) => m.ratios))]
+    const resolutions = [...new Set(models.flatMap((m) => m.resolutions))]
+    const max = Math.min(16, Math.max(0, ...models.map((m) => m.max))) - (tool.name === 'edit_image' ? 1 : 0)
+    if (!models.length)
+      return [
+        {
+          ...tool,
+          description: 'Read-only. Look up an existing task_id. New generation unavailable.',
+          inputSchema: {
+            type: 'object',
+            required: ['task_id'],
+            additionalProperties: false,
+            properties: { task_id: { type: 'string', format: 'uuid' }, output_path: pathField }
+          }
+        }
+      ]
+    const properties = {
+      ...tool.inputSchema.properties,
+      model: { type: 'string', enum: models.map((m) => m.model) },
+      ...(ratios.length ? { aspect_ratio: { type: 'string', enum: ratios } } : {}),
+      ...(resolutions.length ? { resolution: { type: 'string', enum: resolutions } } : {}),
+      ...(max > 0 ? { reference_image_paths: { type: 'array', items: pathField, maxItems: max } } : {})
+    }
+    if (!models.some((m) => m.mask)) Reflect.deleteProperty(properties, 'mask_path')
     return [
       {
         ...tool,
-        description: tool.description?.replace(
-          'Fast selects Grok, high selects GPT.',
-          available.length === 1
-            ? `Both quality options use the only available model, ${available[0]}.`
-            : 'Fast selects Grok, high selects GPT.'
-        ),
-        inputSchema: {
-          ...tool.inputSchema,
-          properties: { ...tool.inputSchema.properties, model: { type: 'string', enum: [...available] } }
-        }
+        description: tool.description + ' Options: ' + JSON.stringify(models),
+        inputSchema: { ...tool.inputSchema, properties }
       }
     ]
   })
@@ -122,16 +160,6 @@ async function safeInput(file: string, roots: string[]) {
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16 * 1024 * 1024)
     throw new Error('Expected a regular workspace file up to 16 MiB')
   return fs.promises.readFile(file)
-}
-async function reference(file: string, roots: string[]) {
-  const sharp = (await import('sharp')).default
-  const data = await safeInput(file, roots)
-  const pipeline = sharp(data, { limitInputPixels: 40000000 })
-  const meta = await pipeline.metadata()
-  if (!['png', 'jpeg', 'webp'].includes(meta.format)) throw new Error('Use a PNG, JPEG or WebP reference')
-  const { data: bytes, info } = await pipeline.rotate().png().toBuffer({ resolveWithObject: true })
-  if (bytes.length > 16 * 1024 * 1024) throw new Error('Reference PNG exceeds 16 MiB')
-  return { url: 'data:image/png;base64,' + bytes.toString('base64'), width: info.width, height: info.height }
 }
 function report(value: unknown): CallToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value) }] }
@@ -181,7 +209,7 @@ export async function callAssistantMediaTool(
     return report({ output_path: result.path, size, status: 'generated', verified: false, validation: 'pending' })
   }
   const studio = product.imageStudio
-  if (!studio?.availableModels.length) throw new Error('Image Studio is unavailable for this session')
+  if (!studio) throw new Error('Image Studio is unavailable for this session')
   const { provider, session, directory } = studio
   const ctx = studio.currentTurn?.()
   if (!ctx || ctx.sessionId !== session || ctx.scope.sessionId !== session)
@@ -198,29 +226,60 @@ export async function callAssistantMediaTool(
   const scope = digest(JSON.stringify([session, origin, provider.apiKey, name]))
   const dir = path.join(directory, scope)
   const input = 'task_id' in args ? resume.parse(args) : name === 'edit_image' ? edit.parse(args) : image.parse(args)
-  const source = 'image_path' in input && typeof input.image_path === 'string' ? resolve(input.image_path) : undefined
-  const base = source ? await reference(source, roots) : undefined
-  const mask =
-    'mask_path' in input && typeof input.mask_path === 'string'
-      ? await reference(resolve(input.mask_path), roots)
+  const source =
+    'image_path' in input && typeof input.image_path === 'string' && !input.image_path.startsWith('attachment:')
+      ? resolve(input.image_path)
       : undefined
-  if (mask && (mask.width !== base?.width || mask.height !== base.height))
-    throw new Error('Mask dimensions must match the source')
-  const preferredModel =
-    'prompt' in input ? (input.model ?? models[input.quality ?? (source ? 'high' : 'fast')]) : undefined
-  const payload =
+  const catalog = studio.catalog
+  const destination = digest(JSON.stringify([provider.apiHost, provider.id, provider.apiKey, catalog?.scope]))
+  const resolveDestination = () =>
+    digest(JSON.stringify([provider.apiHost, provider.id, provider.apiKey, studio.catalog?.scope]))
+  const requested =
     'prompt' in input
+      ? [
+          ...('image_path' in input ? [{ name: String(input.image_path), purpose: 'source' }] : []),
+          ...(input.reference_image_paths ?? []).map((name) => ({ name, purpose: 'reference' }))
+        ]
+      : []
+  const maskName = 'mask_path' in input && typeof input.mask_path === 'string' ? input.mask_path : undefined
+  if ('prompt' in input && !catalog?.submissionLookup)
+    throw Error('studio_upgrade_required: new image jobs unavailable')
+  const choice = 'prompt' in input ? chooseImage(catalog!, input, requested.length, !!maskName) : undefined
+  if (requested.length > 16) throw Error('Too many references')
+  const snaps =
+    choice && requested.length
+      ? await snapshotReferences(
+          ctx,
+          product.workspace,
+          [...requested, ...(maskName ? [{ name: maskName, purpose: 'mask' }] : [])],
+          catalog!.uploadLimit,
+          turn
+        )
+      : []
+  const mask = maskName ? snaps.at(-1) : undefined
+  if (mask && (mask.width !== snaps[0].width || mask.height !== snaps[0].height || mask.format !== 'png'))
+    throw Error('Mask must be a same-size PNG')
+  const payload =
+    choice && 'prompt' in input
       ? {
-          modelId:
-            preferredModel && studio.availableModels.includes(preferredModel)
-              ? preferredModel
-              : studio.availableModels[0],
+          ...choice,
           prompt: input.prompt,
-          references: base ? [base.url] : [],
+          references: snaps.slice(0, requested.length).map((s) => s.url),
           mask: mask?.url
         }
       : undefined
-  let id = 'task_id' in input ? input.task_id : identity([scope, payload])
+  let id =
+    'task_id' in input
+      ? input.task_id
+      : identity([
+          scope,
+          payload && {
+            modelId: payload.modelId,
+            prompt: payload.prompt,
+            references: payload.references,
+            mask: payload.mask
+          }
+        ])
   const legacy = readTask(path.join(dir, id))
   if (legacy) await importLegacySubmission(ctx, id, legacy)
   let known = await lookupSubmission(ctx, id)
@@ -233,7 +292,9 @@ export async function callAssistantMediaTool(
       operation: name,
       model: payload.modelId,
       prompt: String(args.prompt),
-      size: 'auto',
+      size: payload.size,
+      aspect: payload.aspect,
+      resolution: payload.resolution,
       quality: 'auto',
       background: 'auto',
       count: 1,
@@ -241,8 +302,10 @@ export async function callAssistantMediaTool(
       mask: payload.mask
     }
     check()
+    if (snaps.length) checkReferenceIntent(ctx)
     let result = await reserveImageSlot(ctx, intent)
     if (result.kind === 'limit' && !result.denied && studio.approveExtra) {
+      check()
       const granted = await requestImageGrant(ctx, result.revision, () => studio.approveExtra!(turn))
       if (granted) result = await reserveImageSlot(ctx, intent)
     }
@@ -264,14 +327,24 @@ export async function callAssistantMediaTool(
   try {
     check()
     const target = resolve(
-      input.output_path ?? (source ? source.replace(/\.[^./\\]+$/, '') + '-edit.png' : 'image-' + id + '.png')
+      input.output_path ??
+        (source && !source.includes('.zen-ai' + path.sep)
+          ? source.replace(/\.[^./\\]+$/, '') + '-edit.png'
+          : 'image-' + id + '.png')
     )
     if (!/\.png$/i.test(target)) throw new Error('Output must be a PNG')
     output = name === 'edit_image' ? target.slice(0, -4) + '-01.png' : target
     await assertSafeOutput(output, roots)
-    const bounded = AbortSignal.any([turn, AbortSignal.timeout(60000)])
+    const bounded = AbortSignal.any([
+      turn,
+      ctx.signal,
+      ...(ctx.rootSignal ? [ctx.rootSignal] : []),
+      AbortSignal.timeout(60000)
+    ])
     const request: ImageFetch = (url, init) => {
       check()
+      if (snaps.length && !dispatched) checkReferenceIntent(ctx)
+      if (destination !== resolveDestination() || studio.provider !== provider) throw Error('Image destination changed')
       const combined = init?.signal ? AbortSignal.any([bounded, init.signal]) : bounded
       combined.throwIfAborted()
       const params = { ...init, signal: combined, redirect: 'error' as const }
@@ -279,13 +352,32 @@ export async function callAssistantMediaTool(
     }
     const confirm = () => recordOutcome(receipt, { phase: 'accepted' })
     if (claim && payload) {
+      const approved = await authorizeReferenceBatch(ctx, {
+        ownerKey: ctx.scope.ownerKey,
+        generation: ctx.scope.generation,
+        revision: ctx.scope.revision,
+        sessionId: session,
+        rootTaskId: ctx.rootTaskId,
+        purpose: name,
+        destination,
+        intentId: id,
+        items: snaps,
+        signal: bounded,
+        confirm: studio.confirmReferences,
+        orderedDigests: snaps.slice(0, requested.length).map((s) => s.raw + ':' + digest(s.url)),
+        maskDigest: mask ? mask.raw + ':' + digest(mask.url) : undefined,
+        target: new URL(provider.apiHost).origin + new URL(provider.apiHost).pathname + ' / ' + model
+      })
+      if (!approved) throw Error('Reference upload denied')
+      check()
+      if (destination !== resolveDestination() || studio.provider !== provider) throw Error('Image destination changed')
       results = await generateStudioImages(
         provider,
-        { ...payload, id, providerId: provider.id, size: 'auto', background: 'auto', quality: 'auto', count: 1 },
+        { ...payload, id, providerId: provider.id, background: 'auto', quality: 'auto', count: 1 },
         request,
         () => {},
         undefined,
-        undefined,
+        catalog?.assetReuse ? studio.assets?.forScope(digest(ctx.scope.ownerKey + destination)) : undefined,
         bounded,
         confirm,
         async (remote) => {
@@ -293,7 +385,8 @@ export async function callAssistantMediaTool(
           await markDispatching(ctx, claim, remote.ownerNode)
           dispatched = true
           check()
-        }
+        },
+        catalog
       )
     } else {
       const node = known?.ownerNode
@@ -347,25 +440,40 @@ export async function callAssistantMediaTool(
   check()
   const saved = await writeAssistantOutput(output, data, roots, options)
   check()
+  const preview = product.vision
+    ? await sharp(data)
+        .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 78 })
+        .toBuffer()
+    : undefined
+  check()
+  const previewId = preview
+    ? await registerPreview(
+        directory,
+        ctx,
+        { taskId: id, model, path: saved.path, width: info.width, height: info.height, tool: name },
+        preview,
+        data
+      ).catch(() => undefined)
+    : undefined
   const result = report({
     status: 'completed',
     task_id: id,
     model,
     output_path: saved.path,
     width: info.width,
-    height: info.height
+    height: info.height,
+    actual_width: info.width,
+    actual_height: info.height,
+    requested_aspect_ratio: choice?.aspect,
+    aspect_note:
+      choice?.aspect &&
+      info.width * Number(choice.aspect.split(':')[1]) !== info.height * Number(choice.aspect.split(':')[0])
+        ? 'Actual aspect differs from requested ratio'
+        : undefined,
+    ...(previewId ? { preview_meta: { kind: 'zen_generated_preview', previewId } } : {})
   })
-  if (product.vision)
-    result.content.push({
-      type: 'image',
-      mimeType: 'image/jpeg',
-      data: (
-        await sharp(data)
-          .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true })
-          .jpeg()
-          .toBuffer()
-      ).toString('base64')
-    })
+  if (preview) result.content.push({ type: 'image', mimeType: 'image/jpeg', data: preview.toString('base64') })
   check()
   notifyDelivery(product, { files: [{ path: saved.path, format: 'png', size: data.length, verified: true }] }, turn)
   return result

@@ -1,70 +1,88 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { assistantImageModels, probeAssistantImageAccess } from '../assistantImageAccess'
-
-const { fast, high } = assistantImageModels
-const provider = (key: string) => ({
+import { captureScope, invalidateScope } from '../../services/accountScope'
+import { fetchImageStudioBootstrap, studioModels } from '../../services/imageCanvas/studio'
+import { chooseImage, probeAssistantImageAccess } from '../assistantImageAccess'
+const provider = {
   id: 'zen',
   name: 'Zen',
-  apiHost: 'https://mock.invalid/v1',
-  apiKey: key,
-  models: []
+  apiHost: 'https://mock.invalid/tenant/v1',
+  apiKey: 'fixture',
+  models: [{ id: 'fixed', name: 'Fixed', protocol: 'openai' as const }]
+}
+const models = [
+  { id: 'fixed', protocol: 'images', sizes: ['1536x1024'], max_images: 1, max_references: 0 },
+  {
+    id: 'dynamic',
+    protocol: 'gemini',
+    sizes: ['1K', '2K', '4K'],
+    aspect_ratios: ['16:9'],
+    max_images: 1,
+    max_references: 3
+  },
+  { id: 'hidden', protocol: 'images', priced: false, max_images: 1, max_references: 0 }
+]
+const response = (data: object = {}) =>
+  Response.json({ success: true, data: { models, submission_lookup: true, ...data } })
+afterEach(() => {
+  vi.useRealTimers()
+  invalidateScope({ reason: 'account-switch' })
 })
-const catalog = (ids: string[], submission_lookup = true) =>
-  Response.json({
-    success: true,
-    data: { submission_lookup, models: ids.map((id) => ({ id, protocol: 'images' })) }
-  })
-
-afterEach(() => vi.useRealTimers())
-
-it.each([
-  { ids: [], expected: [] },
-  { ids: [fast], expected: [fast] },
-  { ids: [high], expected: [high] },
-  { ids: [high, fast, 'other-model'], expected: [fast, high] }
-])('filters the Bootstrap catalog to $expected', async ({ ids, expected }) => {
-  const request = vi.fn(async () => catalog(ids))
-  await expect(probeAssistantImageAccess(provider(ids.join(',') || 'empty'), request)).resolves.toEqual(expected)
-  expect(request).toHaveBeenCalledExactlyOnceWith(
-    'https://mock.invalid/api/image-studio/bootstrap',
-    expect.objectContaining({ method: 'GET', redirect: 'error' })
+it.each([true, false])('supports old and new consumers with optional recommendations %s', async (advice) => {
+  const request = vi.fn(async () =>
+    response(
+      advice
+        ? {
+            assistant_default_image_model: 'dynamic',
+            assistant_recommended_models: ['hidden', 'gone', 'dynamic', 'dynamic']
+          }
+        : {}
+    )
   )
+  expect((await studioModels(provider, request)).map((m) => m.id)).toEqual(['fixed'])
+  const data = await fetchImageStudioBootstrap(provider, request)
+  expect(chooseImage(data, {}, 0, false).modelId).toBe(advice ? 'dynamic' : 'fixed')
+  expect(chooseImage(data, { aspect_ratio: '16:9', resolution: '2K' }, 2, false)).toMatchObject({
+    modelId: 'dynamic',
+    size: '16:9',
+    resolution: '2K'
+  })
+  expect(chooseImage(data, { aspect_ratio: '3:2' }, 0, false).size).toBe('1536x1024')
+  for (const model of ['hidden', 'gone', 'fixed'])
+    expect(() => chooseImage(data, { model, aspect_ratio: '16:9' }, 0, false)).toThrow('Available combinations')
+  expect(() => chooseImage(data, {}, 4, false)).toThrow()
+  expect(() => chooseImage(data, {}, 1, true)).toThrow()
+  expect(request.mock.calls[0][0]).toBe('https://mock.invalid/tenant/api/image-studio/bootstrap')
 })
-
-it.each([401, 403, 404])('degrades HTTP %i without blocking startup', async (status) => {
-  await expect(
-    probeAssistantImageAccess(provider(String(status)), async () => new Response(null, { status }))
-  ).resolves.toEqual(status === 404 ? undefined : [])
+it('disallows paid admission if submission lookup is missing', async () => {
+  const data = await fetchImageStudioBootstrap(provider, async () => response({ submission_lookup: undefined }))
+  expect(data.submissionLookup).toBe(false)
+  expect(() => chooseImage(data, {}, 0, false)).toThrow()
 })
-
-it('treats older Bootstrap responses without job lookup as unconfirmed', async () => {
-  await expect(
-    probeAssistantImageAccess(provider('legacy'), async () => catalog([fast], false))
-  ).resolves.toBeUndefined()
-})
-
-it('caps the wait at three seconds even if a transport ignores cancellation', async () => {
+it('shares only the same tenant, owner, generation and key, refreshes on expiry', async () => {
   vi.useFakeTimers()
-  const request = vi.fn<typeof fetch>(() => new Promise(() => {}))
-  const result = probeAssistantImageAccess(provider('slow'), request)
-  await vi.advanceTimersByTimeAsync(3000)
-  await expect(result).resolves.toBeUndefined()
-  expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
-})
-
-it('shares probes per origin and credential, then refreshes after five minutes', async () => {
-  vi.useFakeTimers()
-  const source = provider('cache')
-  const request = vi.fn(async () => catalog([fast]))
-  const first = probeAssistantImageAccess(source, request)
-  const second = probeAssistantImageAccess({ ...source, apiHost: 'https://mock.invalid/other' }, request)
-  expect(second).toBe(first)
+  const lease = await captureScope({ credential: 'A' })
+  const request = vi.fn(async () => response())
+  const first = probeAssistantImageAccess(provider, lease, request)
+  expect(probeAssistantImageAccess(provider, lease, request)).toBe(first)
   await first
-  await probeAssistantImageAccess({ ...source, apiKey: 'other' }, request)
-  await probeAssistantImageAccess({ ...source, apiHost: 'https://other.invalid/v1' }, request)
-  expect(request).toHaveBeenCalledTimes(3)
-  await vi.advanceTimersByTimeAsync(300_001)
-  await probeAssistantImageAccess(source, request)
+  await probeAssistantImageAccess({ ...provider, apiHost: 'https://mock.invalid/other/v1' }, lease, request)
+  await probeAssistantImageAccess({ ...provider, apiKey: 'other' }, lease, request)
+  await probeAssistantImageAccess(provider, await captureScope({ credential: 'B' }), request)
   expect(request).toHaveBeenCalledTimes(4)
+  await vi.advanceTimersByTimeAsync(31000)
+  const changed = await probeAssistantImageAccess(provider, lease, async () => response({ models: [] }))
+  expect(changed?.models).toEqual([])
+})
+it('drops delayed results after account changes and bounds a stalled transport', async () => {
+  vi.useFakeTimers()
+  const gate = Promise.withResolvers<Response>()
+  const lease = await captureScope({ credential: 'A' })
+  const first = probeAssistantImageAccess(provider, lease, () => gate.promise)
+  invalidateScope({ reason: 'account-switch' })
+  gate.resolve(response())
+  expect(await first).toBeUndefined()
+  const next = probeAssistantImageAccess(provider, await captureScope({ credential: 'B' }), () => new Promise(() => {}))
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(await next).toBeUndefined()
 })

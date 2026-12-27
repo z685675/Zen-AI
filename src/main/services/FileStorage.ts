@@ -1,8 +1,11 @@
+import { randomUUID as newCopyId } from 'node:crypto'
+
 import * as XLSX from '@e965/xlsx'
 import { loggerService } from '@logger'
 import { readAssistantOffice } from '@main/mcpServers/assistantDocumentOffice'
 import { createStructuredOfficeReaders } from '@main/mcpServers/assistantDocumentOfficeParsers'
 import { readAssistantPdf } from '@main/mcpServers/assistantDocumentPdf'
+import { recordVisionAttachment } from '@main/services/vision/visionOcrFiles'
 import { buildDiagnosticArchive } from '@main/utils/diagnosticArchive'
 import {
   checkName,
@@ -44,12 +47,14 @@ import { writeFileSync } from 'fs'
 import { open, readFile } from 'fs/promises'
 import { isBinaryFile } from 'isbinaryfile'
 import officeParser from 'officeparser'
-import { recordVisionAttachment } from '@main/services/vision/visionOcrFiles'
 import * as path from 'path'
 import { PDFDocument } from 'pdf-lib'
 import { PDFParse } from 'pdf-parse'
 import { v4 as uuidv4 } from 'uuid'
 import WordExtractor from 'word-extractor'
+
+import type { ScopeLease } from './accountScope'
+import { registerReferenceCopy } from './agents/referenceGrants'
 
 const logger = loggerService.withContext('FileStorage')
 const structuredOfficeReaders = createStructuredOfficeReaders(path)
@@ -2333,12 +2338,13 @@ class FileStorage {
 
   /** Copies a stored file into the validated workspace of one Agent message. */
   public copyFileToAgentAttachment = async (
-    _: Electron.IpcMainInvokeEvent,
+    event: Electron.IpcMainInvokeEvent,
     id: string,
     workspace: string,
     sessionId: string,
     messageId: string,
-    fileName: string
+    fileName: string,
+    lease?: ScopeLease
   ): Promise<string> => {
     const safeFileName = validateAgentAttachmentFileName(fileName)
     const source = this.getStoredFilePath(id)
@@ -2346,7 +2352,15 @@ class FileStorage {
       throw new Error(t('new_assistant.media_attachment.too_large').replace('{{name}}', () => safeFileName))
     const attachmentDir = await ensureAgentAttachmentDirectory(workspace, sessionId, messageId)
     const destination = path.join(attachmentDir, safeFileName)
-    await fs.promises.copyFile(source, destination)
+    const tmp = path.join(attachmentDir, newCopyId() + '.tmp')
+    await fs.promises.copyFile(source, tmp, fs.constants.COPYFILE_EXCL)
+    try {
+      await fs.promises.rename(tmp, destination)
+    } finally {
+      await fs.promises.rm(tmp, { force: true })
+    }
+    if (lease && /\.(png|jpe?g|webp)$/i.test(destination))
+      await registerReferenceCopy(event.sender.id, lease, messageId, id, source, destination).catch(() => undefined)
     await recordVisionAttachment(sessionId, destination).catch(() => undefined)
     logger.debug(`Agent attachment copied successfully: ${id} to ${destination}`)
     return destination

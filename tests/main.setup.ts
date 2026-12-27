@@ -1,3 +1,5 @@
+import type * as FsModule from 'node:fs'
+
 import { vi } from 'vitest'
 
 // Mock LoggerService globally for main process tests
@@ -150,9 +152,12 @@ vi.mock('node:path', async () => {
   }
 })
 
-vi.mock('node:fs', () => {
+vi.mock('node:fs', async () => {
   const mock = {
+    constants: (await vi.importActual<typeof FsModule>('node:fs')).constants,
     promises: {
+      rename: vi.fn(),
+      rm: vi.fn(),
       access: vi.fn(),
       readFile: vi.fn(),
       writeFile: vi.fn(),

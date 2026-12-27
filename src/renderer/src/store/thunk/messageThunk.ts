@@ -1116,7 +1116,8 @@ const createAgentMessageStream = async (
   content: string,
   recoveryContext: string | undefined,
   signal: AbortSignal,
-  diagnosticId?: string
+  diagnosticId?: string,
+  capture?: string
 ): Promise<ReadableStream<TextStreamPart<Record<string, any>>>> => {
   assertAssistantExecutionAllowed(agentSession.agentId)
   if (!apiServer.enabled) {
@@ -1133,9 +1134,15 @@ const createAgentMessageStream = async (
     throw new Error('Unable to resend agent session message because the original user content is empty.')
   }
 
+  const ticket =
+    capture && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname)
+      ? await window.api.file.sealReferenceInput(capture, normalizedContent).catch(() => undefined)
+      : undefined
   const response = await fetch(url, {
     method: 'POST',
+    redirect: 'error',
     headers: {
+      ...(ticket ? { 'X-Zen-Admission': ticket } : {}),
       Authorization: `Bearer ${apiServer.apiKey}`,
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
@@ -1435,6 +1442,7 @@ const saveUpdatedBlockToDB = async (
 }
 
 interface AgentStreamParams {
+  fresh?: { rawText: string; blocks: MessageBlock[] }
   topicId: string
   assistant: Assistant
   assistantMessage: Message
@@ -1446,7 +1454,7 @@ interface AgentStreamParams {
 const fetchAndProcessAgentResponseImpl = async (
   dispatch: AppDispatch,
   getState: () => RootState,
-  { topicId, assistant, assistantMessage, agentSession, userMessageId, recoveryMode }: AgentStreamParams
+  { topicId, assistant, assistantMessage, agentSession, userMessageId, recoveryMode, fresh }: AgentStreamParams
 ) => {
   let callbacks: StreamProcessorCallbacks = {}
   let shouldShowWechatSync = false
@@ -1516,6 +1524,23 @@ const fetchAndProcessAgentResponseImpl = async (
       agentSession,
       getState().settings.apiServer
     )
+    let capture: string | undefined
+    if (fresh && !recoveryMode) {
+      const freshImages = fresh.blocks.filter((b) => b.type === MessageBlockType.IMAGE)
+      capture = await window.api.file
+        .captureReferenceInput?.({
+          sessionId: agentSession.sessionId,
+          messageId: userMessageId,
+          rawText: fresh.rawText,
+          fileIds: freshImages.flatMap((b) => (b.file ? [b.file.id + b.file.ext] : [])),
+          memory: freshImages.flatMap((b) =>
+            !b.file && b.url?.startsWith('data:image/') && !b.metadata?.channelImagePath
+              ? [{ id: b.id, url: b.url }]
+              : []
+          )
+        })
+        .catch(() => undefined)
+    }
     if (uiAttachments.failedFileNames?.length) {
       window.toast.warning(
         `有 ${uiAttachments.failedFileNames.length} 个附件未能复制到智能助手工作区，已继续使用可提取的文字内容处理。`
@@ -1540,8 +1565,17 @@ const fetchAndProcessAgentResponseImpl = async (
       getState
     )
     recordDiagnostic(assistantMessage.id, 'preparation', 'ready', { phase: 'attachments' })
+    const handles =
+      fresh?.blocks.flatMap((b) =>
+        b.type === MessageBlockType.IMAGE &&
+        !b.file &&
+        b.url?.startsWith('data:image/') &&
+        !b.metadata?.channelImagePath
+          ? ['attachment:' + b.id]
+          : []
+      ) ?? []
     const contentWithChannelAttachments = withAgentAttachmentInstruction(
-      userContent,
+      handles.length && capture ? userContent + '\n[Attached image references] ' + handles.join(', ') : userContent,
       [...channelImagePaths, ...uiAttachments.imagePaths],
       uiAttachments.filePaths,
       structuredAttachmentContext,
@@ -1675,7 +1709,8 @@ const fetchAndProcessAgentResponseImpl = async (
       requestContent,
       recoveryContext,
       requestLifecycle.signal,
-      diagnosticOperationId
+      diagnosticOperationId,
+      capture
     )
 
     // Store the previous session ID to detect /clear command
@@ -2137,7 +2172,8 @@ export const sendMessage =
     userMessageBlocks: MessageBlock[],
     assistant: Assistant,
     topicId: Topic['id'],
-    agentSession?: AgentSessionContext
+    agentSession?: AgentSessionContext,
+    rawText?: string
   ) =>
   async (dispatch: AppDispatch, getState: () => RootState) => {
     try {
@@ -2210,6 +2246,7 @@ export const sendMessage =
             assistant,
             assistantMessage,
             agentSession: activeAgentSession,
+            fresh: rawText === undefined ? undefined : { rawText, blocks: userMessageBlocks },
             userMessageId: userMessage.id
           })
         })

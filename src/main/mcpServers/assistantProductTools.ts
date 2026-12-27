@@ -17,7 +17,8 @@ import { type ManagedSearch, searchAssistantWeb } from './assistantWebSearch'
 export type AssistantProductOptions = {
   workspace: string
   approvePackages?: PackageApproval
-  imageStudio?: AssistantStudio
+  /** Retained for read-only task lookup even when the new-job catalog is unavailable. */
+  readonly imageStudio?: AssistantStudio
   readonly managedSearch?: ManagedSearch
   readonly scope?: ScopeLease
   readonly enablePreferences?: boolean

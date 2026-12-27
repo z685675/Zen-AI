@@ -71,6 +71,7 @@ import { migrateOcr232 } from './migrateOcr'
 import { resetDefaultAssistantRequestOverrides } from './migrations/defaultAssistantRequestOverrides'
 import { enableDefaultChatSearch } from './migrations/defaultChatSearch'
 import { addDefaultChatWorkspaceGuidance } from './migrations/defaultChatWorkspaceGuidance'
+import { matchesDefaultPrompt, migrateDefaultPrompt233 } from './migrations/defaultPrompt233'
 import { initialState as notesInitialState } from './note'
 import { defaultActionItems } from './selectionStore'
 import { initialState as settingsInitialState } from './settings'
@@ -3702,11 +3703,7 @@ const migrateConfig = {
   },
   '221': (state: RootState) => {
     try {
-      const shouldRefreshDefaultPrompt = (prompt?: string) =>
-        !prompt?.trim() ||
-        prompt.includes(
-          'Use web search only when search is enabled and the user explicitly requests online verification'
-        )
+      const shouldRefreshDefaultPrompt = (prompt?: string) => !prompt?.trim() || matchesDefaultPrompt(prompt)
 
       // Preserve third-party providers and topic choices on direct upgrades to 229.
       if (shouldRefreshDefaultPrompt(state.assistants.defaultAssistant.prompt)) {
@@ -3730,8 +3727,7 @@ const migrateConfig = {
   },
   '222': (state: RootState) => {
     try {
-      const shouldRefreshDefaultPrompt = (prompt?: string) =>
-        !prompt?.trim() || prompt.includes("Web search is controlled by the current conversation's explicit switch")
+      const shouldRefreshDefaultPrompt = (prompt?: string) => !prompt?.trim() || matchesDefaultPrompt(prompt)
 
       if (shouldRefreshDefaultPrompt(state.assistants.defaultAssistant.prompt)) {
         state.assistants.defaultAssistant.prompt = DEFAULT_AI_CHAT_SYSTEM_PROMPT
@@ -3834,7 +3830,8 @@ const migrateConfig = {
   '229': (state: RootState) => enableDefaultChatSearch(state),
   '230': (state: RootState) => addDefaultChatWorkspaceGuidance(state),
   '231': migrateBuiltinMcp,
-  '232': migrateOcr232
+  '232': migrateOcr232,
+  '233': migrateDefaultPrompt233
 }
 
 // 注意：添加新迁移时，记得同时更新 persistReducer

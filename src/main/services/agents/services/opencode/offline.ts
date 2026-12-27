@@ -6,7 +6,12 @@ import { OPENCODE_VERSION, type OpenCodeConfig } from './config'
 export function registerOpenCodeCompletionGuard(
   config: OpenCodeConfig,
   directory: string,
-  limits: { subagentConcurrency: number; subagentTurnLimit: number; fileBridge?: { url: string; token: string } }
+  limits: {
+    subagentConcurrency: number
+    subagentTurnLimit: number
+    previewBridge?: { url: string; token: string }
+    fileBridge?: { url: string; token: string }
+  }
 ): void {
   config.plugins.push({ package: directory, options: { mode: config.default_agent, ...limits } })
   // OpenCode matches absolute plugin targets as wildcard patterns. Keep its

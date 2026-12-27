@@ -400,6 +400,16 @@ const api = {
     download: (url: string, isUseContentType?: boolean) =>
       ipcRenderer.invoke(IpcChannel.File_Download, url, isUseContentType),
     copy: (fileId: string, destPath: string) => ipcRenderer.invoke(IpcChannel.File_Copy, fileId, destPath),
+    captureReferenceInput: (entry: {
+      sessionId: string
+      messageId: string
+      fileIds: string[]
+      rawText: string
+      turnId?: string
+      memory?: { id: string; url: string }[]
+    }): Promise<string | undefined> => ipcRenderer.invoke(IpcChannel.Reference_Capture, entry),
+    sealReferenceInput: (key: string, content: string): Promise<string | undefined> =>
+      ipcRenderer.invoke(IpcChannel.Reference_Seal, key, content),
     copyToAgentAttachment: (
       fileId: string,
       workspace: string,
@@ -809,8 +819,8 @@ const api = {
   agentSessionStream: {
     inputStatus: (sessionId: string): Promise<AgentRunInputStatus> =>
       ipcRenderer.invoke(IpcChannel.AgentSessionInput_Status, sessionId),
-    submitInput: (input: AgentRunInput): Promise<AgentInputReceipt> =>
-      ipcRenderer.invoke(IpcChannel.AgentSessionInput_Submit, input),
+    submitInput: (input: AgentRunInput, ticket?: string): Promise<AgentInputReceipt> =>
+      ipcRenderer.invoke(IpcChannel.AgentSessionInput_Submit, input, ticket),
     checkInput: (sessionId: string, id: string): Promise<AgentInputReceipt> =>
       ipcRenderer.invoke(IpcChannel.AgentSessionInput_Check, { sessionId, id }),
     subscribe: (sessionId: string) => ipcRenderer.invoke(IpcChannel.AgentSessionStream_Subscribe, { sessionId }),

@@ -286,6 +286,8 @@ class AssistantServer {
         if (this.product && assistantMediaTools.some((tool) => tool.name === toolName)) {
           if (this.product.readOnly || this.product.allowedTools)
             throw new Error('Media tools require interactive Build mode')
+          if (!getAssistantMediaTools(this.product.imageStudio).some((tool) => tool.name === toolName))
+            throw Error('Media tool unavailable')
           this.product.onStage?.(toolName, args)
           return await callAssistantMediaTool(toolName, args, this.product, extra.signal)
         }

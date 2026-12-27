@@ -231,7 +231,15 @@ describe('FileStorage structured Office parsing', () => {
     expect(path.normalize(destination)).toBe(
       path.join(tempDir, '.zen-ai', 'ui-attachments', 'session-1', 'message-1', '01-source.txt')
     )
-    expect(mockedFs.promises.copyFile).toHaveBeenCalledWith(expect.stringMatching(/[\\/]source\.txt$/), destination)
+    expect(mockedFs.promises.copyFile).toHaveBeenCalledWith(
+      expect.stringMatching(/[\\/]source\.txt$/),
+      expect.stringMatching(/\.tmp$/),
+      fs.constants.COPYFILE_EXCL
+    )
+    const temp = vi.mocked(mockedFs.promises.copyFile).mock.calls.at(-1)![1]
+    expect(path.dirname(String(temp))).toBe(path.dirname(destination))
+    expect(mockedFs.promises.rename).toHaveBeenCalledWith(temp, destination)
+    expect(mockedFs.promises.rm).toHaveBeenCalledWith(temp, { force: true })
   })
 
   it('rejects traversal in Agent attachment identifiers and file names', async () => {

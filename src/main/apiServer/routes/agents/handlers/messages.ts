@@ -6,6 +6,7 @@ import {
   type StreamAbortController
 } from '@main/apiServer/utils/createStreamAbortController'
 import { agentService, sessionMessageService, sessionService } from '@main/services/agents'
+import { consumeReferenceTicket } from '@main/services/agents/referenceGrants'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
 import {
   isAssistantExecutionAllowed,
@@ -117,6 +118,7 @@ export const createMessage = async (req: Request, res: Response): Promise<void> 
       abortController,
       {
         mirrorToBoundChannel: true,
+        referenceInput: consumeReferenceTicket(req.get('X-Zen-Admission'), sessionId, messageData.content),
         displayContent: messageData.content,
         diagnosticId
       }

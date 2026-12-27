@@ -36,10 +36,10 @@ export function registerSessionStreamIpc(): void {
     const status = getAgentRunInputStatus(id)
     return { ...status, active: status.active || hasSessionActivity(id) }
   })
-  ipcMain.handle(IpcChannel.AgentSessionInput_Submit, (_event, raw: unknown) => {
+  ipcMain.handle(IpcChannel.AgentSessionInput_Submit, (_event, raw: unknown, ticket?: string) => {
     const parsed = inputSchema.safeParse(raw)
     if (!parsed.success) return { id: '', state: 'rejected', code: 'invalid_input' }
-    return submitAgentRunInput(parsed.data)
+    return submitAgentRunInput(parsed.data, ticket)
   })
   ipcMain.handle(IpcChannel.AgentSessionInput_Check, (_event, raw: unknown) => {
     const { sessionId, id } = z.object({ sessionId: inputId, id: inputId }).parse(raw)

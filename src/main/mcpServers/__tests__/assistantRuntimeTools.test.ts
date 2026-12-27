@@ -58,10 +58,11 @@ vi.mock('electron', () => ({
   }
 }))
 
+import { VisionOcrError } from '@main/services/vision/visionOcrError'
+
 import AssistantServer from '../assistant'
 import { createDocxBuffer } from '../assistantDocx'
 import * as literature from '../assistantLiterature'
-import { VisionOcrError } from '@main/services/vision/visionOcrError'
 import { assessOcrLayoutRisk, ocrPdf } from '../assistantOcr'
 import * as officeRender from '../assistantOfficeRender'
 import type { AssistantProductOptions } from '../assistantProductTools'
@@ -472,7 +473,7 @@ describe('AssistantServer runtime tools', () => {
       provider: { id: 'zen', name: 'Local fixture', apiHost: 'http://127.0.0.1:1', apiKey: 'fixture', models: [] },
       session: 'fixture',
       directory: root,
-      availableModels: ['gpt-image-2.6'] as const,
+      catalog: undefined,
       request: studioRequest
     }
     for (const options of [undefined, product, { ...product, imageStudio }]) {
@@ -2379,9 +2380,12 @@ describe('AssistantServer runtime tools', () => {
     const tinyPng = await sharp({ create: { width: 16, height: 16, channels: 3, background: 'white' } })
       .png()
       .toBuffer()
-    const screenshotSpy = vi.spyOn(PDFParse.prototype, 'getScreenshot').mockImplementation(async (params: any) => ({
-      pages: [{ pageNumber: params.partial[0], data: tinyPng }]
-    }) as any)
+    const screenshotSpy = vi.spyOn(PDFParse.prototype, 'getScreenshot').mockImplementation(
+      async (params: any) =>
+        ({
+          pages: [{ pageNumber: params.partial[0], data: tinyPng }]
+        }) as any
+    )
     mocks.listOcrProviders.mockReturnValue(['system'])
     mocks.ocr.mockResolvedValue({ text: 'Local fallback text for pages over cloud limit.' })
     const extractVisionOcr = Object.assign(

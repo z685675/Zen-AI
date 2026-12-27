@@ -70,6 +70,7 @@ function rememberUnsupportedKey(scope: string, error: string) {
  * restarting OpenCode or writing provider credentials into project files.
  */
 export type GatewayOptions = {
+  previewDirectory?: string
   binding: GatewayBinding
   approvedModels?: readonly string[]
   record: TransportEvent
@@ -79,6 +80,7 @@ export type GatewayOptions = {
 }
 export async function createOpenCodeGateway({
   binding,
+  previewDirectory,
   approvedModels,
   record,
   dailyModel,
@@ -96,6 +98,7 @@ export async function createOpenCodeGateway({
     target.hash
   )
     throw new Error('Unsupported new assistant Provider address')
+  const previewToken = randomBytes(32).toString('hex')
   const token = randomBytes(32).toString('hex')
   const affinity = session ? 'zen-' + stableHash(session.sessionId + '|' + session.modelId) : undefined
   const scope = session ? JSON.stringify([target.origin, session.modelId]) : undefined
@@ -274,6 +277,38 @@ export async function createOpenCodeGateway({
       assertCurrent(binding.scope)
     } catch {
       res.writeHead(401).end()
+      return
+    }
+    if (req.url?.startsWith('/zen-preview') || req.headers['x-zen-preview'] !== undefined) {
+      if (
+        req.url !== '/zen-preview' ||
+        !round ||
+        !previewDirectory ||
+        req.method !== 'POST' ||
+        req.headers['x-zen-preview'] !== previewToken
+      ) {
+        res.writeHead(401).end()
+        return
+      }
+      try {
+        check(round)
+        const chunks: Buffer[] = []
+        let size = 0
+        for await (const piece of req) {
+          size += piece.length
+          if (size > 131072) throw Error('Oversize preview request')
+          chunks.push(piece)
+        }
+        const list = JSON.parse(Buffer.concat(chunks).toString())
+        if (!Array.isArray(list) || list.length > 256) throw Error('Invalid preview batch')
+        const { reconcilePreview } = await import('../../imagePreviews')
+        check(round)
+        const answer = await Promise.all(list.map((e) => reconcilePreview(previewDirectory, round.ctx, e)))
+        check(round)
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(answer))
+      } catch {
+        res.writeHead(400).end()
+      }
       return
     }
     if (!round || !round.close.open || stopped || req.headers['x-zen-runtime-token'] !== token) {
@@ -497,6 +532,9 @@ export async function createOpenCodeGateway({
   })
   const port = await listenOnLoopback(server)
   return {
+    previewBridge: previewDirectory
+      ? { url: 'http://127.0.0.1:' + port + '/zen-preview', token: previewToken }
+      : undefined,
     baseURL: `http://127.0.0.1:${port}${target.pathname.replace(/\/$/, '')}`,
     token,
     beginTurn,

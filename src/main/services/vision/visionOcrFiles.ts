@@ -110,7 +110,7 @@ export async function readAuthorizedVisionFile(
   file: string,
   policy: VisionUploadPolicy,
   signal?: AbortSignal,
-  options?: { readContent?: boolean }
+  options?: { readContent?: boolean; maxBytes?: number; rejectLinks?: boolean }
 ) {
   signal?.throwIfAborted()
   if (!policy.uploadAllowed || policy.offlineOnly) throw new VisionOcrError('upload_denied')
@@ -123,6 +123,13 @@ export async function readAuthorizedVisionFile(
   )
     throw new VisionOcrError('upload_denied')
   try {
+    const checkParents = async () => {
+      if (!options?.rejectLinks) return
+      for (let dir = path.dirname(requested); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+        if ((await fs.lstat(dir)).isSymbolicLink()) throw new VisionOcrError('upload_denied')
+      }
+    }
+    await checkParents()
     const before = await fs.lstat(requested, { bigint: true })
     if (!before.isFile() || before.nlink !== 1n) throw new VisionOcrError('upload_denied')
     const fd = await fs.open(requested, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
@@ -130,6 +137,7 @@ export async function readAuthorizedVisionFile(
       const opened = await fd.stat({ bigint: true })
       const real = await fs.realpath(requested)
       const validate = async () => {
+        await checkParents()
         if (
           identity(before) !== identity(await fd.stat({ bigint: true })) ||
           identity(before) !== identity(await fs.lstat(requested, { bigint: true })) ||
@@ -140,7 +148,8 @@ export async function readAuthorizedVisionFile(
       }
       if (!opened.isFile() || identity(opened) !== identity(before)) throw new VisionOcrError('file_changed')
       await authorize(requested, real, opened, policy)
-      if (opened.size > BigInt(MAX_FILE_BYTES)) throw new VisionOcrError('payload_too_large')
+      if (opened.size > BigInt(Math.min(options?.maxBytes ?? MAX_FILE_BYTES, MAX_FILE_BYTES)))
+        throw new VisionOcrError('payload_too_large')
       if (opened.size < 12n) throw new VisionOcrError('invalid_file')
       await validate()
       const header = Buffer.alloc(12)
@@ -162,7 +171,7 @@ export async function readAuthorizedVisionFile(
       await validate()
       if (visionFileFormat(bytes) !== format) throw new VisionOcrError('file_changed')
       signal?.throwIfAborted()
-      return { bytes, format }
+      return options?.rejectLinks ? { bytes, format, identity: identity(opened) } : { bytes, format }
     } finally {
       await fd.close()
     }

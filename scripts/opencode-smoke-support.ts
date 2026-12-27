@@ -34,7 +34,8 @@ export async function smokeGateway(
   record: TransportEvent = () => {},
   sessionId = 'fixture',
   dailyModel?: string,
-  cache = false
+  cache = false,
+  previewDirectory?: string
 ) {
   const { createOpenCodeGateway } = await import('../src/main/services/agents/services/opencode/gateway')
   const scope = await captureScope({ sessionId })
@@ -42,6 +43,7 @@ export async function smokeGateway(
   assert.equal(new URL(binding.baseURL).hostname, '127.0.0.1')
   const gateway = await createOpenCodeGateway({
     binding,
+    previewDirectory,
     record,
     dailyModel,
     approvedModels: Object.keys(config.providers['zen-selected'].models),
@@ -53,7 +55,12 @@ export async function smokeGateway(
   })
   assert(!binding.apiKey || !JSON.stringify(wire).includes(binding.apiKey))
   assert(!JSON.stringify(wire).includes('fixture-application-secret'))
-  return { ...gateway, wire, open: () => gateway.beginTurn(beginRoot(admitRoot(sessionId), scope, signal)) }
+  return {
+    ...gateway,
+    wire,
+    open: (ctx = beginRoot(admitRoot(sessionId), scope, signal)) => gateway.beginTurn(ctx),
+    newTurn: () => beginRoot(admitRoot(sessionId), scope, signal)
+  }
 }
 
 export function smokeArguments() {
@@ -92,6 +99,7 @@ export async function startSmokeRuntime(options: {
   resources?: string
   config: OpenCodeConfig
   signal: AbortSignal
+  previewBridge?: { url: string; token: string }
   fileBridge?: { url: string; token: string }
   environment?: NodeJS.ProcessEnv
   toolBinDir?: string
@@ -108,6 +116,7 @@ export async function startSmokeRuntime(options: {
     resources ? path.join(resources, 'opencode-runtime') : path.resolve(__dirname, '../resources/opencode-runtime')
   )
   registerOpenCodeCompletionGuard(config, plugin, {
+    ...(options.previewBridge ? { previewBridge: options.previewBridge } : {}),
     ...(options.fileBridge ? { fileBridge: options.fileBridge } : {}),
     subagentConcurrency: options.subagentConcurrency ?? 2,
     subagentTurnLimit: options.subagentTurnLimit ?? 16

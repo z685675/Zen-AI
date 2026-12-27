@@ -14,37 +14,19 @@ describe('new assistant task contract', () => {
     const session = { id: 'office', accessible_paths: ['/workspace'], configuration: {} } as GetAgentSessionResponse
     const build = getOpenCodeSharedInstructions(session, false, '', true)
     expect(build).not.toContain('zen-validate-data')
-    expect(build).toContain('tools.mcp__assistant_.search_skills')
-    expect(build).toContain('tools.mcp__assistant_.install_skill')
+    expect(build).toContain('search_skills')
+    expect(build).toContain('python_execute')
+    expect(build).toContain('tools.mcp__assistant_.generate_image')
+    expect(build).toContain('tools.mcp__assistant_.edit_image')
+    expect(build).toContain('task_id')
+    expect(build).toContain('present_files')
     expect(build).toContain('tools.mcp__assistant_.remember_preference')
     expect(build).toContain('tools.mcp__assistant_.forget_preference')
     expect(build).toContain('tools.mcp__assistant_.list_preferences')
-    expect(build).toContain('first action in one sentence')
-    expect(build).toContain('at most two automatic visual repair rounds')
-    expect(build).toContain('visit numbered pages')
-    expect(build).toContain('glob and read with read/read_document')
-    expect(build).toContain('avoid Shell (Get-ChildItem/Get-Content)')
-    expect(build).toContain('Never recursively list hidden folders like .agents or .claude')
-    expect(build).toContain('until a tool confirms it exists in the workspace')
-    expect(build).toContain('say it was not created')
-    expect(build).toContain('execute to call tools.mcp__assistant_.generate_image or tools.mcp__assistant_.edit_image')
     expect(getOpenCodeSharedInstructions(session)).not.toMatch(/generate_image|edit_image/)
     expect(
       getOpenCodeSharedInstructions({ ...session, configuration: { permission_mode: 'plan' } }, false, '', true)
-    ).not.toMatch(/generate_image|edit_image|list_preferences/)
-    expect(build).toContain('register the final file with tools.mcp__assistant_.present_files')
-    expect(build).toContain('execute with tools.mcp__assistant_.python_execute (request dependencies with packages)')
-    expect(build).toContain('never via shell using python, python3 or fc-list')
-    expect(build).toContain('formula-driven Excel summary or document without putting each file into context')
-    expect(build).toContain('Ask for a login handoff only if the page actually blocks access')
-    expect(build).toContain('which pages you checked')
-    expect(build).not.toContain('skill requires name')
-    expect(getOpenCodeSharedInstructions({ ...session, configuration: { permission_mode: 'plan' } })).not.toContain(
-      'first action in one sentence'
-    )
-    expect(getOpenCodeSharedInstructions({ ...session, configuration: { permission_mode: 'plan' } })).not.toContain(
-      'For requested batches of similar files'
-    )
+    ).not.toMatch(/generate_image|edit_image/)
   })
 
   it('limits tool recovery and automatic conversion to the explicit user request', () => {
@@ -102,12 +84,11 @@ describe('new assistant task contract', () => {
     }
   )
   it('keeps a finite stable contract instead of copying the legacy orchestration prompt', () => {
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS.length).toBeLessThan(6_000)
+    expect(OPENCODE_SYSTEM_INSTRUCTIONS.length).toBeLessThanOrEqual(500)
     expect(OPENCODE_SYSTEM_INSTRUCTIONS).not.toMatch(/\b(?:Exa|checkpoint|heartbeat|codex|claude-code|soul_enabled)\b/i)
   })
   it('does not make greetings run tools, skill discovery or environment checks', () => {
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('Answer greetings and simple questions directly, without tools')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('skill discovery or environment checks')
+    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('简单问题直接作答')
   })
   it('routes command-line, web and native work to the respective tools', () => {
     const session = { id: 'session', accessible_paths: ['workspace'] } as GetAgentSessionResponse
@@ -124,44 +105,28 @@ describe('new assistant task contract', () => {
     expect(withDesktop).toContain('Never use mcp__desktop_* on Zen AI windows')
     expect(withDesktop).toContain('the built-in browser, even when it is popped out')
   })
-  it('requires real deliverables and explains the limits of validation', () => {
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('actually do that work')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('A tool error or incomplete check is not success')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('existence-only is not content validation')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('do not register its unchanged output again')
-  })
-  it('covers inventory, provenance, batching and partial attachment evidence', () => {
+  it('retains product identity, safety, evidence and delivery constraints', () => {
     for (const rule of [
-      'saved-path and failed-attachment lists',
-      'sheet, page or section provenance',
-      'manageable batches',
-      'not all files at once or again every turn',
-      'OCR fallback is partial evidence',
-      'Never silently omit an attachment',
-      'do not fabricate a complete result'
-    ]) {
-      expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain(rule)
-    }
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('read_document')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('continuation cursor')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('ocr_file for scanned pages')
-  })
-  it('keeps safe recovery, actual sources and existing authorization boundaries', () => {
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('never replay completed writes')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('Cite real source pages')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('already explicitly authorized')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('WeChat/tasks require opt-in in Settings')
-    expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain('Native memory is this conversation only')
-  })
-  it('defaults document edits to working copies and keeps deletion and overwrite consent separate', () => {
-    for (const rule of [
+      'Zen AI 是用户当前使用的桌面产品',
+      'Plan 只读',
+      '授权路径',
+      '不授予权限',
+      '付费',
+      '拒绝后不得绕过',
+      '不得绕过或重放',
+      'read_document',
+      '游标',
+      'ocr_file',
+      '注明来源',
+      '核对原件',
       'prepare_file_copy',
-      'edit only its working_path',
-      'Preserve originals and prior results across turns',
-      'confirmation even in automatic mode',
-      'Backup alone is not authorization',
-      'Deletion needs separate exact-target consent',
-      'create_file/OCR number name conflicts'
+      'working_path',
+      '单独确认并验证备份',
+      '删除另需指定目标授权',
+      'validate_file',
+      '文件存在不代表内容',
+      'present_files',
+      '本会话记忆'
     ])
       expect(OPENCODE_SYSTEM_INSTRUCTIONS).toContain(rule)
   })

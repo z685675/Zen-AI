@@ -66,7 +66,7 @@ export class OpenCodeTurnInput {
     this.latest = messageId
   }
 
-  async submit(input: AgentRunInput): Promise<AgentInputReceipt> {
+  async submit(input: AgentRunInput, ticket?: string): Promise<AgentInputReceipt> {
     const hash = createHash('sha256')
       .update(JSON.stringify([input.text, input.images]))
       .digest('hex')
@@ -93,6 +93,8 @@ export class OpenCodeTurnInput {
     entry.settled = (async () => {
       let dispatched = false
       try {
+        const refs = ticket ? await import('../../referenceGrants') : undefined
+        const grant = refs?.consumeReferenceTicket(ticket, input.sessionId, input.text, input.turnId, input.id)
         const text = await this.prepareText(input.text)
         if (!this.status().active) {
           receipt.state = 'rejected'
@@ -116,6 +118,7 @@ export class OpenCodeTurnInput {
           this.signal
         )
 
+        if (this.turn && grant) refs?.attachReferences(this.turn.rootTaskId, grant)
         if (receipt.state === 'uncertain') receipt.state = 'accepted'
         delete receipt.code
         if (receipt.nativeMessageId! > this.latest) this.latest = receipt.nativeMessageId!
@@ -193,9 +196,9 @@ export class OpenCodeTurnInput {
 export const getAgentRunInputStatus = (sessionId: string): AgentRunInputStatus =>
   turns.get(sessionId)?.status() ?? { active: false, ready: false }
 
-export const submitAgentRunInput = (input: AgentRunInput): Promise<AgentInputReceipt> => {
+export const submitAgentRunInput = (input: AgentRunInput, ticket?: string): Promise<AgentInputReceipt> => {
   const turn = receipts.get(key(input.sessionId, input.id)) ?? turns.get(input.sessionId)
-  return turn?.submit(input) ?? Promise.resolve({ id: input.id, state: 'rejected', code: 'not_running' })
+  return turn?.submit(input, ticket) ?? Promise.resolve({ id: input.id, state: 'rejected', code: 'not_running' })
 }
 
 export const checkAgentRunInput = (sessionId: string, id: string): Promise<AgentInputReceipt> =>

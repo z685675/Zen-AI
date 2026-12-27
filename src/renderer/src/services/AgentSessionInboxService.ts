@@ -13,6 +13,7 @@ import { DEFAULT_DSH_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agen
 import FileManager from './FileManager'
 
 const logger = loggerService.withContext('AgentSessionInbox')
+const freshEntries = new WeakSet<AgentInboxEntry>()
 const STORAGE_KEY = 'agent-session-inbox:v1'
 type SendArguments = Parameters<typeof sendMessage>
 export type AgentInboxPayload = {
@@ -91,6 +92,7 @@ export class AgentSessionInbox {
       delivery,
       state: delivery === 'queue' ? 'queued' : 'sending'
     }
+    freshEntries.add(entry)
     this.entries = [...this.entries, entry]
     try {
       this.publish(true)
@@ -286,7 +288,16 @@ export function getAgentSessionInbox() {
       return latest && ['error', 'paused'].includes(latest.status) ? latest.id : undefined
     },
     send: async (entry) => {
-      await store.dispatch(sendMessage(...entry.args))
+      await store.dispatch(
+        sendMessage(
+          entry.args[0],
+          entry.args[1],
+          entry.args[2],
+          entry.args[3],
+          entry.args[4],
+          freshEntries.has(entry) ? entry.text : undefined
+        )
+      )
       await waitForTopicQueue(entry.args[3])
       const answer = selectMessagesForTopic(store.getState(), entry.args[3]).find(
         (message) => message.askId === entry.id
@@ -320,7 +331,7 @@ export function getAgentSessionInbox() {
           images.push({ data: (await FileManager.readBase64File(file)).replace(/^data:[^,]+,/, ''), media_type: mime })
         }
       }
-      return window.api.agentSessionStream.submitInput({
+      const input = {
         sessionId: entry.sessionId,
         turnId: current.turnId,
         id: entry.id,
@@ -328,7 +339,22 @@ export function getAgentSessionInbox() {
           .filter(Boolean)
           .join('\n\n'),
         images
-      })
+      }
+      const capture = freshEntries.has(entry)
+        ? await window.api.file
+            .captureReferenceInput?.({
+              sessionId: entry.sessionId,
+              turnId: current.turnId,
+              messageId: entry.id,
+              rawText: entry.text,
+              fileIds: entry.files.map((f) => f.id + f.ext)
+            })
+            .catch(() => undefined)
+        : undefined
+      const ticket = capture
+        ? await window.api.file.sealReferenceInput(capture, input.text).catch(() => undefined)
+        : undefined
+      return window.api.agentSessionStream.submitInput(input, ticket)
     },
     check: (entry) => window.api.agentSessionStream.checkInput(entry.sessionId, entry.id),
     accepted: async (entry) => {

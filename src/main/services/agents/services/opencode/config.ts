@@ -258,6 +258,7 @@ export function buildOpenCodeConfig(input: {
       '-opencode.tool.classify',
       '-opencode.tool.machine',
       '-opencode.tool.session-search',
+      '-opencode.tool.cross-session',
       '-opencode.tool.session-interrupt',
       '-opencode.tools.mcp-events',
       '-opencode.tools.mcp-resources'
@@ -269,6 +270,7 @@ export function buildOpenCodeConfig(input: {
             mode: string
             subagentConcurrency: number
             subagentTurnLimit: number
+            previewBridge?: { url: string; token: string }
             fileBridge?: { url: string; token: string }
           }
         }
@@ -276,13 +278,12 @@ export function buildOpenCodeConfig(input: {
     permissions,
     agents: {
       build: {
-        system: "You are Zen AI's assistant.",
         permissions: [
           rule('subagent', 'deny'),
           ...(build ? [rule('subagent', 'ask', 'general'), rule('subagent', 'allow', 'explore')] : [])
         ]
       },
-      plan: { system: "You are Zen AI's assistant." },
+      plan: {},
       title: { disabled: true },
       explore: {
         system: `${system}\n\nInspect authorized sources and report findings. Use only glob, grep and read.`,

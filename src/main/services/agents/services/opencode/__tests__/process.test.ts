@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const providers = { 'zen-selected': { settings: { baseURL: 'http://127.0.0.1/v1' }, headers: {} } }
 const mocks = vi.hoisted(() => ({
+  probe: vi.fn(),
   rename: vi.fn(),
   mkdir: vi.fn(),
   cp: vi.fn(),
@@ -9,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   assistant: vi.fn(() => true),
   browser: vi.fn(() => true)
 }))
+vi.mock('@main/mcpServers/assistantImageAccess', () => ({ probeAssistantImageAccess: mocks.probe }))
 vi.mock('@main/utils', () => ({
   getDataPath: (name: string) => `/owned/${name}`,
   getResourcePath: () => '/resources',
@@ -337,4 +339,29 @@ describe('OpenCode owned process leases', () => {
     const [source, archive] = mocks.rename.mock.calls[0]
     expect(mocks.rename).toHaveBeenNthCalledWith(2, archive, source)
   })
+})
+
+it('refreshes before runtime reuse and rebuilds only on a changed image matrix while keeping binding scope', async () => {
+  const mod = await import('../process')
+  const start = vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
+  const signal = new AbortController().signal
+  const config = {
+    default_agent: 'build',
+    providers: { 'zen-selected': { settings: { baseURL: 'http://127.0.0.1/v1', apiKey: 'fixture' } } }
+  }
+  const get = () => mod.getOpenCodeProcess('catalog', '/workspace', config, [], signal, undefined, undefined, 'daily')
+  mocks.probe.mockResolvedValue({ submissionLookup: true, models: [{ id: 'first' }] })
+  const first = await get()
+  first.release()
+  expect(await get()).toBe(first)
+  first.release()
+  mocks.probe.mockResolvedValue({ submissionLookup: true, models: [{ id: 'second' }] })
+  const second = await get()
+  expect(second).not.toBe(first)
+  expect(second.scope.ownerKey).toBe(first.scope.ownerKey)
+  expect(second.catalog?.models[0].id).toBe('second')
+  second.release()
+  expect(mocks.probe).toHaveBeenCalledTimes(3)
+  expect(start).toHaveBeenCalledTimes(2)
+  second.stop()
 })

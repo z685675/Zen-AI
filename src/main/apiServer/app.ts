@@ -68,6 +68,9 @@ app.use(
       done(null, local)
     },
     allowedHeaders: [
+      'X-Zen-Admission',
+      'X-Zen-Diagnostic-Operation',
+      'Cache-Control',
       'Content-Type',
       'Authorization',
       'X-API-Key',

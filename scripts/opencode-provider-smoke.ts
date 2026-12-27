@@ -7,6 +7,7 @@ import path from 'node:path'
 
 import { listenOnLoopback } from '../packages/shared/utils/loopbackServer'
 import { buildOpenCodeConfig, OPENCODE_VERSION } from '../src/main/services/agents/services/opencode/config'
+import { getOpenCodeSharedInstructions } from '../src/main/services/agents/services/opencode/instructions'
 import { smokeGateway } from './opencode-smoke-support'
 import { observeTurn, smokeArguments, smokePrompt, startSmokeRuntime } from './opencode-smoke-support'
 
@@ -90,9 +91,10 @@ function send(res: ServerResponse, protocol: Protocol, refused: boolean) {
   res.end()
 }
 
-async function probe(format: (typeof formats)[number], resources?: string) {
+async function probe(format: (typeof formats)[number], resources?: string, variant?: 'override' | 'native') {
   const root = await mkdtemp(path.join(os.tmpdir(), rootPrefix))
   const signal = AbortSignal.timeout(45_000)
+  const bodies: Record<string, any>[] = []
   const errors: unknown[] = []
   const captures: Array<{ pathname: string; contentEncoding: string; cacheKey?: string }> = []
   const encodings: unknown[] = []
@@ -115,6 +117,7 @@ async function probe(format: (typeof formats)[number], resources?: string) {
       const raw = Buffer.concat(chunks).toString('utf8')
       assert(!raw.includes('local-fixture') && !raw.includes('fixture-application-secret'))
       const body = JSON.parse(raw)
+      bodies.push(body)
       captures.push({
         pathname,
         contentEncoding: req.headers['content-encoding'] ?? 'identity',
@@ -147,6 +150,15 @@ async function probe(format: (typeof formats)[number], resources?: string) {
       skillPaths: [],
       api: { host: '127.0.0.1', port, apiKey: '' }
     })
+    if (variant) {
+      for (const agent of [config.agents.build, config.agents.plan]) {
+        if (variant === 'override') Object.assign(agent, { system: "You are Zen AI's assistant." })
+        else Reflect.deleteProperty(agent, 'system')
+      }
+      if (!config.plugins.includes('-opencode.tool.cross-session')) config.plugins.push('-opencode.tool.cross-session')
+      assert(config.plugins.includes('-opencode.tool.session-search'))
+      assert(config.policies.some((p) => p.resource === 'opencode_session_*:*' && p.effect === 'deny'))
+    }
     gateway = await smokeGateway(
       config,
       signal,
@@ -157,7 +169,95 @@ async function probe(format: (typeof formats)[number], resources?: string) {
       undefined,
       true
     )
-    runtime = await startSmokeRuntime({ root, workspace: root, resources, config: gateway.wire, signal })
+    const start = () =>
+      startSmokeRuntime({ root, workspace: root, resources, config: structuredClone(gateway!.wire), signal })
+    runtime = await start()
+    if (variant) {
+      const questions = [
+        '核验销售表总额',
+        '只读检查合同条款',
+        '整理产品说明书',
+        '分析施工记录',
+        '汇总门诊排班',
+        '比较发票金额',
+        '制作教学提纲',
+        '排查测试失败'
+      ]
+      let sid = (await runtime.client.createSession('Golden', signal)).id
+      for (const [step, stage] of [
+        'cold',
+        'plan',
+        'build',
+        'update',
+        'restart',
+        'branch',
+        'repeat',
+        'final'
+      ].entries()) {
+        if (stage === 'restart') {
+          await runtime.stop()
+          runtime = await start()
+        }
+        const client = runtime.client
+        if (stage === 'branch') sid = (await client.fork(sid, undefined, signal)).id
+        const agent = stage === 'plan' ? 'plan' : 'build'
+        await client.switchAgent(sid, agent, signal)
+        const system = getOpenCodeSharedInstructions({
+          id: sessionId,
+          accessible_paths: [root],
+          configuration: { permission_mode: agent }
+        } as never)
+        const marker = 'ZEN_EPOCH_' + step
+        await client.setInstructions(sid, 'zen-session', [system, marker, 'ZEN_HARD_BOUNDARY'].join('\n'), signal)
+        const handle = gateway.open()
+        try {
+          const result = await observeTurn(client, sid, () => smokePrompt(client, sid, questions[step], signal), signal)
+          assert.equal(result.terminal.type, 'session.execution.succeeded')
+        } finally {
+          await handle.finish('success')
+        }
+        const body = bodies.at(-1)!
+        const raw = JSON.stringify(body)
+        const messages = body.messages ?? body.input ?? body.contents
+        const header =
+          body.system ??
+          body.systemInstruction ??
+          body.instructions ??
+          messages.filter((m: any) => ['system', 'developer'].includes(m.role))
+        const tools = JSON.stringify(body.tools ?? [])
+        assert(!tools.includes('opencode_session_search'))
+        const epochs = raw.match(/ZEN_EPOCH_\d+/g)
+        process.stdout.write(
+          JSON.stringify({
+            protocol: format.protocol,
+            variant,
+            stage,
+            systemBytes: Buffer.byteLength(JSON.stringify(header)),
+            toolsBytes: Buffer.byteLength(tools),
+            historyBytes: Buffer.byteLength(
+              JSON.stringify(messages.filter((m: any) => !['system', 'developer'].includes(m.role)))
+            ),
+            epochs,
+            identity: raw.includes('Zen AI'),
+            native: JSON.stringify(header).slice(0, 90),
+            tools: tools.length
+          }) + '\n'
+        )
+        assert(
+          raw.includes(marker) &&
+            raw.includes('ZEN_HARD_BOUNDARY') &&
+            raw.includes('Zen AI 是用户当前使用的桌面产品') &&
+            raw.includes('Plan 只读') &&
+            tools.length > 2
+        )
+        assert.deepEqual(
+          epochs?.sort(),
+          Array.from({ length: step + 1 }, (_, i) => 'ZEN_EPOCH_' + i)
+        )
+      }
+      assert.deepEqual(errors, [])
+      return
+    }
     const { client } = runtime
     const { id } = await client.createSession('Protocol fixture', signal)
     const run = async () => {
@@ -227,6 +327,11 @@ async function probe(format: (typeof formats)[number], resources?: string) {
 
 async function main() {
   const { mode, resources } = smokeArguments()
+  if (mode === '--comparison') {
+    for (const format of formats)
+      for (const variant of ['override', 'native'] as const) await probe(format, resources, variant)
+    return
+  }
   assert(!mode, 'Expected only an optional resources directory')
   for (const format of formats) await probe(format, resources)
 }

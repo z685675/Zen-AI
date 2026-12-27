@@ -43,8 +43,13 @@ import type { ProxyConfig } from 'electron'
 import { BrowserWindow, dialog, ipcMain, session, shell, systemPreferences, webContents } from 'electron'
 import fontList from 'font-list'
 
-import { captureAccount } from './services/accountScope'
+import {
+  assertCurrent as checkReferenceOwner,
+  captureAccount,
+  scopeStamp as referenceStamp
+} from './services/accountScope'
 import { agentMessageRepository } from './services/agents/database'
+import { captureReferenceInput, sealReferenceInput } from './services/agents/referenceGrants'
 import { bootstrapBuiltinAgents } from './services/agents/services/builtin/BuiltinAgentBootstrap'
 import { getSessionModelRecoveryIntent } from './services/agents/services/managedModelRecovery'
 import { AssistantFileChangeStore } from './services/agents/services/opencode/fileChanges'
@@ -884,7 +889,35 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
   ipcMain.handle(IpcChannel.File_GetPdfInfo, fileManager.pdfPageCount.bind(fileManager))
   ipcMain.handle(IpcChannel.File_Download, fileManager.downloadFile.bind(fileManager))
   ipcMain.handle(IpcChannel.File_Copy, fileManager.copyFile.bind(fileManager))
-  ipcMain.handle(IpcChannel.File_CopyToAgentAttachment, fileManager.copyFileToAgentAttachment.bind(fileManager))
+  ipcMain.handle(IpcChannel.Reference_Capture, async (event, entry) => {
+    if (!isMainFrame(event, getMainWindow()) || typeof entry?.sessionId !== 'string') return
+    const stamp = referenceStamp(entry.sessionId)
+    const session = await sessionService.getSession(DEFAULT_OPENCODE_AGENT_ID, entry.sessionId)
+    const root = session?.accessible_paths[0]
+    if (!root) return
+    checkReferenceOwner(stamp)
+    return captureReferenceInput(event.sender.id, await captureAccount(entry.sessionId, root), root, entry)
+  })
+  ipcMain.handle(IpcChannel.Reference_Seal, (event, key, text) =>
+    isMainFrame(event, getMainWindow()) ? sealReferenceInput(event.sender.id, key, text) : undefined
+  )
+  ipcMain.handle(IpcChannel.File_CopyToAgentAttachment, async (event, id, workspace, sessionId, messageId, name) => {
+    if (!isMainFrame(event, getMainWindow())) throw Error('Invalid attachment sender')
+    const stamp = referenceStamp(sessionId)
+    const session = await sessionService.getSession(DEFAULT_OPENCODE_AGENT_ID, sessionId)
+    const root = session?.accessible_paths[0]
+    if (!root || path.relative(root, workspace) !== '') throw Error('Invalid attachment workspace')
+    checkReferenceOwner(stamp)
+    return fileManager.copyFileToAgentAttachment(
+      event,
+      id,
+      root,
+      sessionId,
+      messageId,
+      name,
+      await captureAccount(sessionId, root)
+    )
+  })
   ipcMain.handle(IpcChannel.File_BinaryImage, fileManager.binaryImage.bind(fileManager))
   ipcMain.handle(IpcChannel.File_OpenWithRelativePath, fileManager.openFileWithRelativePath.bind(fileManager))
   ipcMain.handle(IpcChannel.File_IsTextFile, fileManager.isTextFile.bind(fileManager))
