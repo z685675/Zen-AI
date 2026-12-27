@@ -327,8 +327,25 @@ it('allows the exact named immutable reference, confirms a same-byte different p
     await expect(call('generate_image', { ...args, [field]: true })).rejects.toThrow()
   await call('generate_image', args)
   expect([uploads, submitted.length, ask.mock.calls.length]).toEqual([1, 1, 0])
-  await expect(call('generate_image', { prompt: 'green', reference_image_paths: ['refs/other.png'] })).rejects.toThrow()
+  await expect(call('generate_image', { prompt: 'green', reference_image_paths: ['refs/other.png'] })).rejects.toThrow(
+    /Reference upload denied by user.*clearly inform the user/i
+  )
   expect([uploads, submitted.length, ask.mock.calls.length]).toEqual([1, 1, 1])
+})
+it('recognizes natural Chinese backtick workspace reference for edit_image without confirmation prompt', async () => {
+  const ask = vi.fn(async () => false)
+  product.imageStudio!.confirmReferences = ask
+  await fs.mkdir(path.join(root, 'assets'), { recursive: true })
+  await fs.writeFile(path.join(root, 'assets', 'storefront-night.png'), bytes)
+  await grant(
+    '参考工作区里的 `assets/storefront-night.png`，把这家店改成「清晨阳光洒在梧桐树叶上的白昼版本」，保存为 `assets/storefront-day.png`。'
+  )
+  await call('edit_image', {
+    prompt: 'daytime storefront with morning sunlight',
+    image_path: 'assets/storefront-night.png',
+    output_path: 'assets/storefront-day.png'
+  })
+  expect([uploads, submitted.length, ask.mock.calls.length]).toEqual([1, 1, 0])
 })
 it.each([
   '日志: 使用 refs/base.png 生成海报',

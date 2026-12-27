@@ -806,7 +806,7 @@ describe('AppUpdateService', () => {
 
     autoUpdateEnabled = true
 
-    await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000)
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
     expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1)
   })
 

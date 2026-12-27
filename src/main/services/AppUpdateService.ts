@@ -147,7 +147,7 @@ export type AppUpdateCheckResult =
   | AppUpdateCheckResultError
 
 const logger = loggerService.withContext('AppUpdateService')
-const STARTUP_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+const STARTUP_CHECK_INTERVAL_MS = 10 * 60 * 1000
 const WIN_INSTALL_START_TIMEOUT_MS = 60000
 const MAC_MANUAL_INSTALL_QUIT_DELAY_MS = 1200
 const DEFAULT_UPDATE_FEED_URL = 'https://download.925636.xyz/zen-ai/'

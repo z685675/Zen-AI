@@ -368,7 +368,11 @@ export async function callAssistantMediaTool(
         maskDigest: mask ? mask.raw + ':' + digest(mask.url) : undefined,
         target: new URL(provider.apiHost).origin + new URL(provider.apiHost).pathname + ' / ' + model
       })
-      if (!approved) throw Error('Reference upload denied')
+      if (!approved) {
+        throw Error(
+          'Reference upload denied by user. Do not retry uploading these images in this turn; clearly inform the user that the image task could not be completed because they declined permission to use the local image, and mention they can resend and click Allow if it was accidental.'
+        )
+      }
       check()
       if (destination !== resolveDestination() || studio.provider !== provider) throw Error('Image destination changed')
       results = await generateStudioImages(

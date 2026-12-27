@@ -27,12 +27,14 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import type { Dispatch, FC, SetStateAction } from 'react'
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useSelector } from 'react-redux'
+import { shallowEqual, useSelector } from 'react-redux'
 import styled from 'styled-components'
 
+import { MarkdownFileLinkContext, useMarkdownFileLinkContext } from '../Markdown/MarkdownFileLinkContext'
 import ActiveTurnDiagnostics from './ActiveTurnDiagnostics'
 import AgentMessageSyncStatus from './AgentMessageSyncStatus'
 import AgentTaskProgress from './AgentTaskProgress'
+import { collectMessageArtifacts } from './artifactShortcuts'
 import AssistantHandoffBar from './AssistantHandoffBar'
 import MessageArtifacts from './MessageArtifacts'
 import MessageContent from './MessageContent'
@@ -149,6 +151,21 @@ const MessageItem: FC<Props> = ({
 
   const isLastMessage = index === 0 || !!isGrouped
   const isAssistantMessage = message.role === 'assistant'
+  const parentFileLinkContext = useMarkdownFileLinkContext()
+  const messageArtifactPaths = useSelector((state: RootState) => {
+    if (!isAssistantMessage) return []
+    const blocks = message.blocks.map((blockId) => messageBlocksSelectors.selectById(state, blockId))
+    return collectMessageArtifacts(blocks)
+      .map((artifact) => artifact.path)
+      .reverse()
+  }, shallowEqual)
+  const fileLinkContext = useMemo(
+    () => ({
+      workspaceRoots: parentFileLinkContext.workspaceRoots,
+      artifactPaths: messageArtifactPaths.length ? messageArtifactPaths : parentFileLinkContext.artifactPaths
+    }),
+    [parentFileLinkContext.workspaceRoots, parentFileLinkContext.artifactPaths, messageArtifactPaths]
+  )
   const isProcessing = isMessageProcessing(message) && topicLoading
   const hasRenderedContent = useRenderedMessageActivity(
     responseContentRef,
@@ -315,7 +332,9 @@ const MessageItem: FC<Props> = ({
                 overflowY: 'visible'
               }}>
               <MessageErrorBoundary messageId={message.id}>
-                <MessageContent message={message} isStreaming={isProcessing} />
+                <MarkdownFileLinkContext.Provider value={fileLinkContext}>
+                  <MessageContent message={message} isStreaming={isProcessing} />
+                </MarkdownFileLinkContext.Provider>
               </MessageErrorBoundary>
             </MessageContentContainer>
             {isAssistantMessage && <ModelDailyQuotaNotice message={message} processing={isProcessing} />}

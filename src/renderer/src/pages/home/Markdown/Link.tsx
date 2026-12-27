@@ -7,7 +7,8 @@ import type { Node } from 'unist'
 
 import CitationTooltip, { CitationSchema } from './CitationTooltip'
 import Hyperlink from './Hyperlink'
-import { localFilePath } from './localFileLink'
+import { localFilePath, resolveRelativeLocalFilePath } from './localFileLink'
+import { useMarkdownFileLinkContext } from './MarkdownFileLinkContext'
 
 interface LinkProps extends React.AnchorHTMLAttributes<HTMLAnchorElement> {
   node?: Omit<Node, 'type'>
@@ -15,7 +16,9 @@ interface LinkProps extends React.AnchorHTMLAttributes<HTMLAnchorElement> {
 
 const Link: React.FC<LinkProps> = (props) => {
   const { t } = useTranslation()
-  const filePath = localFilePath(props.href ?? '')
+  const fileLinkContext = useMarkdownFileLinkContext()
+  const filePath =
+    localFilePath(props.href ?? '') ?? resolveRelativeLocalFilePath(props.href ?? '', fileLinkContext)
   const citationData = useMemo(() => {
     const raw = parseJSON(findCitationInChildren(props.children))
     const parsed = CitationSchema.safeParse(raw)

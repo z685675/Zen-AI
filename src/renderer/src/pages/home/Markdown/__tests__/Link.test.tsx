@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import Link from '../Link'
+import { MarkdownFileLinkContext } from '../MarkdownFileLinkContext'
 import { markdownUrlTransform } from '../markdownUrlTransform'
 
 const mocks = vi.hoisted(() => ({
@@ -64,6 +65,54 @@ describe('Link', () => {
       }
       expect(checkPaths).toHaveBeenCalledTimes(3)
       expect(screen.queryByTestId('hyperlink')).toBeNull()
+    } finally {
+      Object.assign(window.api, { file: original })
+    }
+  })
+
+  it('resolves relative workspace and deliverable file links in assistant messages via file IPC', async () => {
+    const checkPaths = vi.fn(async () => [{ status: 'available' }])
+    const openPath = vi.fn(async () => undefined)
+    const original = window.api.file
+    Object.assign(window.api, { file: { checkPaths, openPath } })
+    try {
+      render(
+        <MarkdownFileLinkContext.Provider
+          value={{
+            workspaceRoots: ['C:\\Users\\zen_z\\AppData\\Roaming\\zen-aiDev\\Data\\Agents\\e-default'],
+            artifactPaths: [
+              'C:\\Users\\zen_z\\AppData\\Roaming\\zen-aiDev\\Data\\Agents\\e-default\\shanlan-launch-plan-revised.html',
+              'C:\\Users\\zen_z\\AppData\\Roaming\\zen-aiDev\\Data\\Agents\\e-default\\assets\\storefront-night.png'
+            ]
+          }}>
+          <ReactMarkdown urlTransform={markdownUrlTransform} components={{ a: Link }}>
+            {[
+              '[shanlan-launch-plan-revised.html](shanlan-launch-plan-revised.html)',
+              '[夜景图](storefront-night.png)',
+              '[逃逸](../secret.txt)',
+              '[官网](https://example.com)'
+            ].join('\n\n')}
+          </ReactMarkdown>
+        </MarkdownFileLinkContext.Provider>
+      )
+
+      fireEvent.click(screen.getByRole('link', { name: 'shanlan-launch-plan-revised.html' }))
+      await waitFor(() =>
+        expect(openPath).toHaveBeenCalledWith(
+          'C:/Users/zen_z/AppData/Roaming/zen-aiDev/Data/Agents/e-default/shanlan-launch-plan-revised.html'
+        )
+      )
+
+      fireEvent.click(screen.getByRole('link', { name: '夜景图' }))
+      await waitFor(() =>
+        expect(openPath).toHaveBeenCalledWith(
+          'C:/Users/zen_z/AppData/Roaming/zen-aiDev/Data/Agents/e-default/assets/storefront-night.png'
+        )
+      )
+
+      // Parent traversal must not become a local file IPC link; external links remain Hyperlink
+      expect(screen.getAllByTestId('hyperlink')).toHaveLength(2)
+      expect(openPath).toHaveBeenCalledTimes(2)
     } finally {
       Object.assign(window.api, { file: original })
     }

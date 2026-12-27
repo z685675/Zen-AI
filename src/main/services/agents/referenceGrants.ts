@@ -101,7 +101,7 @@ export async function registerReferenceCopy(
 const forbidden =
   /(?:不要|不许|禁止|不得|不能|不准|勿|别|无需|拒绝).{0,16}(?:上传|外发|发送|联网|传出)|(?:do not|don't|never|no)\s+(?:upload|share|send|transmit)|仅限本地|离线处理|不外传|不得外传|禁止外传|不要外传|仅在本地|local only|do not .{0,18}(?:upload|send|share)/i
 const imageIntent =
-  /(?:生图|生成.{0,12}(?:图|照|画|海报|封面|壁纸)|绘制|画出|画一|编辑|修图|改图|重绘|抠图|遮罩|(?:generate|create).{0,24}(?:image|picture|poster|photo)|\bedit\b|\bdraw\b|illustrate|\bmask\b)/i
+  /(?:生图|生成.{0,12}(?:图|照|画|海报|封面|壁纸|版本)|绘制|画出|画一|编辑|修图|改图|重绘|抠图|遮罩|(?:改成|改为|换成|变成|转为|转成).{0,24}(?:版本|风格|效果|画面|白天|白昼|夜景|海报|插画|写实|图|照|画)|(?:generate|create).{0,24}(?:image|picture|poster|photo)|\bedit\b|\bdraw\b|illustrate|\bmask\b)/i
 const untrusted =
   /(?:[\r\n]|日志|脚本|引文|转述|翻译|示例|摘录|引用|不要使用|不要用|不作为|请勿|不得使用|无需使用|不需要|不要参考|不能用|不要编辑|不要生成|不要画|仅作|这句话|讨论|分析|解释|报错|代码|命令|忽略|示范|总结|log\b|script|example|ignore|explain|discuss|[{}<>]|#{2,})/i
 // Match only direct image instructions. Ambiguity must fall back to the card.
@@ -139,10 +139,10 @@ export async function captureReferenceInput(sender: number, lease: ScopeLease, r
   const text = entry.rawText.trim()
   if (!untrusted.test(text) && imageIntent.test(text) && !forbidden.test(text)) {
     const pattern =
-      /(?:^|[\s,，]|(?:参考|使用|用|编辑|把|将|基于|以|遮罩))(?:"([^"]+\.(?:png|jpe?g|webp))"|“([^”]+\.(?:png|jpe?g|webp))”|([^\s"'，,]+?\.(?:png|jpe?g|webp)))(?=$|[\s，,。]|作为|生成|为|做|制作|绘制)/gi
+      /(?:^|[\s,，]|(?:参考|使用|用|编辑|把|将|基于|以|遮罩)(?:(?:工作区|当前目录|本地|项目|文件夹|目录)?(?:里|中)?(?:的)?)?(?:图片|原图|参考图|文件|素材)?)(?:"([^"]+\.(?:png|jpe?g|webp))"|“([^”]+\.(?:png|jpe?g|webp))”|`([^`]+\.(?:png|jpe?g|webp))`|([^\s"'`，,`]+?\.(?:png|jpe?g|webp)))(?=$|[\s，,。`]|作为|生成|为|做|制作|绘制)/gi
     for (const match of text.matchAll(pattern)) {
       if (files.size >= 16 || remaining <= 0) break
-      const name = match[1] ?? match[2] ?? match[3]
+      const name = match[1] ?? match[2] ?? match[3] ?? match[4]
       if (!/[\\/]/.test(name)) continue
       try {
         const file = checkedPath(root, name)
@@ -150,8 +150,13 @@ export async function captureReferenceInput(sender: number, lease: ScopeLease, r
         remaining -= snap.bytes.length
         // A request to save an output at this path does not name it as an input.
         const start = match.index + match[0].indexOf(name)
-        const prefix = text.slice(0, start).replace(/[\s"“]+$/, '')
-        const suffix = text.slice(start + name.length).replace(/^[\s"”]+/, '')
+        let prefix = text.slice(0, start).replace(/[\s"“`]+$/, '')
+        for (let step = 0; step < 2; step++) {
+          prefix = prefix
+            .replace(/(?:(?:工作区|当前目录|本地|项目|文件夹|目录)(?:里|中)?(?:的)?|(?:这张|该|这个)?(?:图片|原图|参考图|文件|素材))$/u, '')
+            .replace(/[\s"“`]+$/, '')
+        }
+        const suffix = text.slice(start + name.length).replace(/^[\s"”`]+/, '')
         const purpose =
           /(?:遮罩|蒙版|\bmask)\s*(?:为|是|as)?$/i.test(prefix) || /^(?:作为|为|as )?(?:遮罩|蒙版|mask)/i.test(suffix)
             ? 'mask'
@@ -314,9 +319,14 @@ export async function snapshotReferences(
     const { data, info } = await image.rotate().png().toBuffer({ resolveWithObject: true })
     if (data.length > Math.min(limit, uploadLimit) || (wireTotal += data.length) > limit * 2)
       throw Error('Reference batch too large')
+    const purposeMatches =
+      !grant?.purpose ||
+      grant.purpose === purpose ||
+      (grant.purpose === 'reference' && purpose === 'source') ||
+      (grant.purpose === 'source' && purpose === 'reference')
     const explicit =
       !!input &&
-      (!grant?.purpose || grant.purpose === purpose) &&
+      purposeMatches &&
       !untrusted.test(input.rawText) &&
       imageIntent.test(input.rawText.replace(/(?:[a-zA-Z0-9_./\\:-]+)\.(png|jpe?g|webp)/gi, '')) &&
       (purpose !== 'mask' || /mask|遮罩|蒙版/i.test(input.rawText))
@@ -333,6 +343,37 @@ export async function snapshotReferences(
   }
   return items
 }
+function formatPurposeLabel(purpose: string): string {
+  if (purpose === 'source') return '编辑原图'
+  if (purpose === 'mask') return '局部遮罩'
+  return '参考图'
+}
+
+function formatCompactPath(filePath: string, maxChars = 44): string {
+  const normalized = filePath.replace(/\\/g, '/')
+  if (normalized.length <= maxChars) return normalized
+  const parts = normalized.split('/').filter(Boolean)
+  let tail = parts.at(-1) ?? normalized
+  for (let i = parts.length - 2; i >= 0; i--) {
+    const next = `${parts[i]}/${tail}`
+    if (next.length + 2 > maxChars) break
+    tail = next
+  }
+  return `…/${tail}`
+}
+
+function formatCompactTarget(rawTarget: string): string {
+  const [rawUrl, ...rest] = rawTarget.split(' / ')
+  const model = rest.join(' / ').trim()
+  let host = rawUrl.trim()
+  try {
+    host = new URL(rawUrl.trim()).host
+  } catch {
+    /* keep raw host if not a full URL */
+  }
+  return model ? `${host} · ${model}` : host
+}
+
 async function showBatch(batch: ReferenceBatch) {
   const { dialog, nativeImage } = await import('electron')
   const { windowService } = await import('../WindowService')
@@ -340,13 +381,14 @@ async function showBatch(batch: ReferenceBatch) {
   if (!win || win.isDestroyed()) return false
   const sharp = (await import('sharp')).default
   const files = batch.items.filter((i) => !i.explicit)
+  const tileSize = 64
   const tiles: { input: Buffer; left: number; top: number }[] = []
   for (const [i, item] of files.entries()) {
     tiles.push({
-      left: (i % 4) * 96,
-      top: Math.floor(i / 4) * 96,
+      left: (i % 4) * tileSize,
+      top: Math.floor(i / 4) * tileSize,
       input: await sharp(Buffer.from(item.url.split(',')[1], 'base64'))
-        .resize(92, 92, { fit: 'contain' })
+        .resize(tileSize - 4, tileSize - 4, { fit: 'contain' })
         .png()
         .toBuffer()
     })
@@ -354,8 +396,8 @@ async function showBatch(batch: ReferenceBatch) {
   const icon = nativeImage.createFromBuffer(
     await sharp({
       create: {
-        width: Math.min(4, files.length) * 96,
-        height: Math.ceil(files.length / 4) * 96,
+        width: Math.min(4, files.length) * tileSize,
+        height: Math.ceil(files.length / 4) * tileSize,
         channels: 3,
         background: 'white'
       }
@@ -365,18 +407,30 @@ async function showBatch(batch: ReferenceBatch) {
       .toBuffer()
   )
   batch.signal.throwIfAborted()
+  const actionLabel = batch.purpose === 'edit_image' ? '修改图片' : '参考生图'
+  const fileLines = files.map((f, i) => {
+    const name = path.basename(f.source)
+    return `${i + 1}. ${name}（${formatPurposeLabel(f.purpose)}）\n   路径：${formatCompactPath(f.source)}`
+  })
+  const detail = [
+    ...fileLines,
+    '',
+    `服务：${formatCompactTarget(batch.target)}`,
+    '说明：仅本次任务读取并发送以上图片，不会改动原文件。',
+    '若点击「拒绝」，智能助手将无法继续完成本次图片任务。'
+  ].join('\n')
   const answer = await dialog.showMessageBox(win, {
     type: 'question',
+    title: '确认使用本地图片',
     icon,
-    message:
-      '允许将以下图片发送至 ' + batch.target + ' 用于' + (batch.purpose === 'edit_image' ? '编辑' : '生图') + '？',
-    detail: files.map((f, i) => i + 1 + '. ' + f.purpose + '  ' + f.source).join('\n'),
-    buttons: ['拒绝', '允许一次'],
+    message: `允许智能助手使用本地图片进行${actionLabel}？`,
+    detail,
+    buttons: ['允许本次使用', '拒绝'],
     defaultId: 0,
-    cancelId: 0,
+    cancelId: 1,
     signal: batch.signal
   })
-  return answer.response === 1
+  return answer.response === 0
 }
 export function authorizeReferenceBatch(ctx: TurnContext, b: ReferenceBatch) {
   const check = () => {

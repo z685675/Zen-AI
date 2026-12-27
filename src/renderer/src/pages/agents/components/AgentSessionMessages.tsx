@@ -7,6 +7,7 @@ import { useTopicMessages } from '@renderer/hooks/useMessageOperations'
 import { getModel } from '@renderer/hooks/useModel'
 import useScrollPosition from '@renderer/hooks/useScrollPosition'
 import { useSettings } from '@renderer/hooks/useSettings'
+import { MarkdownFileLinkContext } from '@renderer/pages/home/Markdown/MarkdownFileLinkContext'
 import MessageAnchorLine from '@renderer/pages/home/Messages/MessageAnchorLine'
 import MessageGroup from '@renderer/pages/home/Messages/MessageGroup'
 import NarrowLayout from '@renderer/pages/home/Messages/NarrowLayout'
@@ -393,6 +394,11 @@ const AgentSessionMessages = ({ agentId, sessionId, readOnly = false }: Props) =
     return () => unsubscribes.forEach((unsub) => unsub())
   }, [finishScrollRestoration, scrollToBottom, sessionTopicId])
 
+  const fileLinkContext = useMemo(
+    () => ({ workspaceRoots: session?.accessible_paths }),
+    [session?.accessible_paths]
+  )
+
   return (
     <MessagesContainer
       id="messages"
@@ -421,15 +427,17 @@ const AgentSessionMessages = ({ agentId, sessionId, readOnly = false }: Props) =
           style={{ overflow: 'visible' }}>
           <ContextMenu>
             <ScrollContainer>
-              {groupedMessages.length > 0 ? (
-                groupedMessages.map(([key, groupMessages]) => (
-                  <MessageGroup key={key} messages={groupMessages} topic={derivedTopic} assistant={sessionAssistant} />
-                ))
-              ) : !session ? (
-                <div className="flex items-center justify-center py-5">
-                  <Spin size="small" />
-                </div>
-              ) : null}
+              <MarkdownFileLinkContext.Provider value={fileLinkContext}>
+                {groupedMessages.length > 0 ? (
+                  groupedMessages.map(([key, groupMessages]) => (
+                    <MessageGroup key={key} messages={groupMessages} topic={derivedTopic} assistant={sessionAssistant} />
+                  ))
+                ) : !session ? (
+                  <div className="flex items-center justify-center py-5">
+                    <Spin size="small" />
+                  </div>
+                ) : null}
+              </MarkdownFileLinkContext.Provider>
               {isLoadingMore && (
                 <LoaderContainer>
                   <LoadingIcon color="var(--color-text-2)" />
