@@ -208,7 +208,8 @@ export async function generateStudioImages(
   progress: ImageCanvasProgress = () => {},
   studioAssets?: StudioAssets,
   signal?: AbortSignal,
-  onConfirmed?: () => void
+  onConfirmed?: () => void | Promise<void>,
+  beforeJobPost?: (remote: CanvasRemoteJob) => Promise<void>
 ): Promise<Buffer[]> {
   const root = endpoint(provider)
   const auth = headers(provider)
@@ -305,6 +306,8 @@ export async function generateStudioImages(
   submissionHeaders.set('Content-Type', 'application/json')
   submissionHeaders.set('Idempotency-Key', input.id)
   let initial: JobView | undefined
+  if (beforeJobPost) await beforeJobPost(remote)
+  signal?.throwIfAborted()
   try {
     initial = await json<JobView>(
       request,
@@ -341,7 +344,7 @@ export async function readStudioImages(
   progress: ImageCanvasProgress = () => {},
   studioAssets?: StudioAssets,
   signal?: AbortSignal,
-  onConfirmed?: () => void,
+  onConfirmed?: () => void | Promise<void>,
   recovery: { lostSubmission?: boolean; saveOwner?: (node: BusinessNode) => void } = {}
 ): Promise<Buffer[]> {
   const root = endpoint(provider, remote)
@@ -395,7 +398,7 @@ export async function readStudioImages(
         continue
       }
     }
-    if (view.job?.state) onConfirmed?.()
+    if (view.job?.state) await onConfirmed?.()
     const snapshot = view.capability
     const revision =
       snapshot && typeof snapshot.revision === 'string' && /^[a-f0-9]{16,64}$/.test(snapshot.revision)

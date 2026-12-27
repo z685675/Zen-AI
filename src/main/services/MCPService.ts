@@ -1,5 +1,4 @@
 import crypto from 'node:crypto'
-import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -39,7 +38,6 @@ import type { MCPServerLogEntry } from '@shared/config/types'
 import { IpcChannel } from '@shared/IpcChannel'
 import { buildFunctionCallToolName } from '@shared/mcp'
 import { defaultAppHeaders } from '@shared/utils'
-import { safeSerialize } from '@shared/utils/serialize'
 import {
   BuiltinMCPServerNames,
   type GetResourceResponse,
@@ -53,13 +51,13 @@ import {
   MCPToolOutputSchema
 } from '@types'
 import { app, net } from 'electron'
-import { EventEmitter } from 'events'
 import { v4 as uuidv4 } from 'uuid'
 
+import { assertCurrent, captureAccount, onScopeInvalidated, scopeStamp } from './accountScope'
 import { CacheService } from './CacheService'
 import DxtService from './DxtService'
-import { CallBackServer } from './mcp/oauth/callback'
 import { McpOAuthClientProvider } from './mcp/oauth/provider'
+import { EncryptedOAuthStorage } from './mcp/oauth/storage'
 import { ServerLogBuffer } from './mcp/ServerLogBuffer'
 import { buildSanitizedSubprocessEnv } from './subprocessEnv'
 import { windowService } from './WindowService'
@@ -82,13 +80,17 @@ function redactSensitive(input: any): any {
   const redact = (val: any): any => {
     if (val == null) return val
     if (typeof val === 'string') {
+      if (/https?:\/\/|bearer\s|(?:code|token|state|secret)=/i.test(val)) return '<redacted>'
       return val.length > MAX_STRING ? `${val.slice(0, MAX_STRING)}…<${val.length - MAX_STRING} more>` : val
     }
     if (Array.isArray(val)) return val.map((v) => redact(v))
     if (typeof val === 'object') {
       const out: Record<string, any> = {}
       for (const [k, v] of Object.entries(val)) {
-        if (SENSITIVE_KEYS.includes(k)) {
+        if (
+          SENSITIVE_KEYS.includes(k) ||
+          /credential|code|verifier|token|key|authorization|secret|state|url|password/i.test(k)
+        ) {
           out[k] = '<redacted>'
         } else {
           out[k] = redact(v)
@@ -107,7 +109,7 @@ function getServerLogger(server: MCPServer, extra?: Record<string, any>) {
   const base = {
     serverName: server?.name,
     serverId: server?.id,
-    baseUrl: server?.baseUrl,
+
     type: server?.type || (server?.command ? 'stdio' : server?.baseUrl ? 'http' : 'inmemory')
   }
   return loggerService.withContext('MCPService', { ...base, ...extra })
@@ -153,7 +155,13 @@ class McpService {
   private activeToolCalls: Map<string, AbortController> = new Map()
   private serverLogs = new ServerLogBuffer(200)
 
+  private retirements = new Map<string, () => void>()
   constructor() {
+    onScopeInvalidated((change) => {
+      if (change.reason === 'root-revoked') return
+      for (const key of [...this.retirements.keys()]) void this.closeClient(key).catch(() => {})
+      for (const controller of this.activeToolCalls.values()) controller.abort()
+    })
     this.initClient = this.initClient.bind(this)
     this.listTools = this.listTools.bind(this)
     this.callTool = this.callTool.bind(this)
@@ -236,14 +244,22 @@ class McpService {
   }
 
   private getServerKey(server: MCPServer): string {
-    return JSON.stringify({
-      baseUrl: server.baseUrl,
-      command: server.command,
-      args: Array.isArray(server.args) ? server.args : [],
-      registryUrl: server.registryUrl,
-      env: server.env,
-      id: server.id
-    })
+    return crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          generation: scopeStamp().generation,
+          headers: server.headers,
+          type: server.type,
+          baseUrl: server.baseUrl,
+          command: server.command,
+          args: Array.isArray(server.args) ? server.args : [],
+          registryUrl: server.registryUrl,
+          env: server.env,
+          id: server.id
+        })
+      )
+      .digest('hex')
   }
 
   private emitServerLog(server: MCPServer, entry: MCPServerLogEntry) {
@@ -261,7 +277,7 @@ class McpService {
 
   async initClient(server: MCPServer): Promise<Client> {
     const serverKey = this.getServerKey(server)
-
+    const stamp = scopeStamp()
     // If there's a pending initialization, wait for it
     const pendingClient = this.pendingClients.get(serverKey)
     if (pendingClient) {
@@ -278,20 +294,16 @@ class McpService {
           // add short timeout to prevent hanging
           timeout: 1000
         })
-        getServerLogger(server).debug(`Ping result`, { ok: !!pingResult })
-        // If the ping fails, remove the client from the cache
-        // and create a new one
-        if (!pingResult) {
-          this.clients.delete(serverKey)
-        } else {
-          return existingClient
-        }
-      } catch (error: any) {
-        getServerLogger(server).error(`Error pinging server ${server.name}`, error as Error)
-        this.clients.delete(serverKey)
+        assertCurrent(stamp)
+        if (pingResult && this.clients.get(serverKey) === existingClient) return existingClient
+      } catch {
+        assertCurrent(stamp)
       }
+      if (this.clients.get(serverKey) === existingClient) await this.closeClient(serverKey)
+      assertCurrent(stamp)
+      if (this.pendingClients.has(serverKey)) return this.pendingClients.get(serverKey)!
+      if (this.clients.has(serverKey)) return this.clients.get(serverKey)!
     }
-
     const prepareHeaders = () => {
       return {
         ...defaultAppHeaders(),
@@ -300,21 +312,38 @@ class McpService {
     }
 
     // Create a promise for the initialization process
-    const initPromise = (async () => {
+    const client = new Client({ name: APP_NAME, version: app.getVersion() }, { capabilities: {} })
+    let authProvider: McpOAuthClientProvider | undefined
+    let storage: EncryptedOAuthStorage | undefined
+    const cancelled = new AbortController()
+    const check = () => {
+      assertCurrent(stamp)
+      cancelled.signal.throwIfAborted()
+    }
+    const retire = () => {
+      cancelled.abort(Error('MCP connection retired'))
+      authProvider?.dispose()
+      storage?.dispose()
+      if (this.retirements.get(serverKey) === retire) this.retirements.delete(serverKey)
+    }
+    this.retirements.set(serverKey, retire)
+    const initPromise = Promise.resolve().then(async () => {
       try {
-        // Create new client instance for each connection
-        const client = new Client({ name: APP_NAME, version: app.getVersion() }, { capabilities: {} })
-
+        check()
         let args = [...(server.args || [])]
-
-        // let transport: StdioClientTransport | SSEClientTransport | InMemoryTransport | StreamableHTTPClientTransport
-        const authProvider = new McpOAuthClientProvider({
-          serverUrlHash: crypto
-            .createHash('md5')
-            .update(server.baseUrl || '')
-            .digest('hex')
-        })
-
+        if (server.baseUrl) {
+          const lease = await captureAccount()
+          check()
+          storage = new EncryptedOAuthStorage({
+            lease,
+            dir: path.join(getConfigDir(), 'mcp', 'oauth'),
+            connectionId: server.id,
+            url: server.baseUrl
+          })
+          await storage.migrate(true)
+          check()
+          authProvider = new McpOAuthClientProvider(storage, lease)
+        }
         const initTransport = async (): Promise<
           StdioClientTransport | SSEClientTransport | InMemoryTransport | StreamableHTTPClientTransport
         > => {
@@ -329,7 +358,7 @@ class McpService {
               await inMemoryServer.connect(serverTransport)
               getServerLogger(server).debug(`In-memory server started`)
             } catch (error: any) {
-              getServerLogger(server).error(`Error starting in-memory server`, error as Error)
+              getServerLogger(server).error(`Error starting in-memory server`)
               throw new Error(`Failed to start in-memory server: ${error.message}`)
             }
             // set the client transport to the client
@@ -345,10 +374,7 @@ class McpService {
                 },
                 authProvider
               }
-              // redact headers before logging
-              getServerLogger(server).debug(`StreamableHTTPClientTransport options`, {
-                options: redactSensitive(options)
-              })
+
               return new StreamableHTTPClientTransport(new URL(server.baseUrl), options)
             } else if (server.type === 'sse') {
               const options: SSEClientTransportOptions = {
@@ -524,119 +550,79 @@ class McpService {
           }
         }
 
-        const handleAuth = async (client: Client, transport: SSEClientTransport | StreamableHTTPClientTransport) => {
-          getServerLogger(server).debug(`Starting OAuth flow`)
-          // Create an event emitter for the OAuth callback
-          const events = new EventEmitter()
-
-          // Create a callback server
-          const callbackServer = new CallBackServer({
-            port: authProvider.config.callbackPort,
-            path: authProvider.config.callbackPath || '/oauth/callback',
-            events
-          })
-
-          // Set a timeout to close the callback server
-          const timeoutId = setTimeout(() => {
-            getServerLogger(server).warn(`OAuth flow timed out`)
-            void callbackServer.close()
-          }, 300000) // 5 minutes timeout
-
+        const connect = async () => {
+          const transport = await initTransport()
+          check()
           try {
-            // Wait for the authorization code
-            const authCode = await callbackServer.waitForAuthCode()
-            getServerLogger(server).debug(`Received auth code`)
-
-            // Complete the OAuth flow
-            await transport.finishAuth(authCode)
-
-            getServerLogger(server).debug(`OAuth flow completed`)
-
-            const newTransport = await initTransport()
-            // Try to connect again
-            await client.connect(newTransport)
-
-            getServerLogger(server).debug(`Successfully authenticated`)
-          } catch (oauthError) {
-            getServerLogger(server).error(`OAuth authentication failed`, oauthError as Error)
-            throw new Error(
-              `OAuth authentication failed: ${oauthError instanceof Error ? oauthError.message : String(oauthError)}`
+            await client.connect(transport)
+          } catch (error) {
+            check()
+            if (
+              !authProvider ||
+              !(error instanceof Error) ||
+              !(error.name === 'UnauthorizedError' || error.message.includes('Unauthorized'))
             )
-          } finally {
-            // Clear the timeout and close the callback server
-            clearTimeout(timeoutId)
-            void callbackServer.close()
+              throw error
+            await authProvider.complete(async (code) => {
+              check()
+              await (transport as SSEClientTransport | StreamableHTTPClientTransport).finishAuth(code)
+              check()
+            })
+            check()
+            const next = await initTransport()
+            check()
+            await client.connect(next)
           }
+          check()
         }
-
+        const timeout = setTimeout(() => retire(), server.baseUrl ? 300000 : MCP_CONNECTION_TIMEOUT_MS)
         try {
-          const connectWithTimeout = async () => {
-            const transport = await initTransport()
-            try {
-              await client.connect(transport)
-            } catch (error: any) {
-              if (
-                error instanceof Error &&
-                (error.name === 'UnauthorizedError' || error.message.includes('Unauthorized'))
-              ) {
-                logger.debug(`Authentication required for server: ${server.name}`)
-                await handleAuth(client, transport as SSEClientTransport | StreamableHTTPClientTransport)
-              } else {
-                throw error
-              }
-            }
-          }
-
           await Promise.race([
-            connectWithTimeout(),
-            new Promise<never>((_, reject) =>
-              setTimeout(
-                () => reject(new Error(`Connection timed out after ${MCP_CONNECTION_TIMEOUT_MS / 1000}s`)),
-                MCP_CONNECTION_TIMEOUT_MS
-              )
-            )
+            connect(),
+            new Promise<never>((_, reject) => {
+              cancelled.signal.addEventListener('abort', () => reject(Error('MCP connection cancelled')), {
+                once: true
+              })
+            })
           ])
-
-          this.emitServerLog(server, {
-            timestamp: Date.now(),
-            level: 'info',
-            message: 'Server connected',
-            source: 'client'
-          })
-
-          // Store the new client in the cache
-          this.clients.set(serverKey, client)
-
-          // Set up notification handlers
-          this.setupNotificationHandlers(client, server)
-
-          // Clear existing cache to ensure fresh data
-          this.clearServerCache(serverKey)
-
-          logger.debug(`Activated server: ${server.name}`)
-          this.emitServerLog(server, {
-            timestamp: Date.now(),
-            level: 'info',
-            message: 'Server activated',
-            source: 'client'
-          })
-          return client
-        } catch (error) {
-          getServerLogger(server).error(`Error activating server ${server.name}`, error as Error)
-          this.emitServerLog(server, {
-            timestamp: Date.now(),
-            level: 'error',
-            message: `Error activating server: ${(error as Error)?.message}`,
-            data: redactSensitive(error),
-            source: 'client'
-          })
-          throw error
+          check()
+        } finally {
+          clearTimeout(timeout)
         }
+
+        this.emitServerLog(server, {
+          timestamp: Date.now(),
+          level: 'info',
+          message: 'Server connected',
+          source: 'client'
+        })
+
+        // Store the new client in the cache
+        this.clients.set(serverKey, client)
+
+        // Set up notification handlers
+        this.setupNotificationHandlers(client, server)
+
+        // Clear existing cache to ensure fresh data
+        this.clearServerCache(serverKey)
+
+        logger.debug(`Activated server: ${server.name}`)
+        this.emitServerLog(server, {
+          timestamp: Date.now(),
+          level: 'info',
+          message: 'Server activated',
+          source: 'client'
+        })
+        return client
+      } catch (error) {
+        retire()
+        if (this.clients.get(serverKey) === client) this.clients.delete(serverKey)
+        void client.close().catch(() => {})
+        throw server.baseUrl ? Error('MCP connection or authorization failed') : error
       } finally {
-        // Clean up the pending promise when done
-        this.pendingClients.delete(serverKey)
+        if (this.pendingClients.get(serverKey) === initPromise) this.pendingClients.delete(serverKey)
       }
-    })()
+    })
 
     // Store the pending promise
     this.pendingClients.set(serverKey, initPromise)
@@ -680,14 +666,14 @@ class McpService {
       })
 
       // Set up cancelled notification handler
-      client.setNotificationHandler(CancelledNotificationSchema, async (notification) => {
-        logger.debug(`Operation cancelled for server: ${server.name}`, notification.params)
+      client.setNotificationHandler(CancelledNotificationSchema, async () => {
+        logger.debug(`Operation cancelled for server: ${server.name}`)
       })
 
       // Set up logging message notification handler
       client.setNotificationHandler(LoggingMessageNotificationSchema, async (notification) => {
         const data = notification.params?.data
-        const message = safeSerialize(notification.params.data) ?? 'No data'
+        const message = 'MCP server diagnostic (content suppressed)'
         logger.debug(`Message from server ${server.name}: ${message}`)
         if (data) {
           this.emitServerLog(server, {
@@ -695,15 +681,15 @@ class McpService {
             // FIXME: as MCPServerLogEntry['level'] not type safe
             level: (notification.params?.level as MCPServerLogEntry['level']) || 'info',
             message,
-            data: redactSensitive(notification.params?.data),
-            source: notification.params?.logger || 'server'
+
+            source: 'server'
           })
         }
       })
 
       getServerLogger(server).debug(`Set up notification handlers`)
     } catch (error) {
-      getServerLogger(server).error(`Failed to set up notification handlers`, error as Error)
+      getServerLogger(server).error(`Failed to set up notification handlers`)
     }
   }
 
@@ -725,18 +711,13 @@ class McpService {
   }
 
   async closeClient(serverKey: string) {
+    this.retirements.get(serverKey)?.()
+    this.pendingClients.delete(serverKey)
     const client = this.clients.get(serverKey)
-    if (client) {
-      // Remove the client from the cache
-      await client.close()
-      logger.debug(`Closed server`, { serverKey })
-      this.clients.delete(serverKey)
-      // Clear all caches for this server
-      this.clearServerCache(serverKey)
-      this.serverLogs.remove(serverKey)
-    } else {
-      logger.warn(`No client found for server`, { serverKey })
-    }
+    this.clients.delete(serverKey)
+    this.clearServerCache(serverKey)
+    this.serverLogs.remove(serverKey)
+    await client?.close()
   }
 
   async stopServer(_: Electron.IpcMainInvokeEvent, server: MCPServer) {
@@ -753,28 +734,18 @@ class McpService {
 
   async removeServer(_: Electron.IpcMainInvokeEvent, server: MCPServer) {
     const serverKey = this.getServerKey(server)
-    const existingClient = this.clients.get(serverKey)
-    if (existingClient) {
-      await this.closeClient(serverKey)
-    }
-
+    const lease = await captureAccount()
+    assertCurrent(lease)
+    await this.closeClient(serverKey)
     if (server.baseUrl) {
-      try {
-        const remainingServers = await getMCPServersFromRedux()
-        const baseUrlStillInUse = remainingServers.some((s) => s.id !== server.id && s.baseUrl === server.baseUrl)
-        if (!baseUrlStillInUse) {
-          const serverUrlHash = crypto.createHash('md5').update(server.baseUrl).digest('hex')
-          const oauthFilePath = path.join(getConfigDir(), 'mcp', 'oauth', `${serverUrlHash}_oauth.json`)
-          await fs.unlink(oauthFilePath)
-          getServerLogger(server).debug(`Cleaned up OAuth token file`)
-        } else {
-          getServerLogger(server).debug(`Skipped OAuth token cleanup; baseUrl still in use by another server`)
-        }
-      } catch (error) {
-        if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          getServerLogger(server).error(`Failed to cleanup OAuth token file`, error as Error)
-        }
-      }
+      const store = new EncryptedOAuthStorage({
+        lease,
+        dir: path.join(getConfigDir(), 'mcp', 'oauth'),
+        connectionId: server.id,
+        url: server.baseUrl
+      })
+      await store.clear()
+      await store.migrate()
     }
 
     // If this is a DXT server, cleanup its directory
@@ -785,7 +756,7 @@ class McpService {
           getServerLogger(server).debug(`Cleaned up DXT server directory`)
         }
       } catch (error) {
-        getServerLogger(server).error(`Failed to cleanup DXT server`, error as Error)
+        getServerLogger(server).error(`Failed to cleanup DXT server`)
       }
     }
   }
@@ -806,11 +777,11 @@ class McpService {
   }
 
   async cleanup() {
-    for (const [key] of this.clients) {
+    for (const key of [...this.retirements.keys()]) {
       try {
         await this.closeClient(key)
       } catch (error: any) {
-        logger.error(`Failed to close client`, error as Error)
+        logger.error(`Failed to close client`)
       }
     }
   }
@@ -839,12 +810,11 @@ class McpService {
       })
       return true
     } catch (error) {
-      getServerLogger(server).error(`Connectivity check failed`, error as Error)
+      getServerLogger(server).error('Connectivity check failed')
       this.emitServerLog(server, {
         timestamp: Date.now(),
         level: 'error',
-        message: `Connectivity check failed: ${(error as Error).message}`,
-        data: redactSensitive(error),
+        message: 'Connectivity check failed',
         source: 'connectivity'
       })
       // Close the client if connectivity check fails to ensure a clean state for the next attempt
@@ -874,7 +844,7 @@ class McpService {
       })
       return serverTools
     } catch (error: unknown) {
-      getServerLogger(server).error(`Failed to list tools`, error as Error)
+      getServerLogger(server).error(`Failed to list tools`)
       throw error
     }
   }
@@ -905,6 +875,7 @@ class McpService {
     _: Electron.IpcMainInvokeEvent,
     { server, name, args, callId }: CallToolArgs
   ): Promise<MCPCallToolResponse> {
+    const stamp = scopeStamp()
     const toolCallId = callId || uuidv4()
     const abortController = new AbortController()
     this.activeToolCalls.set(toolCallId, abortController)
@@ -912,23 +883,23 @@ class McpService {
     const callToolFunc = async ({ server, name, args }: CallToolArgs) => {
       try {
         getServerLogger(server, { tool: name, callId: toolCallId }).debug(`Calling tool`, {
-          args: redactSensitive(args)
+          argumentCount: typeof args === 'object' && args ? Object.keys(args).length : 0
         })
         if (typeof args === 'string') {
           try {
             args = JSON.parse(args)
-          } catch (e) {
-            getServerLogger(server, { tool: name, callId: toolCallId }).error('args parse error', e as Error, {
-              args
-            })
+          } catch {
+            getServerLogger(server).error('Invalid tool arguments')
           }
           if (args === '') {
             args = {}
           }
         }
         const client = await this.initClient(server)
+        assertCurrent(stamp)
         const result = await client.callTool({ name, arguments: args }, undefined, {
           onprogress: (process) => {
+            if (abortController.signal.aborted) return
             getServerLogger(server, { tool: name, callId: toolCallId }).debug(`Progress`, {
               ratio: process.progress / (process.total || 1)
             })
@@ -945,14 +916,15 @@ class McpService {
           // Need server side support: https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle#timeouts
           resetTimeoutOnProgress: server.longRunning,
           maxTotalTimeout: server.longRunning ? 10 * 60 * 1000 : undefined,
-          signal: this.activeToolCalls.get(toolCallId)?.signal
+          signal: abortController.signal
         })
+        assertCurrent(stamp)
         return result as MCPCallToolResponse
       } catch (error) {
-        getServerLogger(server, { tool: name, callId: toolCallId }).error(`Error calling tool`, error as Error)
+        getServerLogger(server, { tool: name, callId: toolCallId }).error(`Error calling tool`)
         throw error
       } finally {
-        this.activeToolCalls.delete(toolCallId)
+        if (this.activeToolCalls.get(toolCallId) === abortController) this.activeToolCalls.delete(toolCallId)
       }
     }
 
@@ -985,7 +957,7 @@ class McpService {
     } catch (error: unknown) {
       // -32601 is the code for the method not found
       if (error instanceof McpError && error.code !== -32601) {
-        getServerLogger(server).error(`Failed to list prompts`, error as Error)
+        getServerLogger(server).error(`Failed to list prompts`)
       }
       return []
     }
@@ -1054,7 +1026,7 @@ class McpService {
     } catch (error: any) {
       // -32601 is the code for the method not found
       if (error?.code !== -32601) {
-        getServerLogger(server).error(`Failed to list resources`, error as Error)
+        getServerLogger(server).error(`Failed to list resources`)
       }
       return []
     }
@@ -1080,7 +1052,7 @@ class McpService {
    * Get a specific resource from an MCP server (implementation)
    */
   private async getResourceImpl(server: MCPServer, uri: string): Promise<GetResourceResponse> {
-    getServerLogger(server, { uri }).debug(`Getting resource`)
+    getServerLogger(server).debug(`Getting resource`)
     const client = await this.initClient(server)
     try {
       const result = await client.readResource({ uri: uri })
@@ -1098,7 +1070,7 @@ class McpService {
         contents: contents
       }
     } catch (error: any) {
-      getServerLogger(server, { uri }).error(`Failed to get resource`, error as Error)
+      getServerLogger(server).error(`Failed to get resource`)
       throw new Error(`Failed to get resource ${uri} from server: ${server.name}: ${error.message}`)
     }
   }
@@ -1115,10 +1087,10 @@ class McpService {
       this.getResourceImpl.bind(this),
       (server, uri) => {
         const serverKey = this.getServerKey(server)
-        return `mcp:get_resource:${serverKey}:${uri}`
+        return `mcp:get_resource:${serverKey}:${crypto.createHash('sha256').update(uri).digest('hex')}`
       },
       30 * 60 * 1000, // 30 minutes TTL
-      `[MCP] Resource ${uri} from ${server.name}`
+      `[MCP] Resource from ${server.name}`
     )
     return await cachedGetResource(server, uri)
   }
@@ -1157,7 +1129,7 @@ class McpService {
       getServerLogger(server).warn(`No version information available`)
       return null
     } catch (error: any) {
-      getServerLogger(server).error(`Failed to get server version`, error as Error)
+      getServerLogger(server).error(`Failed to get server version`)
       return null
     }
   }

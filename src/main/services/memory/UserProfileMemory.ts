@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto'
+import { renameSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { getDataPath } from '@main/utils'
 
-const profileFile = () => path.join(getDataPath('Memory'), 'USER_PROFILE.md')
+import { assertCurrent, onScopeInvalidated, type ScopeLease } from '../accountScope'
+import { notifyProfile, profileDirectory, profileRevision } from './profileRevision'
+
+const profileFile = (lease: ScopeLease) => path.join(profileDirectory(lease), 'USER_PROFILE.md')
 const sections = ['role', 'style', 'rules']
 const normalize = (text: string) => text.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
 const entry = (line: string) => normalize(line.replace(/^\s*[-*+]\s+/u, ''))
@@ -18,15 +22,20 @@ function validate(content: unknown): asserts content is string {
     throw new Error('Remove credentials or private data from the profile.')
 }
 
-export async function readProfile() {
-  const file = profileFile()
+export function readProfile(lease: ScopeLease) {
+  return load(lease, profileFile(lease))
+}
+async function load(lease: ScopeLease, file: string) {
+  assertCurrent(lease)
   try {
     const stat = await fs.lstat(file)
     if (!stat.isFile() || stat.size > 3072) throw new Error('Invalid or oversized profile')
     const text = await fs.readFile(file, 'utf8')
     validate(text)
+    assertCurrent(lease)
     return text
   } catch (e) {
+    assertCurrent(lease)
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return ''
     throw e
   }
@@ -34,41 +43,80 @@ export async function readProfile() {
 
 // Serialize read-modify-write across all assistant sessions and settings.
 let queue = Promise.resolve()
-function mutate<T>(operation: () => Promise<T>) {
-  const result = queue.then(operation)
+function mutate<T>(lease: ScopeLease, operation: () => Promise<T>) {
+  const result = queue.then(() => {
+    assertCurrent(lease)
+    return operation()
+  })
   queue = result.then(
     () => undefined,
     () => undefined
   )
   return result
 }
-async function save(content: string) {
+async function save(lease: ScopeLease, content: string) {
   validate(content)
-  const file = profileFile()
-  const temp = file + '.' + randomUUID() + '.tmp'
+  const file = profileFile(lease)
+  const dir = path.dirname(file)
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+  const revision = randomUUID()
+  const temp = file + '.' + revision + '.tmp'
+  const rev = temp + '.rev'
   try {
-    await fs.writeFile(temp, content, { flag: 'wx', mode: 0o600 })
-    await fs.rename(temp, file)
+    await fs.writeFile(temp, content, { flag: 'wx', mode: 0o600, flush: true })
+    await fs.writeFile(rev, revision, { flag: 'wx', mode: 0o600, flush: true })
+    assertCurrent(lease)
+    // No await between the final authorization check and the two local renames.
+    renameSync(rev, path.join(dir, 'revision'))
+    renameSync(temp, file)
+    notifyProfile(lease)
   } finally {
-    await fs.rm(temp, { force: true }).catch(() => undefined)
+    await Promise.allSettled([fs.rm(temp, { force: true }), fs.rm(rev, { force: true })])
   }
 }
-
-async function checkRevision(expected?: string) {
-  if (expected !== undefined && expected !== (await readProfile()))
-    throw new Error('Profile changed. Reload before saving.')
+const tickets = new Map<string, { lease: ScopeLease; revision: string; content: string }>()
+onScopeInvalidated(() => tickets.clear())
+async function checkRevision(lease: ScopeLease, expected?: string) {
+  assertCurrent(lease)
+  if (expected === undefined) return
+  const ticket = tickets.get(expected)
+  tickets.delete(expected)
+  if (
+    !ticket ||
+    ticket.lease.ownerKey !== lease.ownerKey ||
+    ticket.lease.generation !== lease.generation ||
+    ticket.lease.revision !== lease.revision ||
+    ticket.revision !== (await profileRevision(lease)) ||
+    ticket.content !== (await readProfile(lease))
+  )
+    throw Error('Profile changed. Reload before saving.')
+  assertCurrent(ticket.lease)
 }
-export function writeProfile(content: string, expected?: string) {
-  return mutate(async () => {
-    await checkRevision(expected)
-    await save(content)
+export function readProfileTicket(lease: ScopeLease, legacy = false) {
+  return mutate(lease, async () => {
+    const content = await readProfile(lease)
+    const revision = await profileRevision(lease)
+    const file = path.join(getDataPath('Memory'), 'USER_PROFILE.md')
+    const hasLegacy = await fs.lstat(file).then(
+      (s) => s.isFile(),
+      () => false
+    )
+    const display = legacy ? await load(lease, file) : content
+    assertCurrent(lease)
+    const ticket = randomUUID()
+    if (tickets.size >= 128) tickets.delete(tickets.keys().next().value!)
+    tickets.set(ticket, { lease, revision, content })
+    return { ticket, content: display, saved: content, hasLegacy }
   })
 }
-export function clearProfile(expected?: string) {
-  return mutate(async () => {
-    await checkRevision(expected)
-    await fs.rm(profileFile(), { force: true })
+export function writeProfile(lease: ScopeLease, content: string, expected?: string) {
+  return mutate(lease, async () => {
+    await checkRevision(lease, expected)
+    await save(lease, content)
   })
+}
+export function clearProfile(lease: ScopeLease, expected?: string) {
+  return writeProfile(lease, '', expected)
 }
 
 function singleLine(value: unknown) {
@@ -77,11 +125,11 @@ function singleLine(value: unknown) {
     throw new Error('Use one non-empty line of at most 200 characters.')
   return value.trim()
 }
-export function rememberPreference(section: unknown, content: unknown) {
-  return mutate(async () => {
+export function rememberPreference(lease: ScopeLease, section: unknown, content: unknown) {
+  return mutate(lease, async () => {
     if (typeof section !== 'string' || !sections.includes(section)) throw new Error('Choose role, style or rules.')
     const text = singleLine(content)
-    const lines = (await readProfile()).trimEnd().split(/\r?\n/)
+    const lines = (await readProfile(lease)).trimEnd().split(/\r?\n/)
     if (lines.some((line) => entry(line) === normalize(text))) return false
     const heading = '## ' + section
     const start = lines.findIndex((line) => normalize(line) === heading)
@@ -94,14 +142,14 @@ export function rememberPreference(section: unknown, content: unknown) {
       while (end > start + 1 && !lines[end - 1].trim()) end--
       lines.splice(end, 0, '- ' + text)
     }
-    await save(lines.join('\n').trimStart() + '\n')
+    await save(lease, lines.join('\n').trimStart() + '\n')
     return true
   })
 }
-export function forgetPreference(keyword: unknown) {
-  return mutate(async () => {
+export function forgetPreference(lease: ScopeLease, keyword: unknown) {
+  return mutate(lease, async () => {
     const key = normalize(singleLine(keyword))
-    const lines = (await readProfile()).split(/\r?\n/)
+    const lines = (await readProfile(lease)).split(/\r?\n/)
     const split = (s: string) =>
       s
         .split(/[、，,;；]+/u)
@@ -150,7 +198,7 @@ export function forgetPreference(keyword: unknown) {
         .join('\n')
         .replace(/^## (?:role|style|rules)\s*(?=^## |(?![\s\S]))/gm, '')
         .trimEnd()
-      await save(text ? text + '\n' : '')
+      await save(lease, text ? text + '\n' : '')
     }
     return removed
   })

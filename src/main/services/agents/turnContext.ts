@@ -5,6 +5,7 @@ export type TrustedAdmission = Readonly<{
   sessionId: string
   rootTaskId: string
   deadlineAt: number
+  rootSignal?: AbortSignal
   stamp: ScopeStamp
 }>
 export type TurnContext = Readonly<{
@@ -12,13 +13,15 @@ export type TurnContext = Readonly<{
   rootTaskId: string
   turnId: string
   deadlineAt: number
+  rootSignal?: AbortSignal
   scope: ScopeLease
   signal: AbortSignal
 }>
 const aliases = new WeakMap<TurnContext, Map<string, string>>()
-export function admitRoot(sessionId: string): TrustedAdmission {
+export function admitRoot(sessionId: string, rootSignal?: AbortSignal): TrustedAdmission {
   return Object.freeze({
     sessionId,
+    rootSignal,
     stamp: scopeStamp(sessionId),
     rootTaskId: randomUUID(),
     deadlineAt: Date.now() + 86400000
@@ -38,6 +41,7 @@ export function beginRoot(input: TrustedAdmission, scope: ScopeLease, signal: Ab
   return Object.freeze({
     sessionId: input.sessionId,
     rootTaskId: input.rootTaskId,
+    rootSignal: input.rootSignal,
     deadlineAt: input.deadlineAt,
     scope,
     signal,
@@ -51,4 +55,9 @@ export function bindNativeMessage(turn: TurnContext, nativeSessionId: string, id
   if (ids.has(id) && ids.get(id) !== nativeSessionId) throw Error('Wrong native session')
   ids.set(id, nativeSessionId)
   aliases.set(turn, ids)
+}
+
+export function nativeAliases(turn: TurnContext) {
+  assertCurrent(turn.scope)
+  return Array.from(aliases.get(turn) ?? [])
 }

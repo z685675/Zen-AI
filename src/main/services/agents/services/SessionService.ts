@@ -30,7 +30,9 @@ import {
   markAgentDefaultPolicyApplied,
   normalizeAgentModelIdentifier
 } from '../../../../renderer/src/config/agentModelPolicy'
+import { assertCurrent, captureAccount, scopeStamp } from '../../accountScope'
 import { assertDshPreviewUnlocked } from '../../dshPreview/access'
+import { profileRevision } from '../../memory/profileRevision'
 import { remoteModelPolicyService } from '../../RemoteModelPolicyService'
 import { BaseService } from '../BaseService'
 import {
@@ -419,7 +421,7 @@ export class SessionService extends BaseService {
     return `${prefix}${normalizedText.slice(start, end)}${suffix}`
   }
 
-  private async buildSessionSearchMatch(sessionId: string, escapedQuery: string, query: string) {
+  private async buildSessionSearchMatch(sessionId: string, escapedQuery: string, query: string, ownerKey?: string) {
     const database = await this.getDatabase()
     const rows = await database
       .select({
@@ -427,7 +429,13 @@ export class SessionService extends BaseService {
         created_at: sessionMessagesTable.created_at
       })
       .from(sessionMessagesTable)
-      .where(and(eq(sessionMessagesTable.session_id, sessionId), like(sessionMessagesTable.content, escapedQuery)))
+      .where(
+        and(
+          eq(sessionMessagesTable.session_id, sessionId),
+          like(sessionMessagesTable.content, escapedQuery),
+          ownerKey ? sql`json_extract(${sessionMessagesTable.metadata},'$.ownerKey')=${ownerKey}` : undefined
+        )
+      )
       .orderBy(desc(sessionMessagesTable.created_at))
       .limit(5)
 
@@ -753,11 +761,13 @@ export class SessionService extends BaseService {
           ? whereConditions[0]
           : undefined
 
-    // Get total count
     const database = await this.getDatabase()
-    const totalResult = await database.select({ count: count() }).from(sessionsTable).where(whereClause)
-
-    const total = totalResult[0].count
+    const term = options.search?.trim()
+    const stamp = scopeStamp()
+    const totalResult = term
+      ? undefined
+      : await database.select({ count: count() }).from(sessionsTable).where(whereClause)
+    let total = totalResult?.[0].count ?? 0
 
     // Build list query with pagination - sort by sort_order ASC, created_at DESC for tie-breaking
     const baseQuery = database
@@ -766,12 +776,29 @@ export class SessionService extends BaseService {
       .where(whereClause)
       .orderBy(...this.buildSessionOrder(options))
 
-    const result =
-      options.limit !== undefined
+    let result =
+      !term && options.limit !== undefined
         ? options.offset !== undefined
           ? await baseQuery.limit(options.limit).offset(options.offset)
           : await baseQuery.limit(options.limit)
         : await baseQuery
+    if (term) {
+      // A hidden body match must not affect the result count or displace a visible page.
+      const visible: typeof result = []
+      for (const row of result) {
+        if (row.agent_id === DEFAULT_OPENCODE_AGENT_ID && !row.name?.toLowerCase().includes(term.toLowerCase())) {
+          const { historyScope } = await import('./opencode/storage')
+          const scope = await historyScope(row.id, row.accessible_paths)
+          const match = await this.buildSessionSearchMatch(row.id, this.escapeLikeQuery(term), term, scope.ownerKey)
+          assertCurrent(scope)
+          if (!match.snippet) continue
+        }
+        visible.push(row)
+      }
+      total = visible.length
+      const start = options.offset ?? 0
+      result = options.limit === undefined ? visible : visible.slice(start, start + options.limit)
+    }
 
     const sessions = await Promise.all(
       result.map(async (row) => {
@@ -790,6 +817,7 @@ export class SessionService extends BaseService {
       })
     )
 
+    if (term) assertCurrent(stamp)
     return { sessions, total }
   }
 
@@ -805,6 +833,7 @@ export class SessionService extends BaseService {
       return { results: [], total: 0 }
     }
 
+    const stamp = scopeStamp()
     const escapedQuery = this.escapeLikeQuery(trimmedQuery)
     const result = await this.listSessions(undefined, {
       ...options,
@@ -825,7 +854,12 @@ export class SessionService extends BaseService {
           }
         }
 
-        const match = await this.buildSessionSearchMatch(session.id, escapedQuery, trimmedQuery)
+        const scope =
+          session.agent_id === DEFAULT_OPENCODE_AGENT_ID
+            ? await captureAccount(session.id, session.accessible_paths[0])
+            : undefined
+        const match = await this.buildSessionSearchMatch(session.id, escapedQuery, trimmedQuery, scope?.ownerKey)
+        if (scope) assertCurrent(scope)
         return {
           session,
           ...match
@@ -833,6 +867,7 @@ export class SessionService extends BaseService {
       })
     )
 
+    assertCurrent(stamp)
     return { results, total: result.total }
   }
 
@@ -1127,15 +1162,33 @@ export class SessionService extends BaseService {
   async resetOpenCodeMemory(agentId: string, id: string): Promise<void> {
     if (!isNewAssistantAgentId(agentId) || !(await this.sessionExists(agentId, id)))
       throw new Error('New assistant session not found')
+    const stamp = scopeStamp(id)
     const release = acquireSessionActivity(id, 'continuation')
     try {
       if (agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
       await invalidateAutomationSession(id)
       const database = await this.getDatabase()
       const { archiveOpenCodeSession } = await import('./opencode/process')
-      await archiveOpenCodeSession(id, async () => {
-        await database.delete(sessionMessagesTable).where(eq(sessionMessagesTable.session_id, id))
-      })
+      const session = agentId === DEFAULT_OPENCODE_AGENT_ID ? await this.getSession(agentId, id) : undefined
+      if (agentId === DEFAULT_OPENCODE_AGENT_ID && !session?.accessible_paths[0])
+        throw Error('Missing history workspace')
+      assertCurrent(stamp)
+      const scope = session ? await captureAccount(id, session.accessible_paths[0]) : undefined
+      await archiveOpenCodeSession(
+        id,
+        async () => {
+          if (scope) assertCurrent(scope)
+          await database
+            .delete(sessionMessagesTable)
+            .where(
+              and(
+                eq(sessionMessagesTable.session_id, id),
+                scope ? sql`json_extract(${sessionMessagesTable.metadata},'$.ownerKey')=${scope.ownerKey}` : undefined
+              )
+            )
+        },
+        scope
+      )
     } finally {
       release()
     }
@@ -1162,6 +1215,7 @@ export class SessionService extends BaseService {
     messageId: string,
     action: 'retry' | 'delete' | 'fork'
   ): Promise<GetAgentSessionResponse> {
+    const stamp = scopeStamp(id)
     const session = await this.getSession(agentId, id)
     if (!session) throw new Error('Session not found')
     const database = await this.getDatabase()
@@ -1173,13 +1227,24 @@ export class SessionService extends BaseService {
     if (agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
     const { hasOpenCodeBinding, openCodeHistoryVersion, projectOpenCodeHistory, readOpenCodeRowMetadata } =
       await import('./opencode/storage')
-    const binding = await hasOpenCodeBinding(id)
+    assertCurrent(stamp)
+    const ownerScope =
+      agentId === DEFAULT_OPENCODE_AGENT_ID ? await captureAccount(id, session.accessible_paths[0]) : undefined
+    const binding = await hasOpenCodeBinding(id, ownerScope)
+    const revision = ownerScope ? await profileRevision(ownerScope) : undefined
     const originals = new Map<string, (typeof rows)[number]>()
-    const display = rows.map((row) => {
-      const item = JSON.parse(row.content) as AgentPersistedMessage
-      if (item.message?.id) originals.set(item.message.id, row)
-      return projectOpenCodeHistory(item, id, openCodeHistoryVersion(row.metadata), binding)
-    })
+    const display = rows
+      .filter(
+        (row) =>
+          !ownerScope ||
+          (readOpenCodeRowMetadata(row.metadata).ownerKey === ownerScope.ownerKey &&
+            (readOpenCodeRowMetadata(row.metadata).profileRevision ?? 'initial') === revision)
+      )
+      .map((row) => {
+        const item = JSON.parse(row.content) as AgentPersistedMessage
+        if (item.message?.id) originals.set(item.message.id, row)
+        return projectOpenCodeHistory(item, id, openCodeHistoryVersion(row.metadata), binding)
+      })
     if (display.some((item) => !item.message?.id || !Array.isArray(item.blocks)))
       throw new Error('Display history is invalid')
     const selected = display.find((item) => item.message.id === messageId)
@@ -1202,7 +1267,8 @@ export class SessionService extends BaseService {
       if (action === 'fork') {
         releaseBranch = acquireSessionActivity(target.id, 'continuation')
         const { copyOpenCodeHistory } = await import('./opencode/process')
-        await copyOpenCodeHistory(id, target.id)
+        if (ownerScope) assertCurrent(ownerScope)
+        await copyOpenCodeHistory(id, target.id, session.accessible_paths[0], target.accessible_paths[0])
       }
       await editNativeHistory(target, display, messageId, action, async (items, nativeId) => {
         const idMap = new Map<string, string>()
@@ -1214,7 +1280,13 @@ export class SessionService extends BaseService {
         }
         const now = new Date().toISOString()
         await database.transaction(async (tx) => {
-          const targetRows = eq(sessionMessagesTable.session_id, target.id)
+          if (ownerScope) assertCurrent(ownerScope)
+          const targetRows = and(
+            eq(sessionMessagesTable.session_id, target.id),
+            ownerScope
+              ? sql`json_extract(${sessionMessagesTable.metadata}, '$.ownerKey') = ${ownerScope.ownerKey} and coalesce(json_extract(${sessionMessagesTable.metadata}, '$.profileRevision'),'initial')=${revision}`
+              : undefined
+          )
           await tx
             .delete(sessionMessagesTable)
             .where(
@@ -1268,11 +1340,21 @@ export class SessionService extends BaseService {
   async deleteSession(agentId: string, id: string): Promise<boolean> {
     if (agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
     assertSessionNotContinuing(id)
+    const stamp = scopeStamp(id)
     const database = await this.getDatabase()
-    const remove = async () => {
+    const remove = async (ownerKey?: string) => {
+      assertCurrent(stamp)
       const result = await database
         .delete(sessionsTable)
-        .where(and(eq(sessionsTable.id, id), eq(sessionsTable.agent_id, agentId)))
+        .where(
+          and(
+            eq(sessionsTable.id, id),
+            eq(sessionsTable.agent_id, agentId),
+            ownerKey
+              ? sql`not exists (select 1 from ${sessionMessagesTable} where ${sessionMessagesTable.session_id}=${id} and coalesce(json_extract(${sessionMessagesTable.metadata},'$.ownerKey'),'')<>${ownerKey})`
+              : undefined
+          )
+        )
       return result.rowsAffected > 0
     }
     if (!isNewAssistantAgentId(agentId)) return remove()
@@ -1283,8 +1365,15 @@ export class SessionService extends BaseService {
       await invalidateAutomationSession(id)
       const { archiveOpenCodeSession } = await import('./opencode/process')
       let removed = false
+      const session = agentId === DEFAULT_OPENCODE_AGENT_ID ? await this.getSession(agentId, id) : undefined
+      if (agentId === DEFAULT_OPENCODE_AGENT_ID && !session?.accessible_paths[0])
+        throw Error('Missing history workspace')
+      assertCurrent(stamp)
+      const scope = session ? await captureAccount(id, session.accessible_paths[0]) : undefined
       await archiveOpenCodeSession(id, async () => {
-        removed = await remove()
+        if (scope) assertCurrent(scope)
+        removed = await remove(scope?.ownerKey)
+        if (scope && !removed) throw Error('Preserved history from another scope')
       })
       return removed
     } finally {

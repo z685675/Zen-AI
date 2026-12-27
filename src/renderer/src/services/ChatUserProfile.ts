@@ -1,5 +1,6 @@
 import type { StreamTextParams } from '@renderer/types/aiCoreTypes'
 
+// Read the personal partition only. Edit tickets stay in settings.
 // The main process validates file type, size and credentials before returning text.
 // A stalled or unavailable settings IPC must not prevent sending a chat request.
 export async function readChatProfileReference(): Promise<string> {

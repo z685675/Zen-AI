@@ -1,131 +1,110 @@
-import path from 'node:path'
-
-import { loggerService } from '@logger'
-import { getConfigDir } from '@main/utils/file'
-import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth'
-import type {
-  OAuthClientInformation,
-  OAuthClientInformationMixed,
-  OAuthTokens
-} from '@modelcontextprotocol/sdk/shared/auth'
+import type { OAuthClientProvider, OAuthDiscoveryState } from '@modelcontextprotocol/sdk/client/auth'
+import type { OAuthClientInformationMixed, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth'
 import { APP_NAME, APP_REPO_URL } from '@shared/config/constant'
 import open from 'open'
-import { sanitizeUrl } from 'strict-url-sanitise'
 
-import { JsonFileStorage } from './storage'
-import type { OAuthProviderOptions } from './types'
-
-const logger = loggerService.withContext('MCP:OAuthClientProvider')
+import { assertCurrent, type ScopeLease } from '../../accountScope'
+import { CallBackServer } from './callback'
+import { canonicalUrl } from './storage'
+import type { IOAuthStorage } from './types'
 
 export class McpOAuthClientProvider implements OAuthClientProvider {
-  private storage: JsonFileStorage
-  public readonly config: Required<OAuthProviderOptions>
-
-  constructor(options: OAuthProviderOptions) {
-    const configDir = path.join(getConfigDir(), 'mcp', 'oauth')
-    this.config = {
-      serverUrlHash: options.serverUrlHash,
-      callbackPort: options.callbackPort || 12346,
-      callbackPath: options.callbackPath || '/oauth/callback',
-      configDir: options.configDir || configDir,
-      clientName: options.clientName || APP_NAME,
-      clientUri: options.clientUri || APP_REPO_URL
-    }
-    this.storage = new JsonFileStorage(this.config.serverUrlHash, this.config.configDir)
+  private flow?: CallBackServer
+  private disposed = false
+  constructor(
+    private storage: IOAuthStorage,
+    private lease: ScopeLease,
+    private port = 12346
+  ) {}
+  get redirectUrl() {
+    return 'http://127.0.0.1:' + this.port + '/oauth/callback'
   }
-
-  get redirectUrl(): string {
-    return `http://127.0.0.1:${this.config.callbackPort}${this.config.callbackPath}`
-  }
-
   get clientMetadata() {
     return {
       redirect_uris: [this.redirectUrl],
       token_endpoint_auth_method: 'none',
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
-      client_name: this.config.clientName,
-      client_uri: this.config.clientUri
+      client_name: APP_NAME,
+      client_uri: APP_REPO_URL
     }
   }
-
-  async clientInformation(): Promise<OAuthClientInformation | undefined> {
+  private check() {
+    assertCurrent(this.lease)
+    if (this.disposed) throw Error('OAuth client retired')
+  }
+  async saveDiscoveryState(info: OAuthDiscoveryState) {
+    this.check()
+    const issuer = canonicalUrl(info.authorizationServerUrl)
+    if (info.authorizationServerMetadata?.issuer && canonicalUrl(info.authorizationServerMetadata.issuer) !== issuer)
+      throw Error('OAuth issuer mismatch')
+    await this.storage.bindIssuer(issuer)
+  }
+  clientInformation() {
+    this.check()
     return this.storage.getClientInformation()
   }
-
-  async saveClientInformation(info: OAuthClientInformationMixed | undefined): Promise<void> {
-    await this.storage.saveClientInformation(info)
+  saveClientInformation(info: OAuthClientInformationMixed) {
+    this.check()
+    return this.storage.saveClientInformation(info)
   }
-
-  async tokens(): Promise<OAuthTokens | undefined> {
+  tokens() {
+    this.check()
     return this.storage.getTokens()
   }
-
-  async saveTokens(tokens: OAuthTokens | undefined): Promise<void> {
-    await this.storage.saveTokens(tokens)
+  saveTokens(tokens: OAuthTokens) {
+    this.check()
+    return this.storage.saveTokens(tokens)
   }
-
-  async redirectToAuthorization(authorizationUrl: URL): Promise<void> {
+  state() {
+    this.check()
+    this.flow?.close()
+    this.flow = new CallBackServer(this.lease)
+    return this.flow.state
+  }
+  private active() {
+    this.check()
+    if (!this.flow) throw Error('Missing OAuth flow')
+    return this.flow
+  }
+  saveCodeVerifier(value: string) {
+    this.active().saveVerifier(value)
+  }
+  codeVerifier() {
+    return this.active().takeVerifier()
+  }
+  async redirectToAuthorization(url: URL) {
+    const flow = this.active()
+    if (
+      url.searchParams.get('state') !== flow.state ||
+      url.searchParams.get('redirect_uri') !== this.redirectUrl ||
+      (url.protocol !== 'https:' &&
+        !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+    )
+      throw Error('Invalid authorization redirect')
+    await flow.listen(this.port)
+    this.check()
     try {
-      // Open the browser to the authorization URL
-      await open(sanitizeUrl(authorizationUrl.toString()))
-      logger.debug('Browser opened automatically.')
-    } catch (error) {
-      logger.error('Could not open browser automatically.')
-      throw error // Let caller handle the error
+      await open(url.href)
+    } catch {
+      flow.close()
+      throw Error('Could not open authorization page')
     }
   }
-
-  async saveCodeVerifier(codeVerifier: string): Promise<void> {
-    await this.storage.saveCodeVerifier(codeVerifier)
+  async complete(finish: (code: string) => Promise<void>) {
+    const flow = this.active()
+    await flow.exchange(flow.flowId, finish)
+    this.check()
   }
-
-  async codeVerifier(): Promise<string> {
-    return this.storage.getCodeVerifier()
+  dispose() {
+    this.disposed = true
+    this.flow?.close()
   }
-
-  /**
-   * Invalidates stored credentials when the SDK detects they are no longer valid.
-   * This method is called by the MCP SDK when it encounters authentication errors
-   * like InvalidGrantError (expired refresh token) or InvalidClientError.
-   *
-   * @param scope - The scope of credentials to invalidate:
-   *   - 'all': Clear all authentication data (client info, tokens, verifier)
-   *   - 'tokens': Clear only access and refresh tokens
-   *   - 'client': Clear only client registration information
-   *   - 'verifier': Clear only the PKCE code verifier
-   */
-  async invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier'): Promise<void> {
-    logger.debug(`Invalidating credentials with scope: ${scope}`)
-
-    switch (scope) {
-      case 'all':
-        // Clear all authentication information
-        await this.storage.clear()
-        logger.info('Cleared all OAuth credentials')
-        break
-
-      case 'tokens':
-        // Clear only tokens, preserve client information for re-authentication
-        await this.storage.saveTokens(undefined)
-        logger.info('Cleared OAuth tokens (access and refresh tokens)')
-        break
-
-      case 'client':
-        // Clear client registration information
-        // Note: This requires re-registration with the authorization server
-        await this.storage.saveClientInformation(undefined)
-        logger.info('Cleared OAuth client information')
-        break
-
-      case 'verifier':
-        // Clear PKCE code verifier
-        await this.storage.saveCodeVerifier('')
-        logger.info('Cleared OAuth code verifier')
-        break
-
-      default:
-        logger.warn(`Unknown invalidation scope: ${scope}`)
-    }
+  async invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery') {
+    this.check()
+    if (scope === 'tokens') return this.storage.saveTokens(undefined)
+    if (scope === 'client') return this.storage.saveClientInformation(undefined)
+    this.flow?.close()
+    if (scope === 'all') await this.storage.clear()
   }
 }

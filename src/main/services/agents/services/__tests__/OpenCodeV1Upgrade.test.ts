@@ -10,6 +10,9 @@ import { eq, getTableColumns, getTableName } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/libsql'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { captureAccount } from '../../../accountScope'
+import { nativeBinding, scopedRoot } from '../opencode/storage'
+
 const fixture = vi.hoisted(() => ({
   data: '',
   forbidden: '',
@@ -108,8 +111,9 @@ async function bytesUnder(root: string, prefix = ''): Promise<Record<string, { b
   return files
 }
 
-function nativeFixture() {
-  const binding = path.join(openCodeSessionDirectory(id), 'binding.json')
+async function nativeFixture() {
+  const scope = await captureAccount(id, temp)
+  const binding = path.join(scopedRoot(openCodeSessionDirectory(id), scope, 'initial'), 'binding.json')
   const rows = new Map<string, NativeHistoryRow[]>()
   const queue = new Map<string, Array<any>>()
   let counter = 0
@@ -120,7 +124,7 @@ function nativeFixture() {
   }
   const bindSession = async (nativeId: string) => {
     await fs.mkdir(path.dirname(binding), { recursive: true })
-    await fs.writeFile(binding, JSON.stringify({ id: nativeId, version: '2.4.2' }))
+    await fs.writeFile(binding, JSON.stringify(nativeBinding(scope, temp, nativeId)))
   }
   const client = {
     synthetic: vi.fn(async (id, payload) => {
@@ -240,12 +244,13 @@ beforeEach(async () => {
       session_id: id,
       role: payload.message.role,
       content: JSON.stringify(payload),
+      metadata: JSON.stringify({ ownerKey: (await captureAccount(id, temp)).ownerKey }),
       agent_session_id: 'ses_old',
       created_at: now,
       updated_at: now
     })
   }
-  fixture.runtime = nativeFixture()
+  fixture.runtime = await nativeFixture()
 })
 afterEach(async () => {
   const probe = fixture.accesses
@@ -396,6 +401,7 @@ describe('1.19.6 display-only upgrade and isolated 2.4.2 binding', () => {
       session_id: id,
       role: 'user',
       content: JSON.stringify(copied),
+      metadata: JSON.stringify({ ownerKey: (await captureAccount(id, temp)).ownerKey }),
       agent_session_id: '',
       created_at: now,
       updated_at: now
@@ -473,4 +479,13 @@ describe('1.19.6 display-only upgrade and isolated 2.4.2 binding', () => {
       await fs.unlink(link)
     }
   })
+})
+
+it('keeps unattributed and foreign rows out of both display and native recovery', async () => {
+  await fixture.db.update(sessionMessagesTable).set({ metadata: null })
+  expect(await agentMessageRepository.getSessionHistory(id)).toEqual([])
+  expect(await agentMessageRepository.readOpenCodeUpgradeTranscript(id)).toEqual([])
+  await fixture.db.update(sessionMessagesTable).set({ metadata: JSON.stringify({ ownerKey: 'foreign' }) })
+  expect(await agentMessageRepository.getSessionHistory(id)).toEqual([])
+  expect(await agentMessageRepository.readOpenCodeUpgradeTranscript(id)).toEqual([])
 })

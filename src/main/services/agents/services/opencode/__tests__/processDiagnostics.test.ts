@@ -244,7 +244,9 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     const [, args, options] = mocks.spawn.mock.calls[0]
     expect(args).toEqual(['serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0', '--log-level', 'warn'])
     expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe'])
-    expect(options.env.OPENCODE_DB.replaceAll('\\', '/')).toMatch(/\/owned\/OpenCodeV2\/.+\/data\/opencode\.db$/)
+    expect(options.env.OPENCODE_DB.replaceAll('\\', '/')).toMatch(
+      /\/owned\/OpenCodeV2\/.+\/scope-[a-f0-9]{64}\/data\/opencode\.db$/
+    )
     expect(options.env.OPENCODE_PASSWORD).toMatch(/^[a-f0-9]{64}$/)
     expect(JSON.stringify([args, options.env])).not.toMatch(
       /opaque-(api|header|mcp)-secret|ZEN_FILE_CHANGES_(AUTH|TOKEN)/

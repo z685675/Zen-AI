@@ -35,6 +35,8 @@ vi.mock('node:fs/promises', () => ({
     rename: mocks.rename,
     mkdir: mocks.mkdir,
     cp: mocks.cp,
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
     copyFile: mocks.copyFile
   }
 }))
@@ -201,15 +203,23 @@ describe('OpenCode owned process leases', () => {
     const stop = vi.spyOn(runtime, 'stopAndWait').mockImplementation(async () => {
       runtime.stop()
     })
-    await mod.copyOpenCodeHistory('source', 'target')
+    const fs = (await import('node:fs/promises')).default
+    const { nativeBinding } = await import('../storage')
+    vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(nativeBinding(runtime.scope, '/workspace', 'native')))
+    await mod.copyOpenCodeHistory('source', 'target', '/workspace', '/workspace')
+    expect(fs.writeFile).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringContaining('"sessionId":"target"'),
+      expect.objectContaining({ flag: 'wx' })
+    )
     expect(stop).toHaveBeenCalledOnce()
     expect(stop.mock.invocationCallOrder[0]).toBeLessThan(mocks.cp.mock.invocationCallOrder[0])
     const [source, target, options] = mocks.cp.mock.calls[0]
-    expect(source.replaceAll('\\', '/')).toMatch(/^\/owned\/OpenCodeV2\/[a-f0-9]{64}\/data$/)
-    expect(target.replaceAll('\\', '/')).toMatch(/^\/owned\/OpenCodeV2\/[a-f0-9]{64}\/data$/)
+    expect(source.replaceAll('\\', '/')).toMatch(/^\/owned\/OpenCodeV2\/[a-f0-9]{64}\/scope-[a-f0-9]{64}\/data$/)
+    expect(target.replaceAll('\\', '/')).toMatch(/^\/owned\/OpenCodeV2\/[a-f0-9]{64}\/scope-[a-f0-9]{64}\/data$/)
     expect(options).toEqual({ recursive: true, errorOnExist: true, force: false })
     mocks.mkdir.mockRejectedValueOnce(new Error('EEXIST'))
-    await expect(mod.copyOpenCodeHistory('source', 'target')).rejects.toThrow('EEXIST')
+    await expect(mod.copyOpenCodeHistory('source', 'target', '/workspace', '/workspace')).rejects.toThrow('EEXIST')
     expect(mocks.cp).toHaveBeenCalledOnce()
   })
   it('rejects simultaneous prompts and reuses idle instances', async () => {

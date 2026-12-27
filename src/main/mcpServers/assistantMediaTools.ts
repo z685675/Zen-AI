@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -11,6 +11,17 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { ImageCanvasProvider } from '@shared/config/imageCanvas'
 import * as z from 'zod'
 
+import { assertCurrent } from '../services/accountScope'
+import {
+  type ImageIntent,
+  importLegacySubmission,
+  lookupSubmission,
+  markDispatching,
+  recordOutcome,
+  requestImageGrant,
+  reserveImageSlot
+} from '../services/agents/taskBudget'
+import type { TurnContext } from '../services/agents/turnContext'
 import { notifyDelivery } from './assistantDelivery'
 import { assertSafeOutput, writeAssistantOutput } from './assistantFileSafety'
 import { type AssistantImageModel, assistantImageModels as models } from './assistantImageAccess'
@@ -22,6 +33,8 @@ export type AssistantStudio = {
   session: string
   directory: string
   availableModels: readonly AssistantImageModel[]
+  currentTurn?: () => TurnContext | undefined
+  approveExtra?: (signal: AbortSignal) => Promise<boolean>
   request?: ImageFetch
 }
 const file = z
@@ -130,23 +143,15 @@ type TaskRecord = {
   state: 'reserved' | 'accepted' | 'rejected' | 'unknown' | 'completed'
   missing?: boolean
 }
-const submitting = new Set<string>()
+
 function readTask(file: string): TaskRecord | undefined {
   if (!fs.existsSync(file)) return
+  if (!fs.lstatSync(file).isFile() || fs.lstatSync(path.dirname(file)).isSymbolicLink())
+    throw Error('Invalid legacy marker')
   const raw = fs.readFileSync(file, 'utf8')
   // Earlier clients stored only the model. Treat it as a possibly submitted job.
   return raw.startsWith('{') ? JSON.parse(raw) : { model: raw, state: 'unknown' }
 }
-function recordTask(file: string, record: TaskRecord) {
-  const tmp = file + '.' + randomUUID()
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(record), { flag: 'wx', mode: 0o600, flush: true })
-    fs.renameSync(tmp, file)
-  } finally {
-    fs.rmSync(tmp, { force: true })
-  }
-}
-
 export async function callAssistantMediaTool(
   name: string,
   args: Record<string, unknown>,
@@ -178,6 +183,17 @@ export async function callAssistantMediaTool(
   const studio = product.imageStudio
   if (!studio?.availableModels.length) throw new Error('Image Studio is unavailable for this session')
   const { provider, session, directory } = studio
+  const ctx = studio.currentTurn?.()
+  if (!ctx || ctx.sessionId !== session || ctx.scope.sessionId !== session)
+    throw Error('Unknown task in this session and account')
+  const check = () => {
+    assertCurrent(ctx.scope)
+    ctx.rootSignal?.throwIfAborted()
+    ctx.signal.throwIfAborted()
+    turn.throwIfAborted()
+    if (studio.currentTurn?.() !== ctx || Date.now() >= ctx.deadlineAt) throw Error('Image task expired')
+  }
+  check()
   const origin = new URL(provider.apiHost).origin
   const scope = digest(JSON.stringify([session, origin, provider.apiKey, name]))
   const dir = path.join(directory, scope)
@@ -204,123 +220,133 @@ export async function callAssistantMediaTool(
           mask: mask?.url
         }
       : undefined
-  const id = 'task_id' in input ? input.task_id : identity([scope, payload])
-  const marker = path.join(dir, id)
-  const known = readTask(marker)
-  if (!payload && !known) throw new Error('Unknown task in this session and account')
-  const target = resolve(
-    input.output_path ?? (source ? source.replace(/\.[^./\\]+$/, '') + '-edit.png' : 'image-' + id + '.png')
-  )
-  if (!/\.png$/i.test(target)) throw new Error('Output must be a PNG')
-  const output = name === 'edit_image' ? target.slice(0, -4) + '-01.png' : target
-  await assertSafeOutput(output, roots)
-  const bounded = AbortSignal.any([turn, AbortSignal.timeout(60000)])
-  const request: ImageFetch = (url, init) => {
-    const combined = init?.signal ? AbortSignal.any([bounded, init.signal]) : bounded
-    combined.throwIfAborted()
-    const params = { ...init, signal: combined, redirect: 'error' as const }
-    return studio.request ? studio.request(url, params) : managedApiFetch(url instanceof URL ? url.href : url, params)
+  let id = 'task_id' in input ? input.task_id : identity([scope, payload])
+  const legacy = readTask(path.join(dir, id))
+  if (legacy) await importLegacySubmission(ctx, id, legacy)
+  let known = await lookupSubmission(ctx, id)
+  if (!payload && !known) throw Error('Unknown task in this session and account')
+  let claim: string | undefined
+  if (payload && !known) {
+    if (input.output_path) await assertSafeOutput(resolve(input.output_path), roots)
+    const intent: ImageIntent = {
+      endpoint: provider.apiHost,
+      operation: name,
+      model: payload.modelId,
+      prompt: String(args.prompt),
+      size: 'auto',
+      quality: 'auto',
+      background: 'auto',
+      count: 1,
+      references: payload.references,
+      mask: payload.mask
+    }
+    check()
+    let result = await reserveImageSlot(ctx, intent)
+    if (result.kind === 'limit' && !result.denied && studio.approveExtra) {
+      const granted = await requestImageGrant(ctx, result.revision, () => studio.approveExtra!(turn))
+      if (granted) result = await reserveImageSlot(ctx, intent)
+    }
+    if (!('submissionId' in result))
+      return report({ status: 'blocked', state: result.kind, next: 'Stop. Do not submit another job.' })
+    id = result.submissionId
+    if (result.kind === 'in_progress') return report({ status: 'pending', task_id: id, state: 'reserved' })
+    if (result.kind === 'submit') claim = result.claim
+    else known = await lookupSubmission(ctx, id)
   }
+  const receipt = { ownerKey: ctx.scope.ownerKey, sessionId: session, submissionId: id }
+  if (!claim && !known) throw Error('Unknown task in this session and account')
+  if (known?.phase === 'reserved' || known?.phase === 'rejected')
+    return report({ status: known.phase === 'reserved' ? 'pending' : 'failed', state: known.phase, task_id: id })
+  let dispatched = false
   let results: Buffer[]
-  const model = payload?.modelId ?? known!.model
-  let reserved = false
-  const confirm = () => {
-    const current = readTask(marker)
-    if (current && (current.state === 'reserved' || current.state === 'unknown'))
-      recordTask(marker, { model, ownerNode: current.ownerNode, state: 'accepted' })
-  }
-  if (!payload && known?.state === 'rejected')
-    return report({
-      status: 'failed',
-      state: 'rejected',
-      task_id: id,
-      next: 'Submit the original request explicitly to retry.'
-    })
+  const model = known?.model ?? payload!.modelId
+  let output: string
   try {
-    if ((known && known.state !== 'rejected') || !payload) {
-      results = await readStudioImages(
-        provider,
-        { origin, submissionId: id, ownerNode: known?.ownerNode },
-        request,
-        undefined,
-        undefined,
-        undefined,
-        bounded,
-        confirm
-      )
-    } else {
-      await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
+    check()
+    const target = resolve(
+      input.output_path ?? (source ? source.replace(/\.[^./\\]+$/, '') + '-edit.png' : 'image-' + id + '.png')
+    )
+    if (!/\.png$/i.test(target)) throw new Error('Output must be a PNG')
+    output = name === 'edit_image' ? target.slice(0, -4) + '-01.png' : target
+    await assertSafeOutput(output, roots)
+    const bounded = AbortSignal.any([turn, AbortSignal.timeout(60000)])
+    const request: ImageFetch = (url, init) => {
+      check()
+      const combined = init?.signal ? AbortSignal.any([bounded, init.signal]) : bounded
+      combined.throwIfAborted()
+      const params = { ...init, signal: combined, redirect: 'error' as const }
+      return studio.request ? studio.request(url, params) : managedApiFetch(url instanceof URL ? url.href : url, params)
+    }
+    const confirm = () => recordOutcome(receipt, { phase: 'accepted' })
+    if (claim && payload) {
       results = await generateStudioImages(
         provider,
         { ...payload, id, providerId: provider.id, size: 'auto', background: 'auto', quality: 'auto', count: 1 },
         request,
-        (remote) => {
-          // Atomic reservation before POST. Concurrent or restarted calls only read status.
-          const existing = readTask(marker)
-          const record: TaskRecord = { state: 'reserved', model, ownerNode: remote.ownerNode }
-          if (existing) {
-            if (existing.state !== 'rejected') throw new Error('Submission already reserved')
-            recordTask(marker, record)
-          } else fs.writeFileSync(marker, JSON.stringify(record), { flag: 'wx', mode: 0o600, flush: true })
-          reserved = true
-          submitting.add(marker)
-        },
+        () => {},
+        undefined,
+        undefined,
+        bounded,
+        confirm,
+        async (remote) => {
+          check()
+          await markDispatching(ctx, claim, remote.ownerNode)
+          dispatched = true
+          check()
+        }
+      )
+    } else {
+      const node = known?.ownerNode
+      results = await readStudioImages(
+        provider,
+        { origin, submissionId: id, ownerNode: node === 'nas' || node === 'cloud' ? node : undefined },
+        request,
+        undefined,
         undefined,
         undefined,
         bounded,
         confirm
       )
     }
+    await recordOutcome(receipt, { phase: 'completed' })
   } catch (error) {
-    const current = readTask(marker)
-    const reason =
-      error instanceof Error &&
-      /^studio_(?:http_4\d\d|generation_failed|server_cancelled|model_unavailable|reference_limit|upgrade_required|parameters_unsupported|model_price_not_configured)$/.test(
-        error.message
-      )
-        ? error.message
-        : undefined
-    const failure = error instanceof ImageStudioRequestError ? error.failure : undefined
-    if (current && current.state !== 'completed' && current.state !== 'rejected') {
-      const denied =
-        reserved &&
-        failure?.operation === 'job-submit' &&
-        failure.reason === 'http' &&
-        /^4\d\d$/.test(String(failure.httpStatus)) &&
-        ![408, 409, 425].includes(Number(failure.httpStatus))
-      const missing = failure?.operation === 'job-status' && failure.httpStatus === 404
-      // A lost POST may race the first lookup. Require a second independent
-      // miss, and never reopen a previously confirmed or still active job.
-      if (denied || (missing && current.state === 'unknown' && current.missing && !submitting.has(marker))) {
-        recordTask(marker, { model, ownerNode: current.ownerNode, state: 'rejected' })
-      } else if ((reserved || !submitting.has(marker)) && current.state !== 'accepted') {
-        recordTask(marker, { model, ownerNode: current.ownerNode, state: 'unknown', missing })
-      }
+    if (claim && !dispatched) {
+      await recordOutcome(receipt, { phase: 'local_failure' })
+      throw error
     }
-    turn.throwIfAborted()
-    const task = readTask(marker)
-    if (!task) throw new Error(reason ?? 'Image studio unavailable before submission')
-    const retry = task.state === 'rejected'
+    const failure = error instanceof ImageStudioRequestError ? error.failure : undefined
+    const rejected =
+      dispatched &&
+      failure?.operation === 'job-submit' &&
+      failure.httpStatus === 400 &&
+      error instanceof Error &&
+      error.message === 'studio_model_price_not_configured'
+    await recordOutcome(
+      receipt,
+      rejected ? { phase: 'rejected', status: 400, code: 'studio_model_price_not_configured' } : { phase: 'unknown' }
+    )
+    check()
+    const current = await lookupSubmission(ctx, id)
+    const reason = error instanceof Error && /^studio_[a-z0-9_]+$/.test(error.message) ? error.message : undefined
     return report({
       status:
-        retry || reason === 'studio_generation_failed' || reason === 'studio_server_cancelled' ? 'failed' : 'pending',
-      state: task.state,
+        current?.phase === 'rejected' || reason === 'studio_generation_failed' || reason === 'studio_server_cancelled'
+          ? 'failed'
+          : 'pending',
+      state: current?.phase,
       task_id: id,
       reason,
-      next: retry
-        ? 'Submission not accepted. Retry the original request only on explicit request.'
-        : 'Look up this task_id only. Never submit another generation automatically.'
+      next: 'Look up this task_id only. Never resubmit automatically.'
     })
-  } finally {
-    if (reserved) submitting.delete(marker)
   }
-  turn.throwIfAborted()
+  check()
   const sharp = (await import('sharp')).default
   const { data, info } = await sharp(results[0], { limitInputPixels: 40000000 })
     .png()
     .toBuffer({ resolveWithObject: true })
+  check()
   const saved = await writeAssistantOutput(output, data, roots, options)
-  recordTask(marker, { model, ownerNode: readTask(marker)?.ownerNode, state: 'completed' })
+  check()
   const result = report({
     status: 'completed',
     task_id: id,
@@ -340,6 +366,7 @@ export async function callAssistantMediaTool(
           .toBuffer()
       ).toString('base64')
     })
+  check()
   notifyDelivery(product, { files: [{ path: saved.path, format: 'png', size: data.length, verified: true }] }, turn)
   return result
 }

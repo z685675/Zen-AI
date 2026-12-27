@@ -1,6 +1,8 @@
 import { DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { captureAccount } from '../../../accountScope'
+
 const mocks = vi.hoisted(() => ({
   select: vi.fn(),
   transaction: vi.fn(),
@@ -27,7 +29,7 @@ import { SessionService } from '../SessionService'
 const session = {
   id: 'source',
   agent_id: DEFAULT_OPENCODE_AGENT_ID,
-  accessible_paths: ['/original-workspace'],
+  accessible_paths: [process.cwd()],
   model: 'provider:model',
   configuration: { agent_runtime: 'opencode' },
   name: 'test'
@@ -55,7 +57,8 @@ const history = () => [
     blocks: [{ id: 'output', messageId: 'reply', type: 'main_text', content: 'reply' }]
   }
 ]
-beforeEach(() => {
+beforeEach(async () => {
+  const { ownerKey } = await captureAccount('source', process.cwd())
   vi.clearAllMocks()
   vi.mocked(hasOpenCodeBinding).mockResolvedValue(true)
   mocks.select.mockReturnValue({
@@ -65,7 +68,7 @@ beforeEach(() => {
           history().map((item, i) => ({
             id: i,
             content: JSON.stringify(item),
-            metadata: JSON.stringify({ openCodeHistoryVersion: 2 })
+            metadata: JSON.stringify({ openCodeHistoryVersion: 2, ownerKey })
           }))
       })
     })
@@ -87,8 +90,8 @@ describe('new assistant persisted history operations', () => {
     const create = vi.spyOn(service, 'createSession').mockResolvedValue({ ...session, id: 'branch' })
     const result = await service.changeOpenCodeHistory(DEFAULT_OPENCODE_AGENT_ID, 'source', 'reply', 'fork')
     expect(result.id).toBe('branch')
-    expect(create.mock.calls[0][1]?.accessible_paths).toEqual(['/original-workspace'])
-    expect(mocks.copy).toHaveBeenCalledWith('source', 'branch')
+    expect(create.mock.calls[0][1]?.accessible_paths).toEqual([process.cwd()])
+    expect(mocks.copy).toHaveBeenCalledWith('source', 'branch', process.cwd(), process.cwd())
     const inserted = mocks.insert.mock.calls.map(([row]) => ({ row, item: JSON.parse(row.content) }))
     expect(inserted.map(({ row }) => row.session_id)).toEqual(['branch', 'branch'])
     const user = inserted[0].item,

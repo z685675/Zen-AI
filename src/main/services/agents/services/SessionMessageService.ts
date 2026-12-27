@@ -18,11 +18,12 @@ import type {
   ListOptions
 } from '@types'
 import type { TextStreamPart } from 'ai'
-import { and, desc, eq, not } from 'drizzle-orm'
+import { and, desc, eq, not, sql } from 'drizzle-orm'
 import { t } from 'i18next'
 
-import { assertCurrent } from '../../accountScope'
+import { assertCurrent, scopeStamp } from '../../accountScope'
 import { assertDshPreviewUnlocked } from '../../dshPreview/access'
+import { profileRevision } from '../../memory/profileRevision'
 import { BaseService } from '../BaseService'
 import { sessionMessagesTable, sessionsTable } from '../database/schema'
 import { agentMessageRepository } from '../database/sessionMessageRepository'
@@ -38,6 +39,7 @@ import {
 import { automationOutputPaths, headlessAttachmentBlocks } from './automation/files'
 import { applyAutomationProfile, getAutomationProfile } from './automation/profile'
 import { getManagedRecoveryInventory, resolveManagedSessionModel } from './managedModelRecovery'
+import { historyScope, readOpenCodeRowMetadata } from './opencode/storage'
 import { hasOpenCodeBinding, openCodeHistoryVersion, projectOpenCodeHistory } from './opencode/storage'
 import { isRecoverableAgentContextError, withAgentRecoveryContext } from './runtime/contextRecovery'
 import { withDeepResearchProtocol } from './runtime/deepResearch'
@@ -295,18 +297,28 @@ export class SessionMessageService extends BaseService {
     sessionId: string,
     options: ListOptions = {}
   ): Promise<{ messages: AgentSessionMessageEntity[] }> {
+    const stamp = scopeStamp(sessionId)
     // Get messages with pagination
     const database = await this.getDatabase()
     const [session] = await database
-      .select({ agentId: sessionsTable.agent_id })
+      .select({ agentId: sessionsTable.agent_id, paths: sessionsTable.accessible_paths })
       .from(sessionsTable)
       .where(eq(sessionsTable.id, sessionId))
       .limit(1)
     if (session?.agentId === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
+    assertCurrent(stamp)
+    const opencode = session?.agentId === DEFAULT_OPENCODE_AGENT_ID
+    const scope = opencode ? await historyScope(sessionId, session.paths) : undefined
+    const revision = scope ? await profileRevision(scope) : undefined
     const baseQuery = database
       .select()
       .from(sessionMessagesTable)
-      .where(eq(sessionMessagesTable.session_id, sessionId))
+      .where(
+        and(
+          eq(sessionMessagesTable.session_id, sessionId),
+          scope ? sql`json_extract(${sessionMessagesTable.metadata},'$.ownerKey')=${scope.ownerKey}` : undefined
+        )
+      )
       .orderBy(sessionMessagesTable.created_at, sessionMessagesTable.id)
 
     const result =
@@ -316,19 +328,24 @@ export class SessionMessageService extends BaseService {
           : await baseQuery.limit(options.limit)
         : await baseQuery
 
-    const opencode = session?.agentId === DEFAULT_OPENCODE_AGENT_ID && result.length > 0
-    const binding = opencode && (await hasOpenCodeBinding(sessionId))
-    const messages = result.map((row) => {
-      const entity = this.deserializeSessionMessage(row)
-      if (opencode)
-        entity.content = projectOpenCodeHistory(
-          entity.content as AgentPersistedMessage,
-          sessionId,
-          openCodeHistoryVersion(row.metadata),
-          binding
-        )
-      return entity
-    })
+    assertCurrent(stamp)
+    const binding = opencode && (await hasOpenCodeBinding(sessionId, scope))
+    if (scope) assertCurrent(scope)
+    const messages = result
+      .filter((row) => !scope || readOpenCodeRowMetadata(row.metadata).ownerKey === scope.ownerKey)
+      .map((row) => {
+        const entity = this.deserializeSessionMessage(row)
+        if (opencode)
+          entity.content = projectOpenCodeHistory(
+            entity.content as AgentPersistedMessage,
+            sessionId,
+            scope && (readOpenCodeRowMetadata(row.metadata).profileRevision ?? 'initial') !== revision
+              ? 1
+              : openCodeHistoryVersion(row.metadata),
+            binding
+          )
+        return entity
+      })
 
     return { messages }
   }
@@ -362,7 +379,7 @@ export class SessionMessageService extends BaseService {
     abortController.signal.throwIfAborted()
     if (session.agent_id === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
     assertAssistantExecutionAllowed(session.agent_id)
-    const turn = admitRoot(session.id)
+    const turn = admitRoot(session.id, abortController.signal)
     const release = acquireSessionActivity(session.id, 'run', getAgentTaskLimit(configManager.getEnableDeveloperMode()))
     try {
       session = await prepareAutomationSession(session)

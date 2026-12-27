@@ -84,6 +84,13 @@
       "tag": "0011_assistant_references",
       "version": "7",
       "when": 1792022402000
+    },
+    {
+      "breakpoints": true,
+      "idx": 12,
+      "tag": "0012_task_budget",
+      "version": "7",
+      "when": 1798329600000
     }
   ],
   "version": "8"

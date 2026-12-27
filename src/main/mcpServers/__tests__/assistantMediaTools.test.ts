@@ -1,3 +1,28 @@
+import { pathToFileURL } from 'node:url'
+
+import { type Client, createClient } from '@libsql/client'
+import { captureScope } from '@main/services/accountScope'
+import { admitRoot, beginRoot, type TurnContext } from '@main/services/agents/turnContext'
+import { drizzle } from 'drizzle-orm/libsql'
+const db = vi.hoisted(() => ({ current: undefined as unknown }))
+vi.mock('@main/services/agents/database/DatabaseManager', () => ({
+  DatabaseManager: { getInstance: async () => ({ getDatabase: () => db.current }) }
+}))
+let client: Client
+let ctx: TurnContext
+async function connectBudget(root: string, init = true) {
+  client = createClient({ url: pathToFileURL(path.join(root, 'test.db')).href })
+  db.current = drizzle(client)
+  if (init) await client.executeMultiple(await fs.readFile('resources/database/drizzle/0012_task_budget.sql', 'utf8'))
+}
+async function initBudget(root: string) {
+  await connectBudget(root)
+  ctx = beginRoot(
+    admitRoot('one'),
+    await captureScope({ sessionId: 'one', workspaceRoot: root, credential: 'fixture' }),
+    new AbortController().signal
+  )
+}
 import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -32,6 +57,7 @@ beforeEach(async () => {
   uploads = 0
   reads = 0
   mode = 'ok'
+  await initBudget(root)
   product = {
     workspace: root,
     onDelivery: vi.fn(),
@@ -39,6 +65,7 @@ beforeEach(async () => {
     readNativeSkills: async () => [],
     vision: true,
     imageStudio: {
+      currentTurn: () => ctx,
       provider: { id: 'test', name: 'Test', apiHost: 'https://mock.invalid/v1', apiKey: 'fixture', models: [] },
       session: 'one',
       directory: path.join(root, '.state'),
@@ -81,7 +108,14 @@ beforeEach(async () => {
   }
 })
 afterEach(async () => {
-  await fs.rm(root, { recursive: true, force: true })
+  client.close()
+  db.current = undefined
+  await fs
+    .rm(root, { recursive: true, force: true, maxRetries: 2, retryDelay: 20 })
+    .catch((error: NodeJS.ErrnoException) => {
+      if (process.platform !== 'win32' || error.code !== 'EBUSY') throw error
+      console.warn('Deferred libSQL cleanup', root)
+    })
 })
 async function call(name: string, args: Record<string, unknown>) {
   const result = await callAssistantMediaTool(name, args, product, new AbortController().signal)
@@ -195,17 +229,33 @@ it('hides unconfirmed image tools and rejects direct calls without submitting a 
   expect(submitted).toHaveLength(0)
 })
 
-it.each(['lost', 'denied'])('permits explicit retry only after confirmed rejection %s', async (failure) => {
-  mode = failure
-  const args = { prompt: 'retry this' }
-  let result = failure === 'lost' ? await lostSubmission(args) : await call('generate_image', args)
-  if (failure === 'lost') {
+it.each(['lost', 'denied'])(
+  'never reopens submission after missing lookups or unstructured denial %s',
+  async (failure) => {
+    mode = failure
+    const args = { prompt: 'retry this' }
+    let result = failure === 'lost' ? await lostSubmission(args) : await call('generate_image', args)
+    if (failure === 'lost') {
+      expect(result.state).toBe('unknown')
+      result = await call('generate_image', { task_id: result.task_id })
+    }
     expect(result.state).toBe('unknown')
-    result = await call('generate_image', { task_id: result.task_id })
+    expect(submitted).toHaveLength(1)
+    mode = 'ok'
+    expect((await call('generate_image', args)).status).toBe('completed')
+    expect(submitted).toHaveLength(1)
   }
-  expect(result.state).toBe('rejected')
-  expect(submitted).toHaveLength(1)
-  mode = 'ok'
-  expect((await call('generate_image', args)).status).toBe('completed')
-  expect(submitted).toEqual([submitted[0], submitted[0]])
+)
+
+it('dispatches four jobs for five concurrent calls and asks for only one additional slot', async () => {
+  const ask = vi.fn(async () => false)
+  product.imageStudio!.approveExtra = ask
+  const responses = await Promise.all(
+    Array.from({ length: 5 }, (_, n) => call('generate_image', { prompt: 'poster ' + n }))
+  )
+  expect(submitted).toHaveLength(4)
+  expect(responses.filter((r) => r.status === 'blocked')).toHaveLength(1)
+  await call('generate_image', { prompt: 'another' })
+  expect(ask).toHaveBeenCalledOnce()
+  expect(submitted).toHaveLength(4)
 })

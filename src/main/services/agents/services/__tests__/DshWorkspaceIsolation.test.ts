@@ -1,3 +1,4 @@
+vi.unmock('node:fs/promises')
 import { type Client, createClient } from '@libsql/client'
 import { DEFAULT_DSH_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
 import { getTableColumns, getTableName } from 'drizzle-orm'
@@ -95,7 +96,7 @@ beforeEach(async () => {
       name: `Shared query ${id}`,
       model: 'fixture:model',
       configuration: id === DEFAULT_DSH_AGENT_ID ? JSON.stringify({ agent_runtime: 'dsh' }) : '{}',
-      accessible_paths: '[]',
+      accessible_paths: id === DEFAULT_OPENCODE_AGENT_ID ? JSON.stringify([process.cwd()]) : '[]',
       slash_commands: '[]',
       created_at: now,
       updated_at: now

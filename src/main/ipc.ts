@@ -43,6 +43,7 @@ import type { ProxyConfig } from 'electron'
 import { BrowserWindow, dialog, ipcMain, session, shell, systemPreferences, webContents } from 'electron'
 import fontList from 'font-list'
 
+import { captureAccount } from './services/accountScope'
 import { agentMessageRepository } from './services/agents/database'
 import { bootstrapBuiltinAgents } from './services/agents/services/builtin/BuiltinAgentBootstrap'
 import { getSessionModelRecoveryIntent } from './services/agents/services/managedModelRecovery'
@@ -180,10 +181,8 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
     if (!window) throw new Error('Main window does not exist or has been destroyed')
     return window
   }
-  const isMainFrame = (
-    event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent,
-    window: BrowserWindow | null
-  ) => !!window && event.sender === window.webContents && event.senderFrame === event.sender.mainFrame
+  const isMainFrame = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, window: BrowserWindow | null) =>
+    !!window && event.sender === window.webContents && event.senderFrame === event.sender.mainFrame
 
   registerModelTransportIpc()
   const pairingSender = (event: Electron.IpcMainInvokeEvent) => {
@@ -961,13 +960,24 @@ export async function registerIpc(app: Electron.App): Promise<(window: BrowserWi
     if (!isMainFrame(event, getMainWindow())) throw new Error('Invalid profile sender')
     return import('./services/memory/UserProfileMemory')
   }
-  ipcMain.handle(IpcChannel.Memory_GetUserProfile, async (event) => (await userProfile(event)).readProfile())
-  ipcMain.handle(IpcChannel.Memory_SetUserProfile, async (event, content: string, expected?: string) =>
-    (await userProfile(event)).writeProfile(content, expected)
+  ipcMain.handle(IpcChannel.Memory_GetUserProfile, async (event, mode?: string) => {
+    const module = userProfile(event)
+    const lease = await captureAccount()
+    return mode === 'edit' || mode === 'import'
+      ? (await module).readProfileTicket(lease, mode === 'import')
+      : (await module).readProfile(lease)
+  })
+  const updateProfile = async (event: Electron.IpcMainInvokeEvent, ticket: string, content: string) => {
+    const module = userProfile(event)
+    if (typeof ticket !== 'string' || !ticket) throw Error('Reload preferences')
+    const lease = await captureAccount()
+    await (await module).writeProfile(lease, content, ticket)
+    return (await module).readProfileTicket(lease)
+  }
+  ipcMain.handle(IpcChannel.Memory_SetUserProfile, (event, content: string, ticket: string) =>
+    updateProfile(event, ticket, content)
   )
-  ipcMain.handle(IpcChannel.Memory_ClearUserProfile, async (event, expected?: string) =>
-    (await userProfile(event)).clearProfile(expected)
-  )
+  ipcMain.handle(IpcChannel.Memory_ClearUserProfile, (event, ticket: string) => updateProfile(event, ticket, ''))
   await registerLegacyMemoryIpc(ipcMain, app.getPath('userData'))
 
   // window

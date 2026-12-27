@@ -5,6 +5,7 @@ import type { VisionOcrCallback } from '@main/services/vision/visionOcrService'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { app } from 'electron'
 
+import type { ScopeLease } from '../services/accountScope'
 import { TRANSCRIBE_AUDIO_TOOL, transcribeAssistantAudio } from './assistantAudioTranscription'
 import type { AssistantDelivery } from './assistantDelivery'
 import { type AssistantFileWriteObserver, backupAssistantFile, prepareAssistantFileCopy } from './assistantFileSafety'
@@ -18,6 +19,7 @@ export type AssistantProductOptions = {
   approvePackages?: PackageApproval
   imageStudio?: AssistantStudio
   readonly managedSearch?: ManagedSearch
+  readonly scope?: ScopeLease
   readonly enablePreferences?: boolean
   readonly skillAccess?: Map<string, Set<string>>
   temporaryDirectory?: string
@@ -192,11 +194,11 @@ export async function callAssistantProductTool(
       : readBundle(args, options.skillAccess)
   }
   if (PREFERENCE_TOOLS.some((tool) => tool.name === name)) {
-    if (!options.enablePreferences || options.readOnly || options.allowedTools)
+    if (!options.scope || !options.enablePreferences || options.readOnly || options.allowedTools)
       throw new Error('Preferences require interactive Build mode')
     const { rememberPreference, forgetPreference, readProfile } = await import('../services/memory/UserProfileMemory')
     if (name === 'list_preferences') {
-      const content = await readProfile()
+      const content = await readProfile(options.scope)
       const entries: Array<{ section: string; text: string }> = []
       let section = ''
       for (const line of content.split(/\r?\n/)) {
@@ -210,8 +212,9 @@ export async function callAssistantProductTool(
       }
       return { has_preferences: entries.length > 0, content, entries }
     }
-    if (name === 'remember_preference') return { added: await rememberPreference(args.section, args.content) }
-    const result = await forgetPreference(args.keyword)
+    if (name === 'remember_preference')
+      return { added: await rememberPreference(options.scope, args.section, args.content) }
+    const result = await forgetPreference(options.scope, args.keyword)
     return typeof result === 'number' ? { removed: result } : result
   }
   if (name === 'literature_search') return searchLiterature(args, signal)

@@ -13,6 +13,7 @@ import packs from '@shared/config/skill-packs.lock.json'
 import type { GetAgentSessionResponse, Provider } from '@types'
 
 import { assertCurrent, onScopeInvalidated, scopeStamp } from '../../../accountScope'
+import { onProfileChanged } from '../../../memory/profileRevision'
 import { rememberRuntimeProvider } from '../../../vision/visionOcrLifecycle'
 import { SkillRepository } from '../../skills/SkillRepository'
 import { prepareAutomationSession } from '../automation/bridge'
@@ -24,6 +25,7 @@ import { getOpenCodeInputDirectory } from './workspace'
 // Keep a session prefix stable even across idle process recycling and model switches.
 const profiles = new Map<string, string>()
 onScopeInvalidated(() => profiles.clear())
+onProfileChanged(() => profiles.clear())
 export async function prepareOpenCodeRuntime(
   session: GetAgentSessionResponse,
   signal: AbortSignal,
@@ -160,9 +162,19 @@ export async function prepareOpenCodeRuntime(
       : undefined
   )
   if (!automation && runtime.profileSnapshot === undefined) {
-    const profileKey = JSON.stringify([session.id, runtime.scope?.ownerKey, lease.generation, lease.revision])
-    const snapshot = profiles.get(profileKey) ?? (await readProfile().catch(() => ''))
+    const profileKey = JSON.stringify([
+      session.id,
+      runtime.scope?.ownerKey,
+      runtime.profileVersion,
+      lease.generation,
+      lease.revision
+    ])
+    const snapshot = profiles.get(profileKey) ?? (await readProfile(runtime.scope).catch(() => ''))
     assertCurrent(lease)
+    if (runtime.skillsStale) {
+      runtime.stop()
+      throw Error('Profile changed during startup')
+    }
     profiles.delete(profileKey)
     profiles.set(profileKey, snapshot)
     if (profiles.size > 256) profiles.delete(profiles.keys().next().value!)

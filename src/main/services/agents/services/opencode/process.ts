@@ -35,7 +35,8 @@ import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { app } from 'electron'
 
 import { type CapabilitySet, issueRuntimeCapabilities } from '../../../../apiServer/middleware/runtimeAuth'
-import { assertCurrent, captureScope, onScopeInvalidated, type ScopeLease } from '../../../accountScope'
+import { assertCurrent, captureAccount, onScopeInvalidated, type ScopeLease, scopeStamp } from '../../../accountScope'
+import { onProfileChanged, profileRevision } from '../../../memory/profileRevision'
 import type { TurnContext } from '../../turnContext'
 import { assertAssistantDataAvailable } from '../dataOperationGate'
 import { buildOpenCodeAuditHeaders } from './audit'
@@ -54,6 +55,7 @@ import { prepareOpenCodeOfflineConfig, registerOpenCodeCompletionGuard } from '.
 import { makeWireConfig, takeBinding } from './runtimeSecrets'
 import { assertNoHostOpenCodeConfig, verifyOpenCodeConfigSources } from './startup'
 import { collectRuntimeSecrets, OpenCodeStderr } from './stderr'
+import { nativeBinding, ownedBinding, prepareNativeBinding, scopedRoot } from './storage'
 import { assertOpenCodeStorage, openCodeSessionDirectory } from './storage'
 import { toolStage } from './transform'
 import type { TurnClose } from './turnClose'
@@ -139,7 +141,8 @@ export class OpenCodeProcess {
     readonly key: string,
     readonly directory: string,
     readonly configHash: string,
-    readonly scope: ScopeLease
+    readonly scope: ScopeLease,
+    readonly profileVersion: string
   ) {
     this.unsubscribe = onScopeInvalidated((change) => {
       if (change.reason !== 'root-revoked' || change.sessionId === this.key) this.stop('authorization-expired')
@@ -148,7 +151,11 @@ export class OpenCodeProcess {
   private readonly unsubscribe: () => void
 
   private get root() {
-    return openCodeSessionDirectory(this.key, getDataPath(OPENCODE_DATA_DIRECTORY))
+    return scopedRoot(
+      openCodeSessionDirectory(this.key, getDataPath(OPENCODE_DATA_DIRECTORY)),
+      this.scope,
+      this.profileVersion
+    )
   }
   get inputDirectory() {
     return getOpenCodeInputDirectory(getDataPath(OPENCODE_DATA_DIRECTORY), this.key)
@@ -289,7 +296,8 @@ export class OpenCodeProcess {
     signal.throwIfAborted()
     await fs.access(this.directory)
     await assertNoHostOpenCodeConfig()
-    await assertOpenCodeStorage(this.root)
+    const verifiedNativeId = await prepareNativeBinding(this.root, this.scope, this.directory)
+    assertCurrent(this.scope)
     signal.throwIfAborted()
     const runtimeConfig = config as OpenCodeConfig
     const readOnly = runtimeConfig.default_agent === 'plan'
@@ -342,7 +350,25 @@ export class OpenCodeProcess {
     signal.throwIfAborted()
     const imageStudio =
       imageProvider && availableModels?.length
-        ? { directory: getDataPath('AssistantImageJobs'), session: this.key, provider: imageProvider, availableModels }
+        ? {
+            directory: getDataPath('AssistantImageJobs'),
+            session: this.key,
+            provider: imageProvider,
+            availableModels,
+            currentTurn: () => this.imageContext,
+            approveExtra: async (signal: AbortSignal) => {
+              const { dialog } = await import('electron')
+              const { response } = await dialog.showMessageBox({
+                type: 'question',
+                message: '本次任务已达到生图额度，是否允许再生成 1 张付费图片？',
+                buttons: ['停止生成', '再生成 1 张'],
+                defaultId: 0,
+                cancelId: 0,
+                signal
+              })
+              return response === 1 && !signal.aborted
+            }
+          }
         : undefined
     this.imageToolsEnabled = Boolean(imageStudio)
     const vision =
@@ -370,6 +396,7 @@ export class OpenCodeProcess {
         },
         readOnly,
         managedSearch: managed,
+        scope: this.scope,
         enablePreferences: runtimeConfig.default_agent === 'build',
         skillAccess: runtimeConfig.default_agent === 'build' ? new Map() : undefined,
         imageStudio,
@@ -653,18 +680,8 @@ export class OpenCodeProcess {
         await delay(100, undefined, { signal: deadline })
       }
       this.stage('history-binding')
-      const binding = await fs
-        .readFile(this.bindingPath, 'utf8')
-        .then((data) => JSON.parse(data))
-        .catch((error) => {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-          throw new Error('New assistant native session binding is unreadable; history was not reset')
-        })
-      if (binding && binding.directory !== this.directory)
-        throw new Error('New assistant workspace changed; original history was not reset')
-      if (binding && (typeof binding.id !== 'string' || !binding.version.startsWith('2.')))
-        throw new Error('Invalid new assistant session binding')
-      this.nativeSessionId = binding?.id
+      assertCurrent(this.scope)
+      this.nativeSessionId = verifiedNativeId
       signal.throwIfAborted()
       this.stage('ready')
       logger.info('OpenCode local runtime ready', { version: OPENCODE_VERSION })
@@ -682,8 +699,11 @@ export class OpenCodeProcess {
   }
 
   async session(signal: AbortSignal, beforeBinding?: (nativeId: string) => Promise<void>): Promise<string> {
+    assertCurrent(this.scope)
+    if (this.skillsStale) throw Error('Session changed during startup')
     if (this.nativeSessionId) {
       await this.client.request(`/api/session/${encodeURIComponent(this.nativeSessionId)}`, 'GET', undefined, signal)
+      assertCurrent(this.scope)
       return this.nativeSessionId
     }
     const native = await this.client.createSession('Zen AI New Assistant', signal)
@@ -694,11 +714,14 @@ export class OpenCodeProcess {
   }
 
   async bindSession(id: string): Promise<void> {
-    const temp = this.bindingPath + '.tmp'
-    await fs.writeFile(temp, JSON.stringify({ id, directory: this.directory, version: OPENCODE_VERSION }), {
+    assertCurrent(this.scope)
+    const temp = this.bindingPath + '.' + randomUUID() + '.tmp'
+    await fs.writeFile(temp, JSON.stringify(nativeBinding(this.scope, this.directory, id)), {
       mode: 0o600
     })
+    assertCurrent(this.scope)
     await fs.rename(temp, this.bindingPath)
+    assertCurrent(this.scope)
     this.nativeSessionId = id
   }
 
@@ -714,7 +737,10 @@ export class OpenCodeProcess {
 
   release() {
     this.active = false
+    this.detachBudget?.()
+    this.detachBudget = undefined
     this.turnClose = undefined
+    this.imageContext = undefined
     this.visionOcr?.endTurn()
     this.turnSignal = undefined
     if (this.closed) return
@@ -736,12 +762,22 @@ export class OpenCodeProcess {
     this.visionOcr.beginTurn(prompt, signal, this.gateway.captureVisionTurn())
   }
 
-  beginTurn(ctx: TurnContext) {
+  private imageContext?: TurnContext
+  private detachBudget?: () => void
+  async beginTurn(ctx: TurnContext) {
     if (!this.gateway) throw Error('Gateway unavailable')
     this.turnClose = this.gateway.beginTurn(ctx)
+    if (this.imageToolsEnabled) {
+      const { openImageBudget } = await import('../../taskBudget')
+      this.detachBudget = await openImageBudget(ctx)
+      assertCurrent(ctx.scope)
+      ctx.signal.throwIfAborted()
+      this.imageContext = ctx
+    }
   }
   private turnClose?: TurnClose
   async finishTurn() {
+    this.imageContext = undefined
     return this.turnClose?.finish(this.closed ? 'stop' : 'success')
   }
 
@@ -788,6 +824,8 @@ export class OpenCodeProcess {
     if (this.closed) return
     this.stopReason = reason
     this.closed = true
+    this.imageContext = undefined
+    this.profileSnapshot = undefined
     this.unsubscribe()
     this.caps?.revoke()
     this.startupController.abort(new DOMException('OpenCode process stopped', 'AbortError'))
@@ -845,6 +883,13 @@ export class OpenCodeProcess {
   }
 }
 
+onProfileChanged((owner) => {
+  for (const runtime of processes.values())
+    if (runtime.scope.ownerKey === owner) {
+      runtime.profileSnapshot = undefined
+      runtime.skillsStale = true
+    }
+})
 export async function getOpenCodeProcess(
   key: string,
   directory: string,
@@ -870,19 +915,10 @@ export async function getOpenCodeProcess(
   reservations.add(key)
   try {
     signal.throwIfAborted()
-    const selected = (config as OpenCodeConfig).providers[OPENCODE_PROVIDER_ID]
-    const lease = await captureScope({
-      sessionId: key,
-      workspaceRoot: directory,
-      serviceOrigin: selected.settings.baseURL,
-      credential: JSON.stringify([
-        selected.settings.apiKey,
-        Object.entries(selected.headers)
-          .filter(([key]) => !['x-zen-session-id', 'originator', 'user-agent'].includes(key.toLowerCase()))
-          .sort(([a], [b]) => a.localeCompare(b))
-      ])
-    })
-    const configHash = hash(JSON.stringify([config, dailyModel, authorizedVision, lease]))
+    const lease = await captureAccount(key, directory)
+    const revision = await profileRevision(lease)
+    assertCurrent(lease)
+    const configHash = hash(JSON.stringify([config, dailyModel, authorizedVision, lease, revision]))
     let runtime = processes.get(key)
     if (
       runtime &&
@@ -907,7 +943,7 @@ export async function getOpenCodeProcess(
         if (processes.size >= 4) throw new Error('Too many concurrent new assistant sessions; stop another task first')
       }
       assertCurrent(lease)
-      runtime = new OpenCodeProcess(key, directory, configHash, lease)
+      runtime = new OpenCodeProcess(key, directory, configHash, lease, revision)
       runtime.setDiagnosticOperation(diagnosticId, signal)
       processes.set(key, runtime)
       try {
@@ -1011,13 +1047,20 @@ export async function withOpenCodeSkillMutation<T>(
 }
 
 /** Copy durable native history only while both sessions are exclusively reserved. */
-export async function copyOpenCodeHistory(sourceKey: string, targetKey: string): Promise<void> {
+export async function copyOpenCodeHistory(
+  sourceKey: string,
+  targetKey: string,
+  sourceDirectory?: string,
+  targetDirectory?: string
+): Promise<void> {
   assertAssistantDataAvailable()
   if (sourceKey === targetKey) throw new Error('Cannot fork a session into itself')
   for (const key of [sourceKey, targetKey]) {
     if (reservations.has(key) || processes.get(key)?.active)
       throw new Error('Stop the task before changing native history')
   }
+  const sourceStamp = scopeStamp(sourceKey),
+    targetStamp = scopeStamp(targetKey)
   reservations.add(sourceKey)
   reservations.add(targetKey)
   try {
@@ -1025,9 +1068,23 @@ export async function copyOpenCodeHistory(sourceKey: string, targetKey: string):
     await processes.get(targetKey)?.stopAndWait()
     await waitForRetirement(sourceKey)
     await waitForRetirement(targetKey)
-    const source = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(sourceKey))
-    const target = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(targetKey))
+    assertCurrent(sourceStamp)
+    assertCurrent(targetStamp)
+    if (!sourceDirectory || !targetDirectory) throw Error('Missing history authorization')
+    const [from, to] = await Promise.all([
+      captureAccount(sourceKey, sourceDirectory),
+      captureAccount(targetKey, targetDirectory)
+    ])
+    if (from.ownerKey !== to.ownerKey) throw Error('History owner mismatch')
+    const revision = await profileRevision(from)
+    const source = scopedRoot(openCodeSessionDirectory(sourceKey, getDataPath(OPENCODE_DATA_DIRECTORY)), from, revision)
+    const target = scopedRoot(openCodeSessionDirectory(targetKey, getDataPath(OPENCODE_DATA_DIRECTORY)), to, revision)
     await assertOpenCodeStorage(source)
+    await assertOpenCodeStorage(target)
+    const binding = JSON.parse(await fs.readFile(path.join(source, 'binding.json'), 'utf8'))
+    if (!ownedBinding(binding, from, sourceDirectory)) throw Error('History owner mismatch')
+    assertCurrent(to)
+    await fs.mkdir(path.dirname(target), { recursive: true })
     // mkdir without recursive fails if the destination already contains history.
     await fs.mkdir(target)
     await fs.cp(path.join(source, 'data'), path.join(target, 'data'), {
@@ -1035,7 +1092,15 @@ export async function copyOpenCodeHistory(sourceKey: string, targetKey: string):
       errorOnExist: true,
       force: false
     })
-    await fs.copyFile(path.join(source, 'binding.json'), path.join(target, 'binding.json'))
+    assertCurrent(from)
+    assertCurrent(to)
+    if ((await profileRevision(to)) !== revision) throw Error('Profile changed')
+    assertCurrent(from)
+    await fs.writeFile(
+      path.join(target, 'binding.json'),
+      JSON.stringify(nativeBinding(to, targetDirectory, binding.id)),
+      { flag: 'wx', mode: 0o600, flush: true }
+    )
   } finally {
     reservations.delete(sourceKey)
     reservations.delete(targetKey)
@@ -1043,7 +1108,11 @@ export async function copyOpenCodeHistory(sourceKey: string, targetKey: string):
 }
 
 /** Explicit reset/deletion only. Retain a recoverable native-history archive. */
-export async function archiveOpenCodeSession(key: string, afterArchive?: () => Promise<void>): Promise<void> {
+export async function archiveOpenCodeSession(
+  key: string,
+  afterArchive?: () => Promise<void>,
+  scope?: ScopeLease
+): Promise<void> {
   assertAssistantDataAvailable()
   if (reservations.has(key) || processes.get(key)?.active)
     throw new Error('Stop the new assistant task before clearing or deleting its session')
@@ -1053,7 +1122,10 @@ export async function archiveOpenCodeSession(key: string, afterArchive?: () => P
     clearPendingVisionAttachments(key)
     await runtime?.stopAndWait()
     await waitForRetirement(key)
-    const root = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(key))
+    const base = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), hash(key))
+    if (scope && scope.sessionId !== key) throw Error('History owner mismatch')
+    const root = scope ? scopedRoot(base, scope, await profileRevision(scope)) : base
+    if (scope) await assertOpenCodeStorage(root)
     const archive = path.join(getDataPath(OPENCODE_DATA_DIRECTORY), `archived-${hash(key)}-${randomUUID()}`)
     let moved = false
     // Both paths are fixed descendants of the app-owned OpenCode data folder.

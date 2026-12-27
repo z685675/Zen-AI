@@ -13,9 +13,12 @@ import type {
 } from '@types'
 import { and, asc, eq, sql } from 'drizzle-orm'
 
+import { assertCurrent, scopeStamp } from '../../accountScope'
 import { assertDshPreviewUnlocked } from '../../dshPreview/access'
+import { profileRevision } from '../../memory/profileRevision'
 import { BaseService } from '../BaseService'
 import { repairInterruptedHistory } from '../services/interruptedHistory'
+import { historyScope, readOpenCodeRowMetadata } from '../services/opencode/storage'
 import { hasOpenCodeBinding, openCodeHistoryVersion, projectOpenCodeHistory } from '../services/opencode/storage'
 import { hasSessionActivity } from '../services/sessionActivity'
 import type { InsertSessionMessageRow, SessionMessageRow } from './schema'
@@ -48,22 +51,22 @@ class AgentMessageRepository extends BaseService {
     return AgentMessageRepository.instance
   }
 
-  private async assertSessionAccess(
-    sessionId: string,
-    activeAssistantOnly = false,
-    readOnlyHistory = false
-  ): Promise<string | undefined> {
+  private async assertSessionAccess(sessionId: string, activeAssistantOnly = false, readOnlyHistory = false) {
+    const stamp = scopeStamp(sessionId)
     // IPC carries a session ID and untrusted message payloads. Authorization
     // follows the stored owner, never a renderer-supplied assistantId.
     const database = await this.getDatabase()
     const [session] = await database
-      .select({ agentId: sessionsTable.agent_id })
+      .select({ agentId: sessionsTable.agent_id, paths: sessionsTable.accessible_paths })
       .from(sessionsTable)
       .where(eq(sessionsTable.id, sessionId))
       .limit(1)
     if (session?.agentId === DEFAULT_DSH_AGENT_ID && !readOnlyHistory) assertDshPreviewUnlocked()
     if (activeAssistantOnly) assertAssistantExecutionAllowed(session?.agentId)
-    return session?.agentId
+    assertCurrent(stamp)
+    const scope =
+      session?.agentId === DEFAULT_OPENCODE_AGENT_ID ? await historyScope(sessionId, session.paths) : undefined
+    return { agentId: session?.agentId, scope, revision: scope ? await profileRevision(scope) : undefined }
   }
 
   private serializeMessage(payload: AgentPersistedMessage): string {
@@ -133,7 +136,9 @@ class AgentMessageRepository extends BaseService {
     params: PersistUserMessageParams | PersistAssistantMessageParams
   ): Promise<AgentSessionMessageEntity> {
     const { sessionId, agentSessionId = '', payload, metadata, createdAt } = params
-    const isOpenCode = (await this.assertSessionAccess(sessionId)) === DEFAULT_OPENCODE_AGENT_ID
+    const { scope, revision } = await this.assertSessionAccess(sessionId)
+    const isOpenCode = !!scope
+    const provenance = scope ? { ownerKey: scope.ownerKey, profileRevision: revision } : {}
 
     if (!payload?.message?.role) {
       throw new Error('Message payload missing role')
@@ -161,9 +166,14 @@ class AgentMessageRepository extends BaseService {
 
     const existingRow = await this.findExistingMessageRow(sessionId, payload.message.role, payload.message.id)
 
+    if (scope) assertCurrent(scope)
     if (existingRow) {
+      if (scope && readOpenCodeRowMetadata(existingRow.metadata).ownerKey !== scope.ownerKey)
+        throw Error('History owner mismatch')
+      if (scope && (readOpenCodeRowMetadata(existingRow.metadata).profileRevision ?? 'initial') !== revision)
+        throw Error('Archived history is read-only')
       const version = isOpenCode ? openCodeHistoryVersion(existingRow.metadata) : undefined
-      if (isOpenCode && (version === 1 || (version !== 2 && !(await hasOpenCodeBinding(sessionId))))) {
+      if (isOpenCode && (version === 1 || (version !== 2 && !(await hasOpenCodeBinding(sessionId, scope))))) {
         const original = this.deserialize(existingRow)
         return {
           ...original,
@@ -171,7 +181,9 @@ class AgentMessageRepository extends BaseService {
         }
       }
       const metadataToPersist =
-        this.serializeMetadata(metadata && version ? { ...metadata, openCodeHistoryVersion: version } : metadata) ??
+        this.serializeMetadata(
+          metadata && version ? { ...metadata, ...provenance, openCodeHistoryVersion: version } : metadata
+        ) ??
         existingRow.metadata ??
         undefined
       const agentSessionToPersist = agentSessionId || existingRow.agent_session_id || ''
@@ -200,13 +212,17 @@ class AgentMessageRepository extends BaseService {
       role: payload.message.role,
       content: serializedPayload,
       agent_session_id: agentSessionId,
-      metadata: this.serializeMetadata(isOpenCode ? { ...metadata, openCodeHistoryVersion: 2 } : metadata),
+      metadata: this.serializeMetadata(
+        isOpenCode ? { ...metadata, ...provenance, openCodeHistoryVersion: 2 } : metadata
+      ),
       created_at: now,
       updated_at: now
     }
 
+    if (scope) assertCurrent(scope)
     const [saved] = await database.insert(sessionMessagesTable).values(insertData).returning()
 
+    if (scope) assertCurrent(scope)
     return this.deserialize(saved)
   }
 
@@ -252,24 +268,46 @@ class AgentMessageRepository extends BaseService {
 
   async readOpenCodeUpgradeTranscript(sessionId: string) {
     const database = await this.getDatabase()
-    return database
+    const { scope, revision } = await this.assertSessionAccess(sessionId)
+    if (!scope || revision !== 'initial') return []
+    const result = await database
       .select({ content: sessionMessagesTable.content })
       .from(sessionMessagesTable)
-      .where(and(eq(sessionMessagesTable.session_id, sessionId), legacyOpenCodeRows))
+      .where(
+        and(
+          eq(sessionMessagesTable.session_id, sessionId),
+          sql`json_extract(${sessionMessageMetadata}, '$.ownerKey')=${scope.ownerKey}`,
+          legacyOpenCodeRows
+        )
+      )
       .orderBy(asc(sessionMessagesTable.created_at), asc(sessionMessagesTable.id))
+    assertCurrent(scope)
+    return result
   }
 
   async markOpenCodeUpgradeHistory(sessionId: string) {
+    const { scope } = await this.assertSessionAccess(sessionId)
+    if (!scope) throw Error('Missing history scope')
     const database = await this.getDatabase()
     await database
       .update(sessionMessagesTable)
       .set({ metadata: sql`json_set(${sessionMessageMetadata}, '$.openCodeHistoryVersion', 1)` })
-      .where(and(eq(sessionMessagesTable.session_id, sessionId), legacyOpenCodeRows))
+      .where(
+        and(
+          eq(sessionMessagesTable.session_id, sessionId),
+          sql`json_extract(${sessionMessageMetadata}, '$.ownerKey')=${scope.ownerKey}`,
+          legacyOpenCodeRows
+        )
+      )
   }
 
   async getSessionHistory(sessionId: string, mode?: 'read-only-preview'): Promise<AgentPersistedMessage[]> {
     try {
-      const owner = await this.assertSessionAccess(sessionId, false, mode === 'read-only-preview')
+      const {
+        agentId: owner,
+        scope,
+        revision
+      } = await this.assertSessionAccess(sessionId, false, mode === 'read-only-preview')
       const opencode = owner === DEFAULT_OPENCODE_AGENT_ID
       const database = await this.getDatabase()
       const rows = await database
@@ -278,14 +316,18 @@ class AgentMessageRepository extends BaseService {
         .where(eq(sessionMessagesTable.session_id, sessionId))
         .orderBy(asc(sessionMessagesTable.created_at), asc(sessionMessagesTable.id))
 
-      const binding = rows.length > 0 && opencode && (await hasOpenCodeBinding(sessionId))
+      const binding = rows.length > 0 && opencode && (await hasOpenCodeBinding(sessionId, scope))
       const messages: AgentPersistedMessage[] = []
 
       for (const row of rows) {
+        const meta = readOpenCodeRowMetadata(row.metadata)
+        if (scope && meta.ownerKey !== scope.ownerKey) continue
+        const archived = scope && (meta.profileRevision ?? 'initial') !== revision
         const deserialized = this.deserialize(row)
         if (deserialized?.content) {
           const original = deserialized.content as AgentPersistedMessage
           const repaired =
+            !archived &&
             owner !== DEFAULT_DSH_AGENT_ID &&
             isNewAssistantAgentId(original.message?.assistantId) &&
             !hasSessionActivity(sessionId)
@@ -303,13 +345,19 @@ class AgentMessageRepository extends BaseService {
           }
           messages.push(
             opencode
-              ? projectOpenCodeHistory(repaired, sessionId, openCodeHistoryVersion(row.metadata), binding)
+              ? projectOpenCodeHistory(
+                  repaired,
+                  sessionId,
+                  archived ? 1 : openCodeHistoryVersion(row.metadata),
+                  binding
+                )
               : repaired
           )
         }
       }
 
       logger.info(`Loaded ${messages.length} messages for session ${sessionId}`)
+      if (scope) assertCurrent(scope)
       return messages
     } catch (error) {
       logger.error('Failed to load session history', error as Error)

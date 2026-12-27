@@ -1,3 +1,7 @@
+import { captureAccount } from '../../../accountScope'
+vi.unmock('node:fs/promises')
+vi.mock('@main/utils', () => ({ getDataPath: () => process.cwd() }))
+let ownerKey: string
 import { DEFAULT_OPENCODE_AGENT_ID } from '@shared/config/agents'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,7 +14,7 @@ vi.mock('../../BaseService', () => ({
           from: () => ({
             where: () => ({
               orderBy: async () => mocks.rows,
-              limit: async () => [{ agentId: DEFAULT_OPENCODE_AGENT_ID }]
+              limit: async () => [{ agentId: DEFAULT_OPENCODE_AGENT_ID, paths: [process.cwd()] }]
             })
           })
         }),
@@ -31,6 +35,7 @@ vi.mock('../sessionActivity', () => ({ hasSessionActivity: () => mocks.active })
 import { agentMessageRepository } from '../../database/sessionMessageRepository'
 
 const row = (assistantId = DEFAULT_OPENCODE_AGENT_ID) => ({
+  metadata: JSON.stringify({ ownerKey }),
   id: 1,
   content: JSON.stringify({
     message: {
@@ -44,7 +49,8 @@ const row = (assistantId = DEFAULT_OPENCODE_AGENT_ID) => ({
     blocks: []
   })
 })
-beforeEach(() => {
+beforeEach(async () => {
+  ownerKey = (await captureAccount('session', process.cwd())).ownerKey
   mocks.rows = [row()]
   mocks.update.mockClear()
   mocks.active = false

@@ -12,6 +12,8 @@ export default function UserProfileCard() {
   const enabled = useSelector(selectChatProfileEnabled)
   const [content, setContent] = useState('')
   const [saved, setSaved] = useState<string>()
+  const [ticket, setTicket] = useState('')
+  const [hasLegacy, setLegacy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   const [reload, setReload] = useState(0)
@@ -20,11 +22,13 @@ export default function UserProfileCard() {
     let active = true
     setBusy(true)
     window.api.memory
-      .getUserProfile()
+      .editUserProfile(reload < 0)
       .then((value) => {
         if (active) {
-          setSaved(value)
-          setContent(value)
+          setTicket(value.ticket)
+          setLegacy(value.hasLegacy)
+          setSaved(value.saved)
+          setContent(value.content)
           setFailed(false)
         }
       })
@@ -41,11 +45,12 @@ export default function UserProfileCard() {
   const save = async (clear: boolean) => {
     setBusy(true)
     try {
-      if (clear) await window.api.memory.clearUserProfile(saved)
-      else await window.api.memory.setUserProfile(content, saved)
-      const next = clear ? '' : content
-      setContent(next)
-      setSaved(next)
+      const next = clear
+        ? await window.api.memory.clearUserProfile(ticket)
+        : await window.api.memory.setUserProfile(content, ticket)
+      setTicket(next.ticket)
+      setContent(next.content)
+      setSaved(next.saved)
       setFailed(false)
       window.toast.success(t('memory.profile.saved'))
     } catch {
@@ -85,8 +90,13 @@ export default function UserProfileCard() {
           aria-live="polite">
           {t('memory.profile.bytes', { bytes })}
         </Typography.Text>
+        {hasLegacy && (
+          <Button disabled={busy} onClick={() => setReload((v) => -Math.abs(v) - 1)}>
+            {t('common.import')} USER_PROFILE.md
+          </Button>
+        )}
         {failed && (
-          <Button disabled={busy} onClick={() => setReload((value) => value + 1)}>
+          <Button disabled={busy} onClick={() => setReload((value) => Math.abs(value) + 1)}>
             {t('memory.profile.reload')}
           </Button>
         )}

@@ -20,9 +20,9 @@ vi.mock('react-i18next', async (original) => ({
 afterEach(() => vi.unstubAllGlobals())
 it('counts UTF-8 bytes, prevents overflow and saves or confirms deletion without vector memory', async () => {
   const memory = {
-    getUserProfile: vi.fn(async () => 'initial'),
-    setUserProfile: vi.fn(async () => {}),
-    clearUserProfile: vi.fn(async () => {})
+    editUserProfile: vi.fn(async () => ({ content: 'initial', saved: 'initial', ticket: 'one' })),
+    setUserProfile: vi.fn(async () => ({ ticket: 'two', content: 'concise', saved: 'concise' })),
+    clearUserProfile: vi.fn(async () => ({ ticket: 'three', content: '', saved: '' }))
   }
   vi.stubGlobal('api', { memory })
   vi.stubGlobal('toast', { success: vi.fn() })
@@ -38,17 +38,23 @@ it('counts UTF-8 bytes, prevents overflow and saves or confirms deletion without
   expect(save.disabled).toBe(true)
   fireEvent.change(field, { target: { value: 'concise' } })
   fireEvent.click(save)
-  await waitFor(() => expect(memory.setUserProfile).toHaveBeenCalledWith('concise', 'initial'))
+  await waitFor(() => expect(memory.setUserProfile).toHaveBeenCalledWith('concise', 'one'))
   fireEvent.click(screen.getByRole('button', { name: 'memory.profile.clear' }))
   await screen.findByText('memory.profile.confirm')
   expect(memory.clearUserProfile).not.toHaveBeenCalled()
   fireEvent.click(screen.getAllByText('memory.profile.clear').at(-1)!)
-  await waitFor(() => expect(memory.clearUserProfile).toHaveBeenCalledWith('concise'))
+  await waitFor(() => expect(memory.clearUserProfile).toHaveBeenCalledWith('two'))
   await waitFor(() => expect((field as HTMLTextAreaElement).value).toBe(''))
 })
 
 it('only mounts the profile with a default-on independent switch and never loads legacy statistics', async () => {
-  vi.stubGlobal('api', { memory: { getUserProfile: vi.fn().mockResolvedValue('saved preferences') } })
+  vi.stubGlobal('api', {
+    memory: {
+      editUserProfile: vi
+        .fn()
+        .mockResolvedValue({ content: 'saved preferences', saved: 'saved preferences', ticket: 'one' })
+    }
+  })
   const store = createStore()
   const view = render(
     <Provider store={store}>

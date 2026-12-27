@@ -65,7 +65,7 @@ export default class OpenCodeService implements AgentServiceInterface {
     const stream = new EventEmitter() as AgentStream
     if (!session.accessible_paths[0])
       return failAgentStreamBeforeStart(stream, new Error('No accessible workspace for new assistant'))
-    const turn = thinkingOptions?.turn ?? admitRoot(session.id)
+    const turn = thinkingOptions?.turn ?? admitRoot(session.id, abortController.signal)
     const visionAuthorizationGeneration = getVisionOcrAuthorizationGeneration()
     const modelInfo = await validateModelId(session.model)
     if (!modelInfo.valid || !modelInfo.provider || !modelInfo.modelId)
@@ -411,7 +411,7 @@ export default class OpenCodeService implements AgentServiceInterface {
       if (!options?.turn) throw Error('Missing trusted turn admission')
       const turn = beginRoot(options.turn, runtime.scope, signal)
       bindNativeMessage(turn, nativeId, messageId)
-      runtime.beginTurn(turn)
+      await runtime.beginTurn(turn)
       if (build) runtime.beginVisionOcrTurn?.(prompt, signal)
       if (!getAutomationProfile(session) && getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan')
         runtime.beginFileChanges?.(messageId, session.accessible_paths, signal)

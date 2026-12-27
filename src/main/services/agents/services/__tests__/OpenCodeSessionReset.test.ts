@@ -27,8 +27,13 @@ describe('new assistant history reset', () => {
   it('resets display history inside the native-history lease', async () => {
     const service = new SessionService()
     vi.spyOn(service, 'sessionExists').mockResolvedValue(true)
+    vi.spyOn(service, 'getSession').mockResolvedValue({ accessible_paths: [process.cwd()] } as any)
     await service.resetOpenCodeMemory(DEFAULT_OPENCODE_AGENT_ID, 'session')
-    expect(mocks.archive).toHaveBeenCalledWith('session', expect.any(Function))
+    expect(mocks.archive).toHaveBeenCalledWith(
+      'session',
+      expect.any(Function),
+      expect.objectContaining({ sessionId: 'session', ownerKey: expect.any(String) })
+    )
     expect(mocks.database.delete).toHaveBeenCalledWith(sessionMessagesTable)
     expect(mocks.where).toHaveBeenCalledTimes(1)
   })
@@ -43,6 +48,7 @@ describe('new assistant history reset', () => {
   it('leaves display history intact when native memory is busy', async () => {
     const service = new SessionService()
     vi.spyOn(service, 'sessionExists').mockResolvedValue(true)
+    vi.spyOn(service, 'getSession').mockResolvedValue({ accessible_paths: [process.cwd()] } as any)
     mocks.archive.mockRejectedValue(new Error('Stop task first'))
     await expect(service.resetOpenCodeMemory(DEFAULT_OPENCODE_AGENT_ID, 'session')).rejects.toThrow('Stop')
     expect(mocks.database.delete).not.toHaveBeenCalled()
@@ -50,6 +56,7 @@ describe('new assistant history reset', () => {
   it('deletes the session while still holding the native-history lease', async () => {
     const service = new SessionService()
     vi.spyOn(service, 'sessionExists').mockResolvedValue(true)
+    vi.spyOn(service, 'getSession').mockResolvedValue({ accessible_paths: [process.cwd()] } as any)
     expect(await service.deleteSession(DEFAULT_OPENCODE_AGENT_ID, 'session')).toBe(true)
     expect(mocks.archive).toHaveBeenCalledWith('session', expect.any(Function))
     expect(mocks.database.delete).toHaveBeenCalledWith(sessionsTable)

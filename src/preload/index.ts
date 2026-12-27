@@ -1,3 +1,4 @@
+type ProfileEdit = { ticket: string; content: string; saved: string; hasLegacy: boolean }
 import type { TokenUsageData } from '@cherrystudio/analytics-client'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { SpanEntity, TokenUsage } from '@mcp-trace/trace-core'
@@ -483,10 +484,12 @@ const api = {
   },
   memory: {
     getUserProfile: (): Promise<string> => ipcRenderer.invoke(IpcChannel.Memory_GetUserProfile),
-    setUserProfile: (content: string, expected?: string): Promise<void> =>
-      ipcRenderer.invoke(IpcChannel.Memory_SetUserProfile, content, expected),
-    clearUserProfile: (expected?: string): Promise<void> =>
-      ipcRenderer.invoke(IpcChannel.Memory_ClearUserProfile, expected),
+    editUserProfile: (legacy = false): Promise<ProfileEdit> =>
+      ipcRenderer.invoke(IpcChannel.Memory_GetUserProfile, legacy ? 'import' : 'edit'),
+    setUserProfile: (content: string, ticket: string): Promise<ProfileEdit> =>
+      ipcRenderer.invoke(IpcChannel.Memory_SetUserProfile, content, ticket),
+    clearUserProfile: (ticket: string): Promise<ProfileEdit> =>
+      ipcRenderer.invoke(IpcChannel.Memory_ClearUserProfile, ticket),
     add: (messages: string | AssistantMessage[], options?: AddMemoryOptions) =>
       ipcRenderer.invoke(IpcChannel.Memory_Add, messages, options),
     search: (query: string, options: MemorySearchOptions) =>
