@@ -34,11 +34,13 @@ import { OPENCODE_SUBAGENT_CONCURRENCY, OPENCODE_SUBAGENT_TURN_LIMIT } from '@sh
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import { app } from 'electron'
 
+import { type CapabilitySet, issueRuntimeCapabilities } from '../../../../apiServer/middleware/runtimeAuth'
+import { assertCurrent, captureScope, onScopeInvalidated, type ScopeLease } from '../../../accountScope'
+import type { TurnContext } from '../../turnContext'
 import { assertAssistantDataAvailable } from '../dataOperationGate'
 import { buildOpenCodeAuditHeaders } from './audit'
 import { OpenCodeClient } from './client'
 import {
-  assistantMcpAlias,
   buildOpenCodeEnvironment,
   OPENCODE_DATA_DIRECTORY,
   OPENCODE_PROVIDER_ID,
@@ -49,10 +51,12 @@ import { resolveOpenCodeExecutable } from './executable'
 import { AssistantFileChangeStore, AssistantFileChangeTurn } from './fileChanges'
 import { createOpenCodeGateway } from './gateway'
 import { prepareOpenCodeOfflineConfig, registerOpenCodeCompletionGuard } from './offline'
+import { makeWireConfig, takeBinding } from './runtimeSecrets'
 import { assertNoHostOpenCodeConfig, verifyOpenCodeConfigSources } from './startup'
 import { collectRuntimeSecrets, OpenCodeStderr } from './stderr'
 import { assertOpenCodeStorage, openCodeSessionDirectory } from './storage'
 import { toolStage } from './transform'
+import type { TurnClose } from './turnClose'
 import { getOpenCodeInputDirectory, getOpenCodeTempDirectory } from './workspace'
 
 export { resolveOpenCodeExecutable } from './executable'
@@ -107,6 +111,7 @@ export class OpenCodeProcess {
   private readonly startupController = new AbortController()
   private startup?: Promise<void>
   private idleTimer?: ReturnType<typeof setTimeout>
+  private caps?: CapabilitySet
   private gateway?: Awaited<ReturnType<typeof createOpenCodeGateway>>
   private visionOcr?: ReturnType<typeof createAssistantVisionScope>
   private progressListener?: (event: string, details: Record<string, unknown>) => void
@@ -133,8 +138,14 @@ export class OpenCodeProcess {
   constructor(
     readonly key: string,
     readonly directory: string,
-    readonly configHash: string
-  ) {}
+    readonly configHash: string,
+    readonly scope: ScopeLease
+  ) {
+    this.unsubscribe = onScopeInvalidated((change) => {
+      if (change.reason !== 'root-revoked' || change.sessionId === this.key) this.stop('authorization-expired')
+    })
+  }
+  private readonly unsubscribe: () => void
 
   private get root() {
     return openCodeSessionDirectory(this.key, getDataPath(OPENCODE_DATA_DIRECTORY))
@@ -307,7 +318,17 @@ export class OpenCodeProcess {
     signal.throwIfAborted()
     this.turnSignal = signal
     const getTurnSignal = () => this.turnSignal
-    const fileChangeToken = randomBytes(32).toString('hex')
+    assertCurrent(this.scope)
+    const caps = (this.caps = issueRuntimeCapabilities(
+      { runtimeId: randomUUID(), contextId: this.key, scope: this.scope },
+      [
+        'assistant',
+        ...(!readOnly && !lightweight ? ['browser' as const, 'file-change' as const] : []),
+        ...(runtimeConfig.mcp?.servers.mcp__desktop_ ? ['desktop' as const] : []),
+        ...integrationIds.map((integrationId) => ({ integrationId }))
+      ]
+    ))
+    const fileChangeToken = readOnly || lightweight ? '' : caps.bearer('file-change')
     const selected = runtimeConfig.providers?.[OPENCODE_PROVIDER_ID]?.settings
     const managed =
       selected?.apiKey && (dailyModel || isZenManagedApiHost(selected.baseURL))
@@ -411,29 +432,31 @@ export class OpenCodeProcess {
     this.recordDiagnostic('search-tool-resolved', {
       bundledSearchAvailable: Boolean(searchBinary)
     })
-    const expected = structuredClone(runtimeConfig)
-    registerOpenCodeCompletionGuard(expected, completionPlugin, {
-      subagentConcurrency: OPENCODE_SUBAGENT_CONCURRENCY,
-      subagentTurnLimit: OPENCODE_SUBAGENT_TURN_LIMIT
-    })
-    for (const id of integrationIds) {
-      const integration = expected.mcp?.servers[assistantMcpAlias(id)]
-      if (integration) integration.headers['X-Zen-Assistant-Bridge-Token'] = fileChangeToken
+    const original = takeBinding(runtimeConfig, this.scope)
+    const providerHost = original.baseURL
+    const managedModel = dailyModel ?? (isZenManagedApiHost(providerHost) ? original.model : undefined)
+    let auditClientId = ''
+    try {
+      auditClientId = configManager.getClientId()
+    } catch {
+      this.recordDiagnostic('client-identity-unavailable')
     }
-    const assistant = expected.mcp?.servers.mcp__assistant_
-    if (!readOnly && !lightweight && assistant?.url && assistant.headers?.Authorization) {
-      env.ZEN_FILE_CHANGES_URL = assistant.url.replace(/\/mcp$/, '/file-changes')
-      env.ZEN_FILE_CHANGES_AUTH = assistant.headers.Authorization
-      env.ZEN_FILE_CHANGES_TOKEN = fileChangeToken
+    const binding = {
+      ...original,
+      extraHeaders: {
+        ...original.extraHeaders,
+        ...buildOpenCodeAuditHeaders(
+          providerHost,
+          auditClientId,
+          app.getVersion(),
+          process.platform + '-' + process.arch
+        )
+      }
     }
-    const provider = expected.providers[OPENCODE_PROVIDER_ID]
-    const providerOptions = provider.settings
-    const providerHost = providerOptions.baseURL
-    const managedModel = dailyModel ?? (isZenManagedApiHost(providerHost) ? expected.model.model : undefined)
     this.stage('local-gateway')
-    const gateway = await createOpenCodeGateway(
-      providerOptions.baseURL,
-      (id, event, details) => {
+    const gateway = await createOpenCodeGateway({
+      binding,
+      record: (id, event, details) => {
         const progressLogAt =
           event === 'tool-input-progress'
             ? this.lastToolInputLogAt
@@ -452,30 +475,32 @@ export class OpenCodeProcess {
         // Status callbacks are scoped to the active turn and cannot alter bytes.
         if (id === this.diagnosticId) this.progressListener?.(event, details)
       },
-      managedModel,
-      managedModel ? { sessionId: this.key, modelId: managedModel } : undefined,
-      ...(this.visionOcr ? ([() => this.visionOcr?.credentials()] as const) : ([] as const))
-    )
+      dailyModel: managedModel,
+      session: managedModel ? { sessionId: this.key, modelId: managedModel } : undefined,
+      visionCredentials: this.visionOcr ? () => this.visionOcr?.credentials() : undefined
+    })
     if (signal.aborted) {
       gateway.stop()
       signal.throwIfAborted()
     }
     this.gateway = gateway
-    providerOptions.baseURL = gateway.baseURL
-    let auditClientId = ''
+    const expected = makeWireConfig(runtimeConfig, gateway, caps)
+    const assistant = expected.mcp?.servers.mcp__assistant_
+    registerOpenCodeCompletionGuard(expected, completionPlugin, {
+      subagentConcurrency: OPENCODE_SUBAGENT_CONCURRENCY,
+      subagentTurnLimit: OPENCODE_SUBAGENT_TURN_LIMIT,
+      ...(fileChangeToken && assistant
+        ? { fileBridge: { url: assistant.url.slice(0, -4) + '/file-changes', token: fileChangeToken } }
+        : {})
+    })
     try {
-      auditClientId = configManager.getClientId()
-    } catch {
-      // Optional audit metadata must not prevent a native task from starting.
-      this.recordDiagnostic('client-identity-unavailable')
-    }
-    provider.headers = {
-      ...provider.headers,
-      'x-zen-runtime-token': this.gateway.token,
-      ...buildOpenCodeAuditHeaders(providerHost, auditClientId, app.getVersion(), `${process.platform}-${process.arch}`)
-    }
-    try {
-      this.diagnosticSecrets = [password, this.gateway.token, fileChangeToken, ...collectRuntimeSecrets(expected)]
+      this.diagnosticSecrets = [
+        password,
+        gateway.token,
+        fileChangeToken,
+        ...collectRuntimeSecrets(runtimeConfig),
+        ...collectRuntimeSecrets(expected)
+      ]
       this.stderr = new OpenCodeStderr(this.diagnosticSecrets)
     } catch {
       // Disable stderr rather than collect it without all known credential masks.
@@ -680,11 +705,16 @@ export class OpenCodeProcess {
   async stopAndWait(reason?: string): Promise<void> {
     const startup = this.startup
     this.stop(reason)
-    await Promise.all([startup?.catch(() => undefined), waitForRetirement(this.key)])
+    await Promise.all([
+      startup?.catch(() => undefined),
+      waitForRetirement(this.key),
+      this.gateway?.waitForPendingQuotaCloses?.(3000)
+    ])
   }
 
   release() {
     this.active = false
+    this.turnClose = undefined
     this.visionOcr?.endTurn()
     this.turnSignal = undefined
     if (this.closed) return
@@ -706,12 +736,21 @@ export class OpenCodeProcess {
     this.visionOcr.beginTurn(prompt, signal, this.gateway.captureVisionTurn())
   }
 
+  beginTurn(ctx: TurnContext) {
+    if (!this.gateway) throw Error('Gateway unavailable')
+    this.turnClose = this.gateway.beginTurn(ctx)
+  }
+  private turnClose?: TurnClose
   async finishTurn() {
-    return this.gateway?.finishTurn()
+    return this.turnClose?.finish(this.closed ? 'stop' : 'success')
   }
 
+  renewCapabilities() {
+    this.caps?.renew?.()
+  }
   activate() {
     clearTimeout(this.idleTimer)
+    this.caps?.renew?.()
     this.active = true
   }
 
@@ -749,15 +788,19 @@ export class OpenCodeProcess {
     if (this.closed) return
     this.stopReason = reason
     this.closed = true
+    this.unsubscribe()
+    this.caps?.revoke()
     this.startupController.abort(new DOMException('OpenCode process stopped', 'AbortError'))
     this.progressListener = undefined
     this.deliveryListener = undefined
     this.visionOcr?.revoke()
     this.gateway?.stop()
     clearTimeout(this.idleTimer)
-    cleanupAssistantMcpContext(this.key)
-    cleanupBrowserMcpContext(this.key)
-    cleanupDesktopMcpContext(this.key)
+    if (this.caps) {
+      cleanupAssistantMcpContext(this.key)
+      cleanupBrowserMcpContext(this.key)
+      cleanupDesktopMcpContext(this.key)
+    }
     if (processes.get(this.key) === this) processes.delete(this.key)
     const child = this.child
     const pid = child?.pid
@@ -827,7 +870,19 @@ export async function getOpenCodeProcess(
   reservations.add(key)
   try {
     signal.throwIfAborted()
-    const configHash = hash(JSON.stringify([config, dailyModel, authorizedVision]))
+    const selected = (config as OpenCodeConfig).providers[OPENCODE_PROVIDER_ID]
+    const lease = await captureScope({
+      sessionId: key,
+      workspaceRoot: directory,
+      serviceOrigin: selected.settings.baseURL,
+      credential: JSON.stringify([
+        selected.settings.apiKey,
+        Object.entries(selected.headers)
+          .filter(([key]) => !['x-zen-session-id', 'originator', 'user-agent'].includes(key.toLowerCase()))
+          .sort(([a], [b]) => a.localeCompare(b))
+      ])
+    })
+    const configHash = hash(JSON.stringify([config, dailyModel, authorizedVision, lease]))
     let runtime = processes.get(key)
     if (
       runtime &&
@@ -851,7 +906,8 @@ export async function getOpenCodeProcess(
         idle?.stop()
         if (processes.size >= 4) throw new Error('Too many concurrent new assistant sessions; stop another task first')
       }
-      runtime = new OpenCodeProcess(key, directory, configHash)
+      assertCurrent(lease)
+      runtime = new OpenCodeProcess(key, directory, configHash, lease)
       runtime.setDiagnosticOperation(diagnosticId, signal)
       processes.set(key, runtime)
       try {
@@ -864,6 +920,7 @@ export async function getOpenCodeProcess(
     }
     shutdownSignal.throwIfAborted()
     runtime.setDiagnosticOperation(diagnosticId, signal)
+    assertCurrent(lease)
     runtime.activate()
     touchAssistantMcpContext(key)
     touchBrowserMcpContext(key)

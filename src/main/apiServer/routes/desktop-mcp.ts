@@ -175,6 +175,11 @@ router.all('/:contextId/mcp', async (req: Request, res: Response) => {
       const pending = createSessionEntry(contextId, context)
       entry = pending.entry
       await pending.connect()
+      if (contexts.get(contextId) !== context) {
+        entry.close()
+        res.sendStatus(401)
+        return
+      }
     }
     await entry.transport.handleRequest(req, res, req.method === 'POST' ? req.body : undefined)
   } catch {

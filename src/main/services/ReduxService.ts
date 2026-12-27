@@ -19,7 +19,7 @@ import { IpcChannel } from '@shared/IpcChannel'
 import { type BrowserWindow, ipcMain, type WebContents } from 'electron'
 
 import { CacheService } from './CacheService'
-import { invalidateVisionOcrAccount } from './vision/visionOcrLifecycle'
+import { handleVisionOcrStoreAction, invalidateVisionOcrAccount } from './vision/visionOcrLifecycle'
 
 type StoreValue = any
 
@@ -77,6 +77,7 @@ export class ReduxService {
   private resetReadiness(): void {
     if (!this.isReady) return
     invalidateVisionOcrAccount()
+    CacheService.remove(PROVIDERS_CACHE_KEY)
     this.isReady = false
     this.readiness = Promise.withResolvers<void>()
   }
@@ -122,6 +123,7 @@ export class ReduxService {
       const webContents = await this.getWebContents()
       await webContents.executeJavaScript(`window.store.dispatch(${JSON.stringify(action)})`)
       if (action?.type && typeof action.type === 'string') {
+        handleVisionOcrStoreAction(action)
         invalidateApiServerProvidersCacheForAction(action.type)
       }
     } catch (error) {

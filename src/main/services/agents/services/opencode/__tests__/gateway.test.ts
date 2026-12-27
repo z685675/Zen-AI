@@ -3,8 +3,40 @@ import { createServer } from 'node:http'
 import { listenOnLoopback } from '@shared/utils/loopbackServer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { captureScope, invalidateScope } from '../../../../accountScope'
 import { modelApiTransport } from '../../../../modelTransport/transport'
+import { admitRoot, beginRoot } from '../../../turnContext'
+import type { TransportEvent } from '../gateway'
 import { createOpenCodeGateway } from '../gateway'
+import type { Protocol } from '../runtimeSecrets'
+
+async function fixture(
+  baseURL: string,
+  record: TransportEvent,
+  dailyModel?: string,
+  session?: { sessionId: string; modelId: string },
+  protocol: Protocol = 'openai-compatible'
+) {
+  const scope = await captureScope({ sessionId: 's' })
+  const apiKey = dailyModel === 'document-model' ? 'selected-key' : 'mock-key'
+  const gateway = await createOpenCodeGateway({
+    binding: {
+      baseURL,
+      protocol,
+      model: dailyModel ?? session?.modelId ?? 'test',
+      scope,
+      auth: 'bearer',
+      apiKey,
+      extraHeaders: {}
+    },
+    dailyModel,
+    record,
+    session
+  })
+  const start = () => gateway.beginTurn(beginRoot(admitRoot('s'), scope, new AbortController().signal))
+  start()
+  return { ...gateway, start }
+}
 
 const cleanup: Array<() => void> = []
 afterEach(() => {
@@ -26,11 +58,13 @@ describe('OpenCode OCR turn accounting', () => {
       if (req.url?.endsWith('/turn/state')) return res.end('{}')
       res.writeHead(403, { 'X-Zen-Model-Quota-Error': 'model_daily_token_limit_exceeded' }).end('{}')
     })
-    const gateway = await createOpenCodeGateway(url, () => {}, 'document-model')
+    const gateway = await fixture(url, () => {}, 'document-model')
     cleanup.push(gateway.stop)
     gateway.beginVisionTurn()
     const run = gateway.captureVisionTurn()
     const response = await fetch(gateway.baseURL + '/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'document-model' }),
       headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer selected-key' }
     })
     expect(response.status).toBe(403)
@@ -56,11 +90,13 @@ describe('OpenCode OCR turn accounting', () => {
       }
       res.end('{}')
     })
-    const gateway = await createOpenCodeGateway(url, () => {}, 'document-model')
+    const gateway = await fixture(url, () => {}, 'document-model')
     cleanup.push(gateway.stop)
     gateway.beginVisionTurn()
     const run = gateway.captureVisionTurn()
     const request = await fetch(gateway.baseURL + '/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'document-model' }),
       headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer selected-key' }
     })
     await request.text()
@@ -74,7 +110,7 @@ describe('OpenCode OCR turn accounting', () => {
       return 'ocr'
     })
     expect(await active.promise).toBe(native[0])
-    await gateway.finishTurn()
+    await gateway.finishTurn('success', 0)
     expect(closed).toEqual([])
     await expect(run('selected-key', new AbortController().signal, async () => 'bad')).rejects.toMatchObject({
       code: 'turn_invalid'
@@ -98,7 +134,7 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
       return original(input, init, record, native)
     })
     const events: Array<{ event: string; details: Record<string, unknown> }> = []
-    const gateway = await createOpenCodeGateway(url, (_id, event, details) => events.push({ event, details }))
+    const gateway = await fixture(url, (_id, event, details) => events.push({ event, details }))
     cleanup.push(gateway.stop)
     const response = await fetch(gateway.baseURL + '/chat/completions', {
       method: 'POST',
@@ -137,7 +173,7 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
       res.end(responseBody)
     })
     const events: Array<{ event: string; details: Record<string, unknown> }> = []
-    const gateway = await createOpenCodeGateway(url, (_id, event, details) => events.push({ event, details }))
+    const gateway = await fixture(url, (_id, event, details) => events.push({ event, details }))
     cleanup.push(gateway.stop)
     gateway.setOperation('operation-a')
     const response = await fetch(gateway.baseURL + '/chat/completions', {
@@ -178,9 +214,11 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
       res.end(body)
     })
     const events: Array<{ event: string; details: Record<string, unknown> }> = []
-    const gateway = await createOpenCodeGateway(url, (_id, event, details) => events.push({ event, details }))
+    const gateway = await fixture(url, (_id, event, details) => events.push({ event, details }))
     cleanup.push(gateway.stop)
     const response = await fetch(gateway.baseURL + '/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token }
     })
     expect(await response.text()).toBe(body)
@@ -214,9 +252,11 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
           : original(input, init)
       )
     const events: string[] = []
-    const gateway = await createOpenCodeGateway(url, (_id, event) => events.push(event), 'premium')
+    const gateway = await fixture(url, (_id, event) => events.push(event), 'premium')
     cleanup.push(gateway.stop)
     const response = await fetch(gateway.baseURL + '/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer key' }
     })
     expect(response.status).toBe(200)
@@ -245,10 +285,12 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
       expect(req.headers['x-zen-model-turn-mode']).toBe('inline-v1')
       res.end('{"choices":[]}')
     })
-    const gateway = await createOpenCodeGateway(url, () => {}, 'premium')
+    const gateway = await fixture(url, () => {}, 'premium')
     cleanup.push(gateway.stop)
     const ask = async () => {
       const response = await fetch(gateway.baseURL + '/chat/completions', {
+        method: 'POST',
+        body: JSON.stringify({ model: 'premium' }),
         headers: {
           'x-zen-runtime-token': gateway.token,
           Authorization: 'Bearer key',
@@ -266,6 +308,7 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
     expect(permits[1]).toBe(permits[0])
     await gateway.finishTurn()
     expect(closes).toBe(1)
+    gateway.start()
     gateway.setOperation('next-question')
     await ask()
     expect(permits[2]).not.toBe(permits[0])
@@ -287,13 +330,11 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
         .end(body)
     })
     const events: Array<{ event: string; details: Record<string, unknown> }> = []
-    const gateway = await createOpenCodeGateway(
-      url,
-      (_id, event, details) => events.push({ event, details }),
-      'premium'
-    )
+    const gateway = await fixture(url, (_id, event, details) => events.push({ event, details }), 'premium')
     cleanup.push(gateway.stop)
     const response = await fetch(gateway.baseURL + '/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer key' }
     })
     expect(response.status).toBe(403)
@@ -352,30 +393,37 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
       }
       res.end('{"choices":[]}')
     })
-    const gateway = await createOpenCodeGateway(url, () => {}, 'premium')
+    const gateway = await fixture(url, () => {}, 'premium')
     cleanup.push(gateway.stop)
     const inflight = fetch(gateway.baseURL + '/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer key' }
     })
     await waitSlowStarted
     // Closing the turn while request #1 is still active must NOT close permit #1 prematurely.
-    await gateway.finishTurn()
+    await gateway.finishTurn('success', 0)
     expect(closedPermits).toEqual([])
     releaseSlow()
     const r1 = await inflight
     expect(r1.status).toBe(200)
     await r1.text()
     // After request #1 settles, permit #1 is closed asynchronously.
-    await new Promise((resolve) => setTimeout(resolve, 60))
+    await gateway.waitForPendingQuotaCloses(3000)
     expect(closedPermits).toEqual([seenPermits[0]])
 
     // Request #2 gets a fresh permit and receives 403 turn_invalid -> permit must be invalidated so #3 gets a brand-new permit.
+    gateway.start()
     const r2 = await fetch(gateway.baseURL + '/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer key' }
     })
     expect(r2.status).toBe(403)
     await r2.text()
     const r3 = await fetch(gateway.baseURL + '/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token, Authorization: 'Bearer key' }
     })
     expect(r3.status).toBe(200)
@@ -395,9 +443,11 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
       res.end(body.slice(17))
     })
     const records: any[] = []
-    const gateway = await createOpenCodeGateway(url, (_id, event, details) => records.push({ event, details }))
+    const gateway = await fixture(url, (_id, event, details) => records.push({ event, details }))
     cleanup.push(gateway.stop)
     const response = await fetch(`${gateway.baseURL}/chat/completions`, {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token }
     })
     expect(await response.text()).toBe(body)
@@ -429,11 +479,13 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
         : originalFetch(input, init)
     )
     const records: any[] = []
-    const gateway = await createOpenCodeGateway('https://local-fixture.invalid/v1', (_id, event, details) =>
+    const gateway = await fixture('https://local-fixture.invalid/v1', (_id, event, details) =>
       records.push({ event, details })
     )
     cleanup.push(gateway.stop)
     const response = await fetch(`${gateway.baseURL}/chat/completions`, {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token }
     })
     expect(response.status).toBe(502)
@@ -458,7 +510,7 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
       res.end('data: {"text":"你好"}\n\ndata: [DONE]\n\n')
     })
     const records: any[] = []
-    const gateway = await createOpenCodeGateway(url, (id, event, details) => records.push({ id, event, details }))
+    const gateway = await fixture(url, (id, event, details) => records.push({ id, event, details }))
     cleanup.push(gateway.stop)
     const body = JSON.stringify({ model: 'test', messages: [{ role: 'user', content: 'hello' }] })
     for (const id of ['turn-one', 'turn-two']) {
@@ -468,7 +520,8 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
         headers: {
           'x-zen-runtime-token': gateway.token,
           'X-Zen-Task-Id': 'stale-provider-marker',
-          Authorization: 'Bearer mock-key',
+          Authorization: 'Bearer native-placeholder',
+          Cookie: 'must-not-pass',
           'Content-Type': 'application/json'
         },
         body
@@ -478,6 +531,7 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
     expect(received).toHaveLength(2)
     expect(received.map((item) => item.body)).toEqual([body, body])
     expect(received[0].headers['x-zen-runtime-token']).toBeUndefined()
+    expect(received[0].headers.cookie).toBeUndefined()
     expect(received[0].headers.authorization).toBe('Bearer mock-key')
     expect(received.map((item) => item.headers['x-zen-diagnostic-operation'])).toEqual(['turn-one', 'turn-two'])
     expect(received.map((item) => item.headers['x-zen-task-id'])).toEqual(['turn-one', 'turn-two'])
@@ -495,11 +549,13 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
       calls++
       res.writeHead(302, { Location: 'https://other.example/' }).end()
     })
-    const gateway = await createOpenCodeGateway(url, () => {})
+    const gateway = await fixture(url, () => {})
     cleanup.push(gateway.stop)
     expect((await fetch(`${gateway.baseURL}/chat/completions`)).status).toBe(401)
     expect(calls).toBe(0)
     const response = await fetch(`${gateway.baseURL}/chat/completions`, {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token },
       redirect: 'manual'
     })
@@ -509,9 +565,11 @@ describe('native Provider byte-transparent diagnostic bridge', () => {
   })
   it('preserves upstream status rather than claiming a routing outage is success', async () => {
     const url = await upstream((_req, res) => res.writeHead(503).end('{"error":{"message":"no channel"}}'))
-    const gateway = await createOpenCodeGateway(url, () => {})
+    const gateway = await fixture(url, () => {})
     cleanup.push(gateway.stop)
     const response = await fetch(`${gateway.baseURL}/chat/completions`, {
+      method: 'POST',
+      body: JSON.stringify({ model: 'premium' }),
       headers: { 'x-zen-runtime-token': gateway.token }
     })
     expect(response.status).toBe(503)
@@ -529,17 +587,18 @@ describe('managed cache identity', () => {
       res.end('{}')
     })
     const start = async (sessionId?: string, modelId = 'model') => {
-      const g = await createOpenCodeGateway(
-        url.slice(0, -3),
-        vi.fn(),
-        undefined,
-        sessionId ? { sessionId, modelId } : undefined
-      )
-      cleanup.push(g.stop)
       return async (path: string, body = '{"id":99999999999999999}', mime = 'application/json') => {
+        const g = await fixture(
+          url,
+          vi.fn(),
+          undefined,
+          sessionId ? { sessionId, modelId } : undefined,
+          path.endsWith('/responses') ? 'openai' : 'openai-compatible'
+        )
+        cleanup.push(g.stop)
         g.setOperation('turn-' + seen.length)
         await (
-          await fetch(g.baseURL.replace(/\/$/, '') + path, {
+          await fetch(g.baseURL.slice(0, -3) + path, {
             method: 'POST',
             body,
             headers: { 'x-zen-session-id': 'forged', 'x-zen-runtime-token': g.token, 'content-type': mime }
@@ -555,7 +614,9 @@ describe('managed cache identity', () => {
     expect(JSON.parse(first.body).prompt_cache_key).toMatch(/^zen-/)
     expect(await send('/v1/chat/completions')).toEqual(first)
     for (const path of ['/v1/messages', '/v1beta/models/gemini:generateContent', '/v1/responses/compact']) {
-      expect((await send(path, '{ }')).body).toBe('{ }')
+      const previous = seen.length
+      await send(path, '{ }')
+      expect(seen).toHaveLength(previous)
     }
     for (const body of [' [1] ', '{broken', '{"prompt_cache_key": "vendor"}']) {
       expect((await send('/v1/responses', body)).body).toBe(body)
@@ -583,7 +644,7 @@ describe('managed cache identity', () => {
         )
     })
     for (const modelId of ['a', 'a', 'a', 'b']) {
-      const g = await createOpenCodeGateway(url, vi.fn(), undefined, { sessionId: 's', modelId })
+      const g = await fixture(url, vi.fn(), undefined, { sessionId: 's', modelId }, 'openai')
       cleanup.push(g.stop)
       await (
         await fetch(g.baseURL + '/responses', {
@@ -595,4 +656,56 @@ describe('managed cache identity', () => {
     }
     expect(keys).toEqual([expect.any(String), keys[0], undefined, expect.any(String)])
   })
+})
+
+it('seals admission on cancellation and closes only the in-flight permit', async () => {
+  const started = Promise.withResolvers<void>()
+  const upstreamCalls: string[] = []
+  const url = await upstream((req, res) => {
+    if (req.url?.endsWith('/turn/state')) {
+      upstreamCalls.push('close')
+      res.end('{}')
+      return
+    }
+    upstreamCalls.push('model')
+    started.resolve()
+    res.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders()
+  })
+  const gateway = await fixture(url, () => {}, 'premium')
+  cleanup.push(gateway.stop)
+  const post = (model = 'premium') =>
+    fetch(gateway.baseURL + '/chat/completions', {
+      method: 'POST',
+      headers: { 'x-zen-runtime-token': gateway.token },
+      body: JSON.stringify({ model })
+    })
+  expect((await post('other')).status).toBe(400)
+  const pending = post()
+    .then((r) => r.text())
+    .catch(() => undefined)
+  await started.promise
+  const report = await gateway.finishTurn('cancel')
+  expect(report?.items).toEqual([{ state: 'unknown', reason: 'invalid' }])
+  expect((await post()).status).toBe(401)
+  await pending
+  expect(upstreamCalls).toEqual(['model', 'close'])
+  gateway.start()
+  expect((await gateway.finishTurn())?.items).toEqual([])
+})
+
+it('rejects a stale gateway even if its context id is reused', async () => {
+  const hit = vi.fn()
+  const url = await upstream((_req, res) => {
+    hit()
+    res.end('{}')
+  })
+  const gateway = await fixture(url, () => {})
+  cleanup.push(gateway.stop)
+  invalidateScope({ reason: 'account-switch' })
+  const result = await fetch(gateway.baseURL + '/chat/completions', {
+    method: 'POST',
+    headers: { 'x-zen-runtime-token': gateway.token }
+  })
+  expect(result.status).toBe(401)
+  expect(hit).not.toHaveBeenCalled()
 })

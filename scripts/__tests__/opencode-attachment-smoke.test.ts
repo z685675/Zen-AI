@@ -96,3 +96,15 @@ describe('native attachment smoke evidence helpers', () => {
     expect(() => assertScopedTemp(path.join(os.tmpdir(), 'zen-opencode-attachments-fixture', 'nested'))).toThrow()
   })
 })
+
+it('counts 32 MiB fragmented in 4096-byte reads without counting the CRLF delimiter', async () => {
+  const size = 32 * 1024 * 1024
+  const header = 'data: {"text":"'
+  const frame = Buffer.from(header + 'x'.repeat(size - header.length - 2) + '"}\r\n\r\n')
+  async function* stream() {
+    for (let offset = 0; offset < frame.length; offset += 4096) yield frame.subarray(offset, offset + 4096)
+  }
+  const result = await collect(stream(), size)
+  expect(result).toHaveLength(1)
+  expect((result[0] as { bytes: number }).bytes).toBe(size)
+})

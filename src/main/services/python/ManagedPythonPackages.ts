@@ -4,6 +4,8 @@ import path from 'node:path'
 
 import { getProxyEnvironment } from '@main/services/proxy/nodeProxy'
 
+import { buildSanitizedSubprocessEnv } from '../subprocessEnv'
+
 export const USTC_PYPI_INDEX = 'https://mirrors.ustc.edu.cn/pypi/simple'
 const versions = {
   ezdxf: '1.4.2',
@@ -71,7 +73,7 @@ type Installation = {
 }
 // System PAC rules may exist only in Electron. Respect DIRECT and never forward index credentials.
 async function installerProxy(host: Installation, index: string) {
-  const env = getProxyEnvironment(process.env)
+  const env = buildSanitizedSubprocessEnv({}, 'python', getProxyEnvironment(process.env))
   if (!host.resolveProxy || Object.keys(env).some((key) => /^(https?|all|socks)_proxy$/i.test(key))) return env
   let timer: NodeJS.Timeout | undefined
   try {

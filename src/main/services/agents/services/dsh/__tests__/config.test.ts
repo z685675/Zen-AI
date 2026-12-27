@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn()
 }))
 vi.mock('node:fs/promises', () => ({
+  realpath: async (value: string) => value,
   default: { mkdir: vi.fn(), readdir: vi.fn(async () => []), lstat: vi.fn(async () => ({})), symlink: vi.fn() }
 }))
 vi.mock('@main/apiServer/config', () => ({
@@ -60,6 +61,7 @@ beforeEach(() => {
   mocks.gateway.mockResolvedValue({
     baseURL: 'http://127.0.0.1:9876/v1',
     token: 'private-gateway-token',
+    beginTurn: vi.fn(),
     setOperation: mocks.operation,
     stop: mocks.stop,
     finishTurn: mocks.finish
@@ -85,9 +87,9 @@ describe('DSH selected provider and product capabilities', () => {
     expect(prepared.config.approveToolPrefixes?.[0]).toMatch(/^mcp__external_[a-f0-9]+__$/)
     expect(mocks.register).toHaveBeenCalledWith(session.id, session.accessible_paths, expect.any(Object))
     expect(await mocks.register.mock.calls[0][2].readNativeSkills()).toEqual([{ name: 'selected-skill' }])
-    expect(mocks.gateway.mock.calls[0][2]).toBe('custom-model')
+    expect(mocks.gateway.mock.calls[0][0].dailyModel).toBe('custom-model')
     expect(mocks.operation).toHaveBeenCalledWith('operation-1')
-    mocks.gateway.mock.calls[0][1]('operation-1', 'headers-received', { runtime: 'opencode', durationMs: 50 })
+    mocks.gateway.mock.calls[0][0].record('operation-1', 'headers-received', { runtime: 'opencode', durationMs: 50 })
     expect(mocks.record).toHaveBeenCalledWith('operation-1', 'transport', 'headers-received', {
       runtime: 'dsh',
       durationMs: 50

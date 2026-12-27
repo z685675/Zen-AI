@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 
 import type { AgentInputReceipt, AgentRunInput, AgentRunInputStatus } from '@shared/agents/sessionInput'
 
+import { bindNativeMessage, type TurnContext } from '../../turnContext'
 import type { OpenCodeClient } from './client'
 
 const turns = new Map<string, OpenCodeTurnInput>()
@@ -30,7 +31,8 @@ export class OpenCodeTurnInput {
     private nativeSessionId: string,
     private signal: AbortSignal,
     private observe: (receipt: AgentInputReceipt) => void = () => {},
-    private prepareText: (text: string) => Promise<string> = async (text) => text
+    private prepareText: (text: string) => Promise<string> = async (text) => text,
+    private turn?: TurnContext
   ) {
     this.latest = turnId
     turns.set(sessionId, this)
@@ -57,6 +59,7 @@ export class OpenCodeTurnInput {
   }
 
   continued(messageId: string) {
+    if (this.turn) bindNativeMessage(this.turn, this.nativeSessionId, messageId)
     // An internal continuation includes all user additions admitted before it.
     // Receipt application still waits for an assistant replying to that parent.
     this.continuations.set(messageId, this.latest)
@@ -96,6 +99,7 @@ export class OpenCodeTurnInput {
           receipt.code = 'not_running'
           return
         }
+        if (this.turn) bindNativeMessage(this.turn, this.nativeSessionId, receipt.nativeMessageId!)
         dispatched = true
         await this.client.prompt(
           this.nativeSessionId,
@@ -181,6 +185,7 @@ export class OpenCodeTurnInput {
     this.open = this.accepting = false
     this.observe = () => {}
     this.prepareText = async (text) => text
+    this.turn = undefined
     if (turns.get(this.sessionId) === this) turns.delete(this.sessionId)
   }
 }

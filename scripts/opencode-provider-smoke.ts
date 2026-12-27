@@ -6,12 +6,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { listenOnLoopback } from '../packages/shared/utils/loopbackServer'
-import {
-  buildOpenCodeConfig,
-  OPENCODE_PROVIDER_ID,
-  OPENCODE_VERSION
-} from '../src/main/services/agents/services/opencode/config'
-import { createOpenCodeGateway } from '../src/main/services/agents/services/opencode/gateway'
+import { buildOpenCodeConfig, OPENCODE_VERSION } from '../src/main/services/agents/services/opencode/config'
+import { smokeGateway } from './opencode-smoke-support'
 import { observeTurn, smokeArguments, smokePrompt, startSmokeRuntime } from './opencode-smoke-support'
 
 const modelId = 'zen-protocol-smoke'
@@ -105,9 +101,20 @@ async function probe(format: (typeof formats)[number], resources?: string) {
     try {
       const pathname = new URL(req.url ?? '', 'http://127.0.0.1').pathname
       assert.equal(pathname, format.route)
+      const auth =
+        format.protocol === 'anthropic'
+          ? 'x-api-key'
+          : format.protocol === 'gemini'
+            ? 'x-goog-api-key'
+            : 'authorization'
+      assert.equal(req.headers[auth], auth === 'authorization' ? 'Bearer local-fixture' : 'local-fixture')
+      assert(!req.headers['x-zen-runtime-token'] && !req.url?.includes('key='))
+
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(Buffer.from(chunk))
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      const raw = Buffer.concat(chunks).toString('utf8')
+      assert(!raw.includes('local-fixture') && !raw.includes('fixture-application-secret'))
+      const body = JSON.parse(raw)
       captures.push({
         pathname,
         contentEncoding: req.headers['content-encoding'] ?? 'identity',
@@ -120,7 +127,7 @@ async function probe(format: (typeof formats)[number], resources?: string) {
       res.end()
     }
   })
-  let gateway: Awaited<ReturnType<typeof createOpenCodeGateway>> | undefined
+  let gateway: Awaited<ReturnType<typeof smokeGateway>> | undefined
   let runtime: Awaited<ReturnType<typeof startSmokeRuntime>> | undefined
   try {
     const port = await listenOnLoopback(mock)
@@ -140,22 +147,32 @@ async function probe(format: (typeof formats)[number], resources?: string) {
       skillPaths: [],
       api: { host: '127.0.0.1', port, apiKey: '' }
     })
-    const provider = config.providers[OPENCODE_PROVIDER_ID]
-    gateway = await createOpenCodeGateway(
-      provider.settings.baseURL,
+    gateway = await smokeGateway(
+      config,
+      signal,
       (_, event, details) => {
         if (event === 'request-started') encodings.push(details.contentEncoding)
       },
+      sessionId,
       undefined,
-      { sessionId, modelId }
+      true
     )
-    provider.settings.baseURL = gateway.baseURL
-    provider.headers['x-zen-runtime-token'] = gateway.token
-    runtime = await startSmokeRuntime({ root, workspace: root, resources, config, signal })
+    runtime = await startSmokeRuntime({ root, workspace: root, resources, config: gateway.wire, signal })
     const { client } = runtime
     const { id } = await client.createSession('Protocol fixture', signal)
-    const run = () =>
-      observeTurn(client, id, () => smokePrompt(client, id, 'Return the local fixture reply', signal), signal)
+    const run = async () => {
+      const handle = gateway!.open()
+      try {
+        return await observeTurn(
+          client,
+          id,
+          () => smokePrompt(client, id, 'Return the local fixture reply', signal),
+          signal
+        )
+      } finally {
+        await handle.finish('success')
+      }
+    }
     const first = await run()
     assert.deepEqual(errors, [])
     assert.equal(first.terminal.type, 'session.execution.succeeded', JSON.stringify(first.terminal))

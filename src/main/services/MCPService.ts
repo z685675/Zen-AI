@@ -61,6 +61,7 @@ import DxtService from './DxtService'
 import { CallBackServer } from './mcp/oauth/callback'
 import { McpOAuthClientProvider } from './mcp/oauth/provider'
 import { ServerLogBuffer } from './mcp/ServerLogBuffer'
+import { buildSanitizedSubprocessEnv } from './subprocessEnv'
 import { windowService } from './WindowService'
 
 // Generic type for caching wrapped functions
@@ -384,8 +385,7 @@ class McpService {
                   ...resolvedConfig.env
                 }
                 getServerLogger(server).debug(`Using resolved DXT config`, {
-                  command: cmd,
-                  args
+                  argumentCount: args.length
                 })
               } else {
                 getServerLogger(server).warn(`Failed to resolve DXT config, falling back to manifest values`)
@@ -484,7 +484,7 @@ class McpService {
               }
             }
 
-            getServerLogger(server).debug(`Starting server`, { command: cmd, args })
+            getServerLogger(server).debug(`Starting server`, { argumentCount: args.length })
 
             // Bun not support proxy https://github.com/oven-sh/bun/issues/16812
             if (cmd.includes('bun')) {
@@ -494,10 +494,7 @@ class McpService {
             const transportOptions: StdioServerParameters = {
               command: cmd,
               args,
-              env: {
-                ...loginShellEnv,
-                ...server.env
-              },
+              env: buildSanitizedSubprocessEnv(loginShellEnv, 'stdio', server.env),
               stderr: 'pipe'
             }
 
@@ -511,8 +508,7 @@ class McpService {
 
             const stdioTransport = new StdioClientTransport(transportOptions)
             stdioTransport.stderr?.on('data', (data) => {
-              const msg = data.toString()
-              getServerLogger(server).debug(`Stdio stderr`, { data: msg })
+              const msg = 'Stdio stderr (' + data.length + ' bytes, content suppressed)'
               this.emitServerLog(server, {
                 timestamp: Date.now(),
                 level: 'stderr',

@@ -64,11 +64,10 @@ function boundedWebText(text) {
   return { text: text.slice(0, end) + marker, status: 'partial' }
 }
 
-async function fileChange(action, callId, files) {
-  const url = process.env.ZEN_FILE_CHANGES_URL
-  const auth = process.env.ZEN_FILE_CHANGES_AUTH
-  const token = process.env.ZEN_FILE_CHANGES_TOKEN
-  if (!url || !auth || !token) throw new Error('Zen file change bridge unavailable')
+async function fileChange(bridge, action, callId, files) {
+  if (!bridge?.url || !bridge.token) throw new Error('Zen file change bridge unavailable')
+  const { url, token } = bridge
+  const auth = 'Bearer ' + token
   const response = await fetch(url, {
     method: 'POST',
     redirect: 'error',
@@ -82,7 +81,12 @@ async function fileChange(action, callId, files) {
 export default Plugin.define({
   id: 'zen.completion-guard',
   async setup(ctx) {
-    const { mode, subagentConcurrency, subagentTurnLimit } = ctx.options
+    // Replace the merged invocation environment before native spawn (including private PATH tools).
+    await ctx.shell.hook('create.before', (invocation) => {
+      const allowed = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA|LANG|LC_ALL|LC_CTYPE|TEMP|TMP|TMPDIR|SHELL|USER|LOGNAME|TZ|TERM|CI|NO_COLOR|GIT_TERMINAL_PROMPT|GIT_EDITOR|GIT_PAGER|PAGER|PYTHONUTF8|PYTHONIOENCODING|DEBIAN_FRONTEND|GCM_INTERACTIVE|EDITOR|VISUAL|GIT_SEQUENCE_EDITOR|PIP_NO_INPUT|YARN_ENABLE_IMMUTABLE_INSTALLS|npm_config_yes)$/i
+      invocation.env = Object.fromEntries(Object.entries(invocation.env).filter(([key]) => allowed.test(key)))
+    })
+    const { mode, subagentConcurrency, subagentTurnLimit, fileBridge } = ctx.options
     const turns = new Map()
     const subagentCalls = new Map()
     const pendingFiles = new Map()
@@ -186,7 +190,7 @@ export default Plugin.define({
       if (files.some((file) => lock.has(file))) throw new Error('Another tool is already modifying one of these files')
       for (const file of files) lock.add(file)
       try {
-        await fileChange('begin', call, files)
+        await fileChange(fileBridge, 'begin', call, files)
         pendingFiles.set(call, files)
       } catch (error) {
         for (const file of files) lock.delete(file)
@@ -208,7 +212,7 @@ export default Plugin.define({
       if (files) {
         pendingFiles.delete(call)
         try {
-          await fileChange('finish', call)
+          await fileChange(fileBridge, 'finish', call)
         } catch {
           // The host also discards unfinished snapshots when the turn ends.
         } finally {

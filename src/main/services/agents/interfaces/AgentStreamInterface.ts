@@ -1,10 +1,11 @@
 // Agent-agnostic streaming interface
 // This interface should be implemented by all agent services
-
 import type { EventEmitter } from 'node:events'
 
 import type { GetAgentSessionResponse } from '@types'
 import type { TextStreamPart } from 'ai'
+
+import type { TrustedAdmission } from '../turnContext'
 
 // Generic agent stream event that works with any agent type
 export interface AgentStreamEvent {
@@ -25,6 +26,7 @@ export interface AgentStream extends EventEmitter {
 }
 
 export interface AgentThinkingOptions {
+  turn?: TrustedAdmission
   diagnosticId?: string
   effort?: 'minimal' | 'low' | 'medium' | 'high' | 'max' | 'xhigh'
   thinking?: { type: 'enabled'; budgetTokens?: number } | { type: 'disabled' } | { type: 'adaptive' }

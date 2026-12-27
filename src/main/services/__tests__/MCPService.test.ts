@@ -1,6 +1,8 @@
 import type { MCPServer, MCPTool } from '@types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { buildSanitizedSubprocessEnv } from '../subprocessEnv'
+
 vi.mock('@main/apiServer/utils/mcp', () => ({
   getMCPServersFromRedux: vi.fn()
 }))
@@ -73,4 +75,12 @@ describe('MCPService.listAllActiveServerTools', () => {
     expect(listToolsSpy).toHaveBeenCalledTimes(2)
     expect(tools.map((tool) => tool.name)).toEqual(['enabled_tool', 'beta_tool'])
   })
+})
+
+it('retains only explicit MCP credentials and system PATH', () => {
+  expect(
+    buildSanitizedSubprocessEnv({ PATH: 'private', TOKEN: 'fake', ZEN_AGENT_MCP_API_KEY: 'fake' }, 'stdio', {
+      TOKEN: 'explicit'
+    })
+  ).toEqual({ PATH: 'private', TOKEN: 'explicit' })
 })

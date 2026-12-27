@@ -43,27 +43,47 @@ type Audit = { kind: 'summary' | 'turn'; bytes: number; body: Record<string, any
 // Independent observer: lets us distinguish native delivery from the product client's frame guard.
 // Bounded, fragmentation-safe, handles CRLF split across chunks, and releases every stream in finally.
 export async function* decodeEvents(chunks: AsyncIterable<Uint8Array>, limit = EVENT_LIMIT) {
-  const decoder = new TextDecoder()
-  let buffer = ''
+  const parts: Uint8Array[] = []
+  let size = 0
+  let lf = 0
+  let cr = false
   for await (const chunk of chunks) {
-    buffer += decoder.decode(chunk, { stream: true })
-    let boundary: RegExpExecArray | null
-    while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-      const frame = buffer.slice(0, boundary.index)
-      buffer = buffer.slice(boundary.index + boundary[0].length)
-      const bytes = Buffer.byteLength(frame)
-      if (bytes > limit) throw new Error(`Observer event frame exceeded ${limit} bytes`)
-      const data = frame
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trimStart())
-        .join('\n')
-      if (data && data !== '[DONE]') yield { event: JSON.parse(data) as OpenCodeEvent, bytes }
+    let start = 0
+    for (let i = 0; i < chunk.length; i++) {
+      const b = chunk[i]
+      if (b === 10 && lf) {
+        const end = i + 1
+        const bytes = size + end - start - lf - (cr ? 2 : 1)
+        if (bytes > limit) throw new Error('Observer event frame exceeded ' + limit + ' bytes')
+        parts.push(chunk.subarray(start, end))
+        const frame = Buffer.concat(parts).toString('utf8', 0, bytes)
+        const data = frame
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trimStart())
+          .join('\n')
+        size = 0
+        parts.length = 0
+        lf = 0
+        cr = false
+        start = end
+        if (data && data !== '[DONE]') yield { event: JSON.parse(data) as OpenCodeEvent, bytes }
+        continue
+      }
+      if (b === 10) lf = cr ? 2 : 1
+      else if (b !== 13 || cr) lf = 0
+      cr = b === 13
+      if (size + i + 1 - start - lf - Number(cr) > limit)
+        throw new Error('Observer event frame exceeded ' + limit + ' bytes')
     }
-    if (Buffer.byteLength(buffer) > limit) throw new Error(`Observer event frame exceeded ${limit} bytes`)
+    if (start < chunk.length) {
+      parts.push(chunk.subarray(start))
+      size += chunk.length - start
+    }
   }
-  buffer += decoder.decode()
-  if (buffer.trim()) throw new Error('Observer event stream ended with an incomplete frame')
+  if (size > limit) throw new Error('Observer event frame exceeded ' + limit + ' bytes')
+  if (size && Buffer.concat(parts).toString('utf8').trim())
+    throw new Error('Observer event stream ended with an incomplete frame')
 }
 
 export function hasCompletedSummary(
@@ -131,7 +151,7 @@ function imageUrls(body: Audit['body']) {
 }
 
 async function main() {
-  const { createOpenCodeGateway } = await import('../src/main/services/agents/services/opencode/gateway')
+  const { smokeGateway } = await import('./opencode-smoke-support')
   const { mode: argument, resources } = smokeArguments()
   assert.equal(argument, undefined, 'Usage: pnpm smoke:opencode:attachments [resources]')
   const root = await mkdtemp(path.join(os.tmpdir(), TEMP_PREFIX))
@@ -198,7 +218,7 @@ async function main() {
       res.end()
     })
   })
-  let gateway: Awaited<ReturnType<typeof createOpenCodeGateway>> | undefined
+  let gateway: Awaited<ReturnType<typeof smokeGateway>> | undefined
   let runtime: Awaited<ReturnType<typeof startSmokeRuntime>> | undefined
   const check = async (name: string, run: () => Promise<unknown>) => {
     try {
@@ -232,7 +252,7 @@ async function main() {
       } as Parameters<typeof buildOpenCodeConfig>[0]['provider'],
       modelId: MODEL,
       skillPaths: [],
-      api: { host: '127.0.0.1', port, apiKey: 'local-placeholder' }
+      api: { host: '127.0.0.1', port, apiKey: 'fixture-application-secret' }
     })
     // The attachment harness has no MCP fixture. Its native read is the only tool it requests.
     config.mcp = undefined
@@ -243,11 +263,9 @@ async function main() {
       modelID: PDF_MODEL,
       capabilities: { ...pdfModel.capabilities, input: ['text', 'image', 'pdf'] }
     }
-    gateway = await createOpenCodeGateway(provider.settings.baseURL, () => {})
+    gateway = await smokeGateway(config, controller.signal)
     gateway.setOperation('attachment-smoke')
-    provider.settings.baseURL = gateway.baseURL
-    provider.headers['x-zen-runtime-token'] = gateway.token
-    runtime = await startSmokeRuntime({ root, workspace, resources, config, signal: controller.signal })
+    runtime = await startSmokeRuntime({ root, workspace, resources, config: gateway.wire, signal: controller.signal })
     const { client, address, binary, password } = runtime
     process.stdout.write(`NATIVE ${OPENCODE_VERSION} ${binary}\n`)
     const headers = {
@@ -312,6 +330,7 @@ async function main() {
           }
           throw new Error('Native event stream ended before completion')
         })()
+        gateway!.open()
         await Promise.all([consume, submit()])
         await client.waitForIdle(id, signal)
         if (productObserver && completedPdfBytes) {
@@ -321,6 +340,7 @@ async function main() {
         }
         return { maxEventBytes, completedPdfBytes, events, productError, productSawPdf }
       } finally {
+        await gateway!.finishTurn()
         clearTimeout(timer)
         local.abort()
         await reader.cancel().catch(() => undefined)

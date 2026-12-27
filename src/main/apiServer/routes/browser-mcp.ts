@@ -6,7 +6,7 @@ import BrowserServer from '@main/mcpServers/browser/server'
 import { browserLiveService } from '@main/services/BrowserLiveService'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types'
-import { isJSONRPCRequest, JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types'
+import { isInitializeRequest, isJSONRPCRequest, JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types'
 import type { Request, Response } from 'express'
 import express from 'express'
 
@@ -75,12 +75,12 @@ function cleanupExpiredContexts(): void {
 function createSessionEntry(contextId: string, context: BrowserContext): SessionEntry {
   const server = new BrowserServer()
   const pendingId = `pending:${randomUUID()}`
-  let initialized = false
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
     onsessioninitialized: (newSessionId) => {
-      if (entry.closed || contexts.get(contextId) !== context) return
-      initialized = true
+      if (entry.closed) return
+      if (sessions.get(pendingId) !== entry || contexts.get(contextId) !== context) return
+      clearTimeout(timer)
       sessions.delete(pendingId)
       sessions.set(newSessionId, entry)
       if (context.live) entry.unregisterLive = browserLiveService.register(contextId, server.liveController)
@@ -89,14 +89,15 @@ function createSessionEntry(contextId: string, context: BrowserContext): Session
   const entry: SessionEntry = { contextId, server, transport, closed: false }
 
   sessions.set(pendingId, entry)
-  setTimeout(() => {
-    if (initialized || !sessions.has(pendingId)) return
+  const timer = setTimeout(() => {
+    if (sessions.get(pendingId) !== entry) return
     sessions.delete(pendingId)
     closeSessionEntry(entry)
     void transport.close?.()
   }, SESSION_INIT_TIMEOUT_MS).unref()
 
   transport.onclose = () => {
+    clearTimeout(timer)
     sessions.delete(pendingId)
     if (transport.sessionId) sessions.delete(transport.sessionId)
     closeSessionEntry(entry)
@@ -120,9 +121,25 @@ router.all('/:contextId/mcp', async (req: Request, res: Response): Promise<void>
   const sessionId = req.headers['mcp-session-id'] as string | undefined
   let entry = sessionId ? sessions.get(sessionId) : undefined
 
-  if (!entry || entry.contextId !== contextId) {
+  if (sessionId && (sessionId.startsWith('pending:') || entry?.contextId !== contextId)) {
+    res.sendStatus(404)
+    return
+  }
+  if (!entry) {
+    if (req.method !== 'POST' || !isInitializeRequest(req.body)) {
+      res.sendStatus(400)
+      return
+    }
     entry = createSessionEntry(contextId, context)
-    await entry.server.mcpServer.connect(entry.transport)
+    try {
+      await entry.server.mcpServer.connect(entry.transport)
+      if (contexts.get(contextId) !== context) throw Error('Expired context')
+    } catch {
+      closeSessionEntry(entry)
+      await entry.transport.close().catch(() => {})
+      res.sendStatus(contexts.get(contextId) === context ? 500 : 401)
+      return
+    }
   }
 
   if (req.method === 'POST') {

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+import { invalidateScope } from '../accountScope'
+
 export type VisionOcrProviderBinding = {
   providerId: string
   authFingerprint: string
@@ -25,6 +27,12 @@ const PROVIDER_AUTH_KEYS = new Set([
 let accountGeneration = 0
 let authorizationGeneration = 0
 const scopes = new Map<() => void, RegisteredScope>()
+// Include text-only and plan runtimes before the first full provider sync.
+const initialAuth = new Map<string, string>()
+export function rememberRuntimeProvider(provider: Record<string, unknown>) {
+  if (!lastProviderAuth && typeof provider.id === 'string')
+    initialAuth.set(provider.id, computeVisionProviderAuthFingerprint(provider))
+}
 let lastProviderAuth: Map<string, string> | undefined
 
 export const getVisionOcrAccountGeneration = () => accountGeneration
@@ -51,24 +59,23 @@ export function computeVisionProviderAuthFingerprint(provider: Record<string, un
   return createHash('sha256').update(payload).digest('hex')
 }
 
-export function registerVisionOcrScope(
-  sessionId: string,
-  revoke: () => void,
-  binding?: VisionOcrProviderBinding
-) {
+export function registerVisionOcrScope(sessionId: string, revoke: () => void, binding?: VisionOcrProviderBinding) {
   scopes.set(revoke, { sessionId, revoke, binding })
   return () => scopes.delete(revoke)
 }
 
 export function invalidateVisionOcrSession(sessionId: string) {
   authorizationGeneration++
+  invalidateScope({ reason: 'root-revoked', sessionId })
   for (const [revoke, entry] of scopes) if (entry.sessionId === sessionId) revoke()
 }
 
 export function invalidateVisionOcrAccount() {
+  invalidateScope({ reason: 'provider-change' })
   accountGeneration++
   authorizationGeneration++
   lastProviderAuth = undefined
+  initialAuth.clear()
   for (const revoke of [...scopes.keys()]) revoke()
 }
 
@@ -87,9 +94,8 @@ function mapsEqual(a: Map<string, string>, b: Map<string, string>): boolean {
 function modelStillAllowsVision(provider: Record<string, unknown>, modelId: string): boolean {
   const models = provider.models
   if (!Array.isArray(models) || models.length === 0) return true
-  const matched = models.find(
-    (entry): entry is Record<string, unknown> =>
-      Boolean(entry && typeof entry === 'object' && (entry as Record<string, unknown>).id === modelId)
+  const matched = models.find((entry): entry is Record<string, unknown> =>
+    Boolean(entry && typeof entry === 'object' && (entry as Record<string, unknown>).id === modelId)
   )
   if (!matched) return false
   const modalities = (matched.capabilities as Record<string, unknown> | undefined)?.input_modalities
@@ -120,7 +126,7 @@ export function handleVisionOcrStoreAction(action: { type: string; payload?: unk
     const id = typeof provider?.id === 'string' ? provider.id : ''
     if (!provider || !id) return
     const nextFp = computeVisionProviderAuthFingerprint(provider)
-    const prevFp = lastProviderAuth?.get(id)
+    const prevFp = lastProviderAuth?.get(id) ?? initialAuth.get(id)
     if (prevFp !== undefined && prevFp !== nextFp) {
       invalidateVisionOcrAccount()
     } else if (lastProviderAuth) {
@@ -180,7 +186,9 @@ export function handleVisionOcrStoreAction(action: { type: string; payload?: unk
       if (nextAuth.get(entry.binding.providerId) !== entry.binding.authFingerprint) return true
       return !modelStillAllowsVision(updated, entry.binding.modelId)
     })
-    if (anyScopeMismatch) {
+    const runtimeChanged = [...initialAuth].some(([id, fingerprint]) => nextAuth.get(id) !== fingerprint)
+    initialAuth.clear()
+    if (runtimeChanged || anyScopeMismatch) {
       invalidateVisionOcrAccount()
     }
     lastProviderAuth = nextAuth

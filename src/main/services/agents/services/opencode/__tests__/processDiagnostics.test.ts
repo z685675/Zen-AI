@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn, execFile: mocks.execFile }))
 vi.mock('node:fs/promises', () => ({
+  realpath: async (value: string) => value,
   default: {
     access: mocks.access,
     readFile: mocks.read,
@@ -83,6 +84,7 @@ const config = () => ({
   plugins: ['-opencode.browser'],
   providers: {
     'zen-selected': {
+      package: '@opencode/ai/providers/openai-compatible',
       settings: {
         baseURL: 'http://localhost/v1',
         apiKey: 'opaque-api-secret'
@@ -90,7 +92,14 @@ const config = () => ({
       headers: { 'X-Custom': 'opaque-header-secret' }
     }
   },
-  mcp: { servers: { zen: { headers: { Authorization: 'Bearer opaque-mcp-secret' } } } },
+  mcp: {
+    servers: {
+      zen: {
+        url: 'http://127.0.0.1:1/v1/assistant/session/mcp',
+        headers: { Authorization: 'Bearer opaque-mcp-secret' }
+      }
+    }
+  },
   permissions: [{ action: '*', resource: '*', effect: 'deny' }]
 })
 
@@ -237,6 +246,9 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe'])
     expect(options.env.OPENCODE_DB.replaceAll('\\', '/')).toMatch(/\/owned\/OpenCodeV2\/.+\/data\/opencode\.db$/)
     expect(options.env.OPENCODE_PASSWORD).toMatch(/^[a-f0-9]{64}$/)
+    expect(JSON.stringify([args, options.env])).not.toMatch(
+      /opaque-(api|header|mcp)-secret|ZEN_FILE_CHANGES_(AUTH|TOKEN)/
+    )
     expect(options.env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe('1')
     expect(JSON.parse(options.env.OPENCODE_CONFIG_CONTENT)).toMatchObject({
       providers: { 'zen-selected': { settings: { baseURL: 'http://127.0.0.1:9876/v1' } } },
@@ -367,9 +379,11 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
       'turn-1',
       'mock'
     )
-    expect(mocks.gateway).toHaveBeenCalledWith('http://localhost/v1', expect.any(Function), 'mock', {
-      sessionId: 'managed',
-      modelId: 'mock'
+    expect(mocks.gateway.mock.calls[0][0]).toMatchObject({
+      binding: { baseURL: 'http://localhost/v1', apiKey: 'opaque-api-secret' },
+      record: expect.any(Function),
+      dailyModel: 'mock',
+      session: { sessionId: 'managed', modelId: 'mock' }
     })
     const product = vi.mocked(registerAssistantMcpContext).mock.calls.at(-1)![2]!
     expect(product.managedSearch).toEqual(config().providers['zen-selected'].settings)
@@ -682,7 +696,7 @@ describe('OpenCode operation-scoped lifecycle evidence', () => {
     const runtime = await start()
     const progress = vi.fn()
     runtime.setProgressListener(progress)
-    const transport = mocks.gateway.mock.calls[0][1]
+    const transport = mocks.gateway.mock.calls[0][0].record
     mocks.record.mockImplementation(() => {
       throw new Error('diagnostic unavailable')
     })

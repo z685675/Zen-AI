@@ -185,7 +185,7 @@ export function buildOpenCodeConfig(input: {
         type: 'remote' as const,
         url: `${apiBase}/v1/${route}/${encodeURIComponent(session.id)}${integrationId ? `/integrations/${encodeURIComponent(integrationId)}` : ''}/mcp`,
         headers: {
-          Authorization: `Bearer ${input.api.apiKey}`,
+          Authorization: 'Bearer zen-runtime-unbound',
           ...(route === 'desktop' && { [DESKTOP_CONTEXT_HEADER]: desktopContextKey(session.id) })
         } as Record<string, string>,
         oauth: false as const,
@@ -262,7 +262,16 @@ export function buildOpenCodeConfig(input: {
       '-opencode.tools.mcp-events',
       '-opencode.tools.mcp-resources'
     ] as Array<
-      string | { package: string; options: { mode: string; subagentConcurrency: number; subagentTurnLimit: number } }
+      | string
+      | {
+          package: string
+          options: {
+            mode: string
+            subagentConcurrency: number
+            subagentTurnLimit: number
+            fileBridge?: { url: string; token: string }
+          }
+        }
     >,
     permissions,
     agents: {
@@ -362,7 +371,7 @@ export function buildOpenCodeEnvironment(
   const env: NodeJS.ProcessEnv = {}
   for (const [name, value] of Object.entries(base)) {
     if (/^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|LANG|LC_.*|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)$/i.test(name))
-      env[name] = value
+      if (!(/_proxy$/i.test(name) && value?.includes('@'))) env[name] = value
   }
   // Include this stable directory even before background installation finishes.
   // Normalize PATH casing so Windows spawn cannot choose a stale duplicate.
@@ -405,7 +414,7 @@ export function buildOpenCodeEnvironment(
     npm_config_offline: 'true',
     npm_config_audit: 'false',
     npm_config_fund: 'false',
-    NO_PROXY: [base.NO_PROXY, base.no_proxy, '127.0.0.1,localhost,::1'].filter(Boolean).join(','),
+    NO_PROXY: [env.NO_PROXY, env.no_proxy, '127.0.0.1,localhost,::1'].filter(Boolean).join(','),
     OPENCODE_FILEWATCHER_DISABLE: '1',
     OPENCODE_PASSWORD: password,
     OPENCODE_CLIENT: 'zen-ai'

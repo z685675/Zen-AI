@@ -12,6 +12,7 @@ import { buildCurrentLocalTimeContext } from '@shared/localTimeContext'
 import { classifyRealtimeSearchIntent } from '@shared/searchIntent'
 import { app } from 'electron'
 
+import { registerLegacyRuntime } from '../../../../apiServer/middleware/runtimeAuth'
 import type { GetAgentSessionResponse } from '../..'
 import type {
   AgentServiceInterface,
@@ -151,6 +152,7 @@ class CodexService implements AgentServiceInterface {
     await syncSkillsToWorkspace(cwd)
 
     let invocationConfig
+    let unregister: (() => void) | undefined
     let assistantMcpContextId: string | undefined
     let browserMcpContextId: string | undefined
     try {
@@ -159,6 +161,7 @@ class CodexService implements AgentServiceInterface {
       let mcpServers = apiConfig ? buildCodexMcpServers(session.mcps, apiConfig) : undefined
 
       if (shouldInjectAssistantMcp && apiConfig) {
+        unregister = registerLegacyRuntime(session.id, 'codex')
         registerAssistantMcpContext(session.id, session.accessible_paths)
         assistantMcpContextId = session.id
         registerBrowserMcpContext(session.id)
@@ -197,6 +200,7 @@ class CodexService implements AgentServiceInterface {
         thinkingOptions
       })
     } catch (error) {
+      unregister?.()
       if (assistantMcpContextId) cleanupAssistantMcpContext(assistantMcpContextId)
       if (browserMcpContextId) cleanupBrowserMcpContext(browserMcpContextId)
       return failAgentStreamBeforeStart(aiStream, error instanceof Error ? error : new Error(String(error)))
@@ -212,6 +216,7 @@ class CodexService implements AgentServiceInterface {
         stream: aiStream,
         abortController,
         lastAgentSessionId,
+        unregister,
         assistantMcpContextId,
         browserMcpContextId
       }).catch((error) => {
@@ -293,6 +298,7 @@ class CodexService implements AgentServiceInterface {
     stream: CodexAgentStream
     abortController: AbortController
     lastAgentSessionId?: string
+    unregister?: () => void
     assistantMcpContextId?: string
     browserMcpContextId?: string
   }): Promise<void> {
@@ -396,6 +402,7 @@ class CodexService implements AgentServiceInterface {
         error: errorObj instanceof Error ? errorObj : new Error(String(errorObj))
       })
     } finally {
+      params.unregister?.()
       await preparedInput?.cleanup()
       if (params.assistantMcpContextId) cleanupAssistantMcpContext(params.assistantMcpContextId)
       if (params.browserMcpContextId) cleanupBrowserMcpContext(params.browserMcpContextId)

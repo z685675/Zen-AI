@@ -15,11 +15,16 @@ import { formatApiHost } from '@shared/utils/api'
 import { resolveModelTokenLimits } from '@shared/utils/modelTokenLimits'
 import type { GetAgentSessionResponse, Provider } from '@types'
 
+import { registerLegacyRuntime } from '../../../../apiServer/middleware/runtimeAuth'
+import { assertCurrent } from '../../../accountScope'
+import { captureScope } from '../../../accountScope'
 import type { DshRuntimeConfig } from '../../../dshPreview/runtime'
 import { SkillRepository } from '../../skills/SkillRepository'
+import { admitRoot, beginRoot } from '../../turnContext'
 import { confirmAssistantFileOverwrite } from '../opencode/fileApproval'
 import { createOpenCodeGateway } from '../opencode/gateway'
 import { getOpenCodeModeInstructions, OPENCODE_SYSTEM_INSTRUCTIONS } from '../opencode/instructions'
+import { createBinding } from '../opencode/runtimeSecrets'
 import { getAgentProtocolBridgeTarget, modelDeclaresAnthropicProtocol } from '../runtime/protocol'
 
 export function dshProviderConfig(
@@ -59,7 +64,8 @@ export async function prepareDshConfig(
   signal: AbortSignal,
   readNativeSkills: () => Promise<any> | undefined,
   effort?: string,
-  diagnosticId?: string
+  diagnosticId?: string,
+  root = admitRoot(session.id)
 ) {
   const workspace = session.accessible_paths[0]
   if (!workspace) throw new Error('No accessible workspace for the DeepSeek Harness preview')
@@ -70,9 +76,22 @@ export async function prepareDshConfig(
   await modelCapacityService.getSnapshot()
   const selected = dshProviderConfig(provider, modelId, session.id)
   const lastProgress = new Map<string, number>()
-  const gateway = await createOpenCodeGateway(
-    selected.baseURL,
-    (id, event, details) => {
+  const scope = await captureScope({
+    sessionId: session.id,
+    workspaceRoot: workspace,
+    serviceOrigin: selected.baseURL,
+    credential: selected.apiKey
+  })
+  const ctx = beginRoot(root, scope, signal)
+  const protocol =
+    selected.api === 'anthropic-messages'
+      ? 'anthropic'
+      : selected.api === 'openai-responses'
+        ? 'openai'
+        : 'openai-compatible'
+  const gateway = await createOpenCodeGateway({
+    binding: createBinding(selected.baseURL, protocol, modelId, scope, selected.apiKey, selected.headers ?? {}),
+    record: (id, event, details) => {
       if (['body-progress', 'tool-input-progress'].includes(event)) {
         const previous = lastProgress.get(event) || 0
         if (Date.now() - previous < 10000) return
@@ -80,10 +99,14 @@ export async function prepareDshConfig(
       }
       recordMainDiagnostic(id, 'transport', event, { ...details, runtime: 'dsh' })
     },
-    isZenManagedApiHost(selected.baseURL) ? modelId : undefined
-  )
-  gateway.setOperation(diagnosticId)
+    dailyModel: isZenManagedApiHost(selected.baseURL) ? modelId : undefined
+  })
+  let unregister: (() => void) | undefined
   try {
+    assertCurrent(scope)
+    gateway.setOperation(diagnosticId)
+    gateway.beginTurn(ctx)
+    unregister = registerLegacyRuntime(session.id, 'dsh')
     const skillRoots = [path.join(workspace, '.agents', 'skills')]
     const skills = await SkillRepository.getInstance().list()
     // DSH scans roots containing skill bundles, while Zen stores enabled skills
@@ -157,7 +180,8 @@ export async function prepareDshConfig(
       provider: {
         ...selected,
         baseURL: gateway.baseURL,
-        headers: { ...selected.headers, 'x-zen-runtime-token': gateway.token }
+        apiKey: 'zen-runtime-unbound',
+        headers: { 'x-zen-runtime-token': gateway.token }
       },
       additionalRoots: session.accessible_paths.slice(1),
       skillRoots,
@@ -176,18 +200,22 @@ export async function prepareDshConfig(
         .join('\n\n'),
       ...(effort && ['minimal', 'low', 'medium', 'high', 'max', 'xhigh'].includes(effort) ? { effort } : {})
     }
+    assertCurrent(scope)
+    signal.throwIfAborted()
     return {
       config,
       finishTurn: () => gateway.finishTurn(),
       dispose: () => {
+        unregister?.()
         cleanupAssistantMcpContext(session.id)
         cleanupBrowserMcpContext(session.id)
         gateway.stop()
       }
     }
   } catch (error) {
-    cleanupAssistantMcpContext(session.id)
-    cleanupBrowserMcpContext(session.id)
+    unregister?.()
+    if (unregister) cleanupAssistantMcpContext(session.id)
+    if (unregister) cleanupBrowserMcpContext(session.id)
     gateway.stop()
     throw error
   }

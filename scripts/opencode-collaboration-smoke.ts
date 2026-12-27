@@ -18,11 +18,11 @@ import {
   AssistantFileChangeStore,
   AssistantFileChangeTurn
 } from '../src/main/services/agents/services/opencode/fileChanges'
-import { createOpenCodeGateway } from '../src/main/services/agents/services/opencode/gateway'
 import { getOpenCodeSharedInstructions } from '../src/main/services/agents/services/opencode/instructions'
 import { type SubagentJob, subagentJob } from '../src/main/services/agents/services/opencode/protocol'
 import { answerOpenCodeQuestion, questionCall } from '../src/main/services/agents/services/opencode/questions'
 import { OpenCodeSubagents } from '../src/main/services/agents/services/opencode/subagents'
+import { smokeGateway } from './opencode-smoke-support'
 import { executionTerminal, smokeArguments, smokePrompt, startSmokeRuntime } from './opencode-smoke-support'
 
 const answer = 'Synthetic result returned.'
@@ -66,7 +66,7 @@ async function main() {
   let externalCalls = 0
   let foreignChild = ''
   let runtime: Awaited<ReturnType<typeof startSmokeRuntime>> | undefined
-  let gateway: Awaited<ReturnType<typeof createOpenCodeGateway>> | undefined
+  let gateway: Awaited<ReturnType<typeof smokeGateway>> | undefined
   const provider = createServer(async (req, res) => {
     try {
       if (req.method === 'GET' && req.url?.endsWith('/mcp')) {
@@ -76,7 +76,14 @@ async function main() {
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(Buffer.from(chunk))
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}
-      assert.equal(req.headers.authorization, 'Bearer synthetic-placeholder')
+      assert.equal(
+        req.headers.authorization,
+        req.url?.endsWith('/mcp')
+          ? 'Bearer fixture-integration'
+          : req.url?.endsWith('/file-changes')
+            ? 'Bearer synthetic-local-secret'
+            : 'Bearer synthetic-placeholder'
+      )
       if (req.url?.endsWith('/file-changes')) {
         assert.equal(req.headers['x-zen-file-change-token'], 'synthetic-local-secret')
         if (body.action === 'begin') {
@@ -202,26 +209,22 @@ async function main() {
       } as Parameters<typeof buildOpenCodeConfig>[0]['provider'],
       modelId,
       skillPaths: [],
-      api: { host: '127.0.0.1', port, apiKey: 'synthetic-placeholder' },
+      api: { host: '127.0.0.1', port, apiKey: 'fixture-application-secret' },
       integrationIds: [mcpId]
     })
     config.mcp!.servers = { [alias]: config.mcp!.servers[alias] }
-    const configuredProvider = config.providers['zen-selected']
-    gateway = await createOpenCodeGateway(configuredProvider.settings.baseURL, () => {})
-    configuredProvider.settings.baseURL = gateway.baseURL
-    configuredProvider.headers['x-zen-runtime-token'] = gateway.token
+    gateway = await smokeGateway(config, signal)
     runtime = await startSmokeRuntime({
       root,
       workspace,
       resources,
-      config,
+      config: gateway.wire,
       signal,
       subagentConcurrency: 2,
       subagentTurnLimit: 2,
-      environment: {
-        ZEN_FILE_CHANGES_URL: 'http://127.0.0.1:' + port + '/v1/assistant/synthetic/file-changes',
-        ZEN_FILE_CHANGES_AUTH: 'Bearer synthetic-placeholder',
-        ZEN_FILE_CHANGES_TOKEN: 'synthetic-local-secret'
+      fileBridge: {
+        url: 'http://127.0.0.1:' + port + '/v1/assistant/synthetic/file-changes',
+        token: 'synthetic-local-secret'
       }
     })
     const { client } = runtime
@@ -257,6 +260,7 @@ async function main() {
       let didRelease = false
       try {
         await stream.next()
+        gateway!.open()
         await smokePrompt(client, id, text, signal)
         for await (const event of stream) {
           const job = subagentJob(event)
@@ -346,6 +350,7 @@ async function main() {
         }
         throw new Error('Native collaboration event stream closed before completion')
       } finally {
+        await gateway!.finishTurn()
         tree.close()
         local.abort()
         await stream.return(undefined).catch(() => undefined)

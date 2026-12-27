@@ -42,6 +42,8 @@ describe('ReduxService', () => {
     vi.clearAllMocks()
     contents = createContents()
     reduxService.bindWindow({ webContents: contents } as unknown as Electron.BrowserWindow)
+    // Window replacement can itself revoke credentials before the action under test.
+    mocks.remove.mockClear()
   })
 
   it('clears the API server provider cache for provider mutations dispatched by the main process', async () => {
@@ -73,6 +75,7 @@ describe('ReduxService', () => {
     contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
     await expect(reduxService.waitUntilReady()).resolves.toBeUndefined()
     contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(mocks.remove).toHaveBeenCalledWith('api-server:providers')
     const ready = vi.fn()
     const reinstated = reduxService.waitUntilReady().then(ready)
 

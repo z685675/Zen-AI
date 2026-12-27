@@ -21,11 +21,13 @@ import type { TextStreamPart } from 'ai'
 import { and, desc, eq, not } from 'drizzle-orm'
 import { t } from 'i18next'
 
+import { assertCurrent } from '../../accountScope'
 import { assertDshPreviewUnlocked } from '../../dshPreview/access'
 import { BaseService } from '../BaseService'
 import { sessionMessagesTable, sessionsTable } from '../database/schema'
 import { agentMessageRepository } from '../database/sessionMessageRepository'
 import type { AgentStream, AgentStreamEvent } from '../interfaces/AgentStreamInterface'
+import { admitRoot } from '../turnContext'
 import { broadcastAgentActionRequired } from './agentIpc'
 import {
   type AutomationMirrorContext,
@@ -360,6 +362,7 @@ export class SessionMessageService extends BaseService {
     abortController.signal.throwIfAborted()
     if (session.agent_id === DEFAULT_DSH_AGENT_ID) assertDshPreviewUnlocked()
     assertAssistantExecutionAllowed(session.agent_id)
+    const turn = admitRoot(session.id)
     const release = acquireSessionActivity(session.id, 'run', getAgentTaskLimit(configManager.getEnableDeveloperMode()))
     try {
       session = await prepareAutomationSession(session)
@@ -384,6 +387,7 @@ export class SessionMessageService extends BaseService {
             }
             session = profile ? applyAutomationProfile(resolved, profile) : resolved
             const database = await this.getDatabase()
+            assertCurrent(turn.stamp)
             await database
               .update(sessionsTable)
               .set({
@@ -398,8 +402,9 @@ export class SessionMessageService extends BaseService {
         }
         if (!session.model) throw new Error(t('model_setup.no_matching_model'))
       }
+      assertCurrent(turn.stamp)
       await options?.onAdmitted?.(session.model)
-      const result = await this.startSessionMessageStream(session, messageData, abortController, options)
+      const result = await this.startSessionMessageStream(session, messageData, abortController, turn, options)
       void result.completion.then(release, release)
       return result
     } catch (error) {
@@ -412,8 +417,10 @@ export class SessionMessageService extends BaseService {
     session: GetAgentSessionResponse,
     req: CreateSessionMessageRequest,
     abortController: AbortController,
+    turn: ReturnType<typeof admitRoot>,
     options?: CreateMessageOptions
   ): Promise<SessionStreamResult> {
+    assertCurrent(turn.stamp)
     const startedAt = Date.now()
     const startedClock = performance.now()
     const diagnosticId = options?.diagnosticId ?? `agent-${randomUUID()}`
@@ -482,6 +489,7 @@ export class SessionMessageService extends BaseService {
         activeRuntimeAbortController,
         agentSessionId,
         {
+          turn,
           effort: requestEffort,
           diagnosticId,
           thinking: req.thinking,
@@ -774,6 +782,7 @@ export class SessionMessageService extends BaseService {
             activeRuntimeAbortController,
             undefined,
             {
+              turn,
               effort: requestEffort,
               thinking: req.thinking,
               diagnosticId,
@@ -831,6 +840,7 @@ export class SessionMessageService extends BaseService {
             activeRuntimeAbortController,
             undefined,
             {
+              turn,
               effort: requestEffort,
               thinking: req.thinking,
               diagnosticId,
@@ -898,6 +908,7 @@ export class SessionMessageService extends BaseService {
             activeRuntimeAbortController,
             undefined,
             {
+              turn,
               effort: requestEffort,
               thinking: req.thinking,
               diagnosticId,
@@ -1294,6 +1305,7 @@ export class SessionMessageService extends BaseService {
             eventQueue = eventQueue
               .then(async () => {
                 if (finished || agentStream !== attachedStream) return
+                if (session.agent_id === DEFAULT_OPENCODE_AGENT_ID && event.type === 'chunk') assertCurrent(turn.stamp)
                 await handleRuntimeEvent(event)
               })
               .catch((error) => {

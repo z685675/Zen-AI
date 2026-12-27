@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+const providers = { 'zen-selected': { settings: { baseURL: 'http://127.0.0.1/v1' }, headers: {} } }
 const mocks = vi.hoisted(() => ({
   rename: vi.fn(),
   mkdir: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock('@main/apiServer/routes/browser-mcp', () => ({
   touchBrowserMcpContext: mocks.browser
 }))
 vi.mock('node:fs/promises', () => ({
+  realpath: async (value: string) => value,
   default: {
     lstat: vi.fn(async () => {
       throw Object.assign(new Error('missing'), { code: 'ENOENT' })
@@ -70,7 +72,7 @@ describe('OpenCode owned process leases', () => {
     const mod = await import('../process')
     const start = vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
     mocks.browser.mockReturnValue(false)
-    const config = { default_agent: 'zen-lightweight' }
+    const config = { providers, default_agent: 'zen-lightweight' }
     const runtime = await mod.getOpenCodeProcess('wechat', '/workspace', config, [], new AbortController().signal)
     runtime.release()
     expect(await mod.getOpenCodeProcess('wechat', '/workspace', config, [], new AbortController().signal)).toBe(runtime)
@@ -82,7 +84,13 @@ describe('OpenCode owned process leases', () => {
   it('awaits termination when the same session configuration changes', async () => {
     const mod = await import('../process')
     const start = vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
-    const runtime = await mod.getOpenCodeProcess('wechat', '/workspace', {}, [], new AbortController().signal)
+    const runtime = await mod.getOpenCodeProcess(
+      'wechat',
+      '/workspace',
+      { providers },
+      [],
+      new AbortController().signal
+    )
     runtime.release()
     let finish!: () => void
     vi.spyOn(runtime, 'stopAndWait').mockImplementation(
@@ -94,11 +102,17 @@ describe('OpenCode owned process leases', () => {
           }
         })
     )
-    const next = mod.getOpenCodeProcess('wechat', '/workspace', { model: 'new' }, [], new AbortController().signal)
-    expect(start).toHaveBeenCalledOnce()
-    await expect(mod.getOpenCodeProcess('wechat', '/workspace', {}, [], new AbortController().signal)).rejects.toThrow(
-      'active task'
+    const next = mod.getOpenCodeProcess(
+      'wechat',
+      '/workspace',
+      { providers, model: 'new' },
+      [],
+      new AbortController().signal
     )
+    expect(start).toHaveBeenCalledOnce()
+    await expect(
+      mod.getOpenCodeProcess('wechat', '/workspace', { providers }, [], new AbortController().signal)
+    ).rejects.toThrow('active task')
     finish()
     const replacement = await next
     expect(replacement).not.toBe(runtime)
@@ -111,13 +125,19 @@ describe('OpenCode owned process leases', () => {
     await expect(
       mod.withOpenCodeSkillMutation(async () => {
         await expect(
-          mod.getOpenCodeProcess('mutation', '/workspace', {}, [], new AbortController().signal)
+          mod.getOpenCodeProcess('mutation', '/workspace', { providers }, [], new AbortController().signal)
         ).rejects.toThrow('being updated')
         throw new Error('update failed')
       })
     ).rejects.toThrow('update failed')
     expect(start).not.toHaveBeenCalled()
-    const runtime = await mod.getOpenCodeProcess('mutation', '/workspace', {}, [], new AbortController().signal)
+    const runtime = await mod.getOpenCodeProcess(
+      'mutation',
+      '/workspace',
+      { providers },
+      [],
+      new AbortController().signal
+    )
     await expect(mod.withOpenCodeSkillMutation(async () => undefined)).rejects.toThrow('Stop active')
     runtime.release()
     runtime.stop()
@@ -125,14 +145,26 @@ describe('OpenCode owned process leases', () => {
   it('does not interrupt active work on skill changes and refreshes on the next explicit turn', async () => {
     const mod = await import('../process')
     const start = vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
-    const first = await mod.getOpenCodeProcess('skills-session', '/workspace', {}, [], new AbortController().signal)
+    const first = await mod.getOpenCodeProcess(
+      'skills-session',
+      '/workspace',
+      { providers },
+      [],
+      new AbortController().signal
+    )
     expect(mod.hasActiveOpenCodeTask()).toBe(true)
     await mod.withOpenCodeSkillMutation(async () => mod.invalidateOpenCodeSkillInventory(), 'add-only')
     expect(first.active).toBe(true)
     expect(first.skillsStale).toBe(true)
     first.release()
     expect(mod.hasActiveOpenCodeTask()).toBe(false)
-    const second = await mod.getOpenCodeProcess('skills-session', '/workspace', {}, [], new AbortController().signal)
+    const second = await mod.getOpenCodeProcess(
+      'skills-session',
+      '/workspace',
+      { providers },
+      [],
+      new AbortController().signal
+    )
     expect(second).not.toBe(first)
     expect(start).toHaveBeenCalledTimes(2)
     second.release()
@@ -143,7 +175,13 @@ describe('OpenCode owned process leases', () => {
   it('will not copy history from a running task', async () => {
     const mod = await import('../process')
     vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
-    const runtime = await mod.getOpenCodeProcess('source', '/workspace', {}, [], new AbortController().signal)
+    const runtime = await mod.getOpenCodeProcess(
+      'source',
+      '/workspace',
+      { providers },
+      [],
+      new AbortController().signal
+    )
     await expect(mod.copyOpenCodeHistory('source', 'target')).rejects.toThrow('Stop')
     expect(mocks.cp).not.toHaveBeenCalled()
     runtime.release()
@@ -152,7 +190,13 @@ describe('OpenCode owned process leases', () => {
   it('waits for the source process to exit before copying durable data and does not overwrite a target', async () => {
     const mod = await import('../process')
     vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
-    const runtime = await mod.getOpenCodeProcess('source', '/workspace', {}, [], new AbortController().signal)
+    const runtime = await mod.getOpenCodeProcess(
+      'source',
+      '/workspace',
+      { providers },
+      [],
+      new AbortController().signal
+    )
     runtime.release()
     const stop = vi.spyOn(runtime, 'stopAndWait').mockImplementation(async () => {
       runtime.stop()
@@ -175,16 +219,16 @@ describe('OpenCode owned process leases', () => {
     const runtime = await mod.getOpenCodeProcess(
       'session',
       '/workspace',
-      {},
+      { providers },
       [],
       new AbortController().signal,
       onStarting
     )
-    await expect(mod.getOpenCodeProcess('session', '/workspace', {}, [], new AbortController().signal)).rejects.toThrow(
-      'active task'
-    )
     await expect(
-      mod.getOpenCodeProcess('session', '/workspace', {}, [], new AbortController().signal)
+      mod.getOpenCodeProcess('session', '/workspace', { providers }, [], new AbortController().signal)
+    ).rejects.toThrow('active task')
+    await expect(
+      mod.getOpenCodeProcess('session', '/workspace', { providers }, [], new AbortController().signal)
     ).rejects.toMatchObject({
       name: 'OpenCodeSessionBusyError',
       zenFailureStage: 'runtime-startup',
@@ -192,7 +236,7 @@ describe('OpenCode owned process leases', () => {
     })
     runtime.release()
     expect(
-      await mod.getOpenCodeProcess('session', '/workspace', {}, [], new AbortController().signal, onStarting)
+      await mod.getOpenCodeProcess('session', '/workspace', { providers }, [], new AbortController().signal, onStarting)
     ).toBe(runtime)
     expect(onStarting).toHaveBeenCalledOnce()
     runtime.release()
@@ -203,7 +247,9 @@ describe('OpenCode owned process leases', () => {
     const start = vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
     const controller = new AbortController()
     controller.abort('cancelled')
-    await expect(mod.getOpenCodeProcess('session', '/workspace', {}, [], controller.signal)).rejects.toBe('cancelled')
+    await expect(mod.getOpenCodeProcess('session', '/workspace', { providers }, [], controller.signal)).rejects.toBe(
+      'cancelled'
+    )
     expect(start).not.toHaveBeenCalled()
   })
   it('restarts for changed model/key configuration without deleting history', async () => {
@@ -212,7 +258,7 @@ describe('OpenCode owned process leases', () => {
     const old = await mod.getOpenCodeProcess(
       'session',
       '/workspace',
-      { model: 'one' },
+      { providers, model: 'one' },
       [],
       new AbortController().signal
     )
@@ -220,7 +266,7 @@ describe('OpenCode owned process leases', () => {
     const next = await mod.getOpenCodeProcess(
       'session',
       '/workspace',
-      { model: 'two' },
+      { providers, model: 'two' },
       [],
       new AbortController().signal
     )
@@ -232,7 +278,13 @@ describe('OpenCode owned process leases', () => {
   it('does not clear an active native conversation', async () => {
     const mod = await import('../process')
     vi.spyOn(mod.OpenCodeProcess.prototype, 'start').mockResolvedValue()
-    const runtime = await mod.getOpenCodeProcess('session', '/workspace', {}, [], new AbortController().signal)
+    const runtime = await mod.getOpenCodeProcess(
+      'session',
+      '/workspace',
+      { providers },
+      [],
+      new AbortController().signal
+    )
     await expect(mod.archiveOpenCodeSession('session')).rejects.toThrow('Stop')
     expect(mocks.rename).not.toHaveBeenCalled()
     runtime.release()
@@ -259,9 +311,9 @@ describe('OpenCode owned process leases', () => {
       })
     })
     await ready
-    await expect(mod.getOpenCodeProcess('session', '/workspace', {}, [], new AbortController().signal)).rejects.toThrow(
-      'active task'
-    )
+    await expect(
+      mod.getOpenCodeProcess('session', '/workspace', { providers }, [], new AbortController().signal)
+    ).rejects.toThrow('active task')
     finish()
     await reset
   })

@@ -97,6 +97,10 @@ export function shouldShowModelDailyQuotaNotice(result: ModelDailyTurnResult): b
  * it atomically with the FIRST formal model request. Never persist/log it.
  * API must be upgraded before the client; there is no preflight fallback.
  */
+export type PermitReceipt =
+  | { state: 'settled'; result: ModelDailyTurnResult }
+  | { state: 'pending'; last?: ModelDailyTurnResult }
+  | { state: 'unknown'; reason: 'transport' | 'invalid' | 'deadline' }
 export class ModelDailyQuotaTurn {
   private permit?: string
   private authorization?: string
@@ -194,48 +198,47 @@ export class ModelDailyQuotaTurn {
     this.authorization = undefined
   }
 
-  private closePermit(permit: string, authorization: string): Promise<ModelDailyTurnResult | undefined> {
-    return (async () => {
-      try {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const response = await this.request({ model: this.model, permit, close: true }, authorization, 1500)
-          if (!response.ok) {
-            await response.body?.cancel().catch(() => {})
-            return undefined
-          }
-          const payload = JSON.parse((await this.refusal(response)).body) as { success?: unknown; data?: unknown }
-          const result = payload.success === true ? parseModelDailyTurnResult(payload.data) : undefined
-          if (!result || result.model !== this.model) return undefined
-          if (!result.pending) return result
-          // Response bytes can arrive just before the relay's final settlement.
-          if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150))
+  private async closeDetailed(permit: string, authorization: string): Promise<PermitReceipt> {
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const response = await this.request({ model: this.model, permit, close: true }, authorization, 1500)
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {})
+          return { state: 'unknown', reason: 'transport' }
         }
-      } catch {
-        /* Advisory/cleanup outages never invalidate a model result. */
+        const payload = JSON.parse((await this.refusal(response)).body)
+        const result = payload?.success === true ? parseModelDailyTurnResult(payload.data) : undefined
+        if (!result || result.model !== this.model) return { state: 'unknown', reason: 'invalid' }
+        if (!result.pending) return { state: 'settled', result }
+        if (attempt === 2) return { state: 'pending', last: result }
+        await new Promise((resolve) => setTimeout(resolve, 150))
       }
-      return undefined
-    })()
+    } catch {
+      /* best effort cleanup */
+    }
+    return { state: 'unknown', reason: 'transport' }
   }
 
-  /** Detach the current permit so a new turn gets a fresh permit while an in-flight
-   * request (e.g. background compaction) can finish and close the old permit afterwards. */
-  detachForDeferredClose(): (() => Promise<ModelDailyTurnResult | undefined>) | undefined {
+  private async closePermit(permit: string, authorization: string) {
+    const receipt = await this.closeDetailed(permit, authorization)
+    return receipt.state === 'settled' ? receipt.result : undefined
+  }
+
+  detachReceipt() {
     const permit = this.permit
     const authorization = this.authorization
-    if (!permit || !authorization) return undefined
-    const heartbeat = this.heartbeat
-    this.heartbeat = undefined
-    this.permit = undefined
-    this.authorization = undefined
+    if (!permit || !authorization) return
+    this.invalidate(permit)
     this.finishing = undefined
+    let closing: Promise<PermitReceipt> | undefined
+    return () => (closing ??= this.closeDetailed(permit, authorization))
+  }
+
+  detachForDeferredClose(): (() => Promise<ModelDailyTurnResult | undefined>) | undefined {
+    const close = this.detachReceipt()
+    if (!close) return
     let closing: Promise<ModelDailyTurnResult | undefined> | undefined
-    return () => {
-      if (!closing) {
-        clearInterval(heartbeat)
-        closing = this.closePermit(permit, authorization)
-      }
-      return closing
-    }
+    return () => (closing ??= close().then((receipt) => (receipt.state === 'settled' ? receipt.result : undefined)))
   }
 
   finish(): Promise<ModelDailyTurnResult | undefined> {

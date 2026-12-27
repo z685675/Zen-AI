@@ -65,7 +65,7 @@ describe('OpenCode isolated model config', () => {
       url: 'http://127.0.0.1:3000/v1/desktop/session-new/mcp',
       codemode: false,
       headers: {
-        Authorization: 'Bearer mcp-placeholder',
+        Authorization: 'Bearer zen-runtime-unbound',
         'X-Zen-Desktop-Context': expect.stringMatching(/^[\da-f]{64}$/)
       }
     })
@@ -510,12 +510,14 @@ describe('OpenCode isolated model config', () => {
         OPENCODE_CONFIG_CONTENT: 'private',
         NODE_OPTIONS: 'unsafe',
         AWS_SECRET_ACCESS_KEY: 'private',
+        ALL_PROXY: 'http://dummy:password@proxy:8000',
         HTTPS_PROXY: 'http://proxy:8080'
       },
       path.resolve('isolated'),
       'owned-password'
     )
     expect(env.PATH).toBe('approved')
+    expect(env.ALL_PROXY).toBeUndefined()
     expect(env.HTTPS_PROXY).toBe('http://proxy:8080')
     expect(env.OPENAI_API_KEY).toBeUndefined()
     expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined()

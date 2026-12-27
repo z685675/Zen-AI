@@ -9,7 +9,7 @@ import type { AssistantProductOptions } from '@main/mcpServers/assistantProductT
 import type { AssistantFileChangeTurn } from '@main/services/agents/services/opencode/fileChanges'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types'
-import { isJSONRPCRequest, JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types'
+import { isInitializeRequest, isJSONRPCRequest, JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types'
 import type { Request, Response } from 'express'
 import express from 'express'
 
@@ -93,11 +93,11 @@ async function createSessionEntry(
       )
     : new AssistantServer(context.allowedRoots, context.product).mcpServer
   const pendingId = `pending:${randomUUID()}`
-  let initialized = false
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
     onsessioninitialized: (newSessionId) => {
-      initialized = true
+      if (sessions.get(pendingId) !== entry || contexts.get(contextId) !== context) return
+      clearTimeout(timer)
       sessions.delete(pendingId)
       sessions.set(newSessionId, entry)
     }
@@ -105,14 +105,15 @@ async function createSessionEntry(
   const entry: SessionEntry = { contextId, server, transport, integrationId }
 
   sessions.set(pendingId, entry)
-  setTimeout(() => {
-    if (initialized || !sessions.has(pendingId)) return
+  const timer = setTimeout(() => {
+    if (sessions.get(pendingId) !== entry) return
     sessions.delete(pendingId)
     void transport.close?.()
     void server.close()
-  }, SESSION_INIT_TIMEOUT_MS)
+  }, SESSION_INIT_TIMEOUT_MS).unref()
 
   transport.onclose = () => {
+    clearTimeout(timer)
     sessions.delete(pendingId)
     if (transport.sessionId) sessions.delete(transport.sessionId)
   }
@@ -149,6 +150,8 @@ router.post('/:contextId/file-changes', async (req, res) => {
     try {
       for (const file of new Set<string>(files))
         await authorizeNativeFileChange(file, context.allowedRoots, product.approveOverwrite, product.signal)
+      if (contexts.get(req.params.contextId) !== context || tracker?.current() !== turn || product.signal.aborted)
+        throw Error('Expired turn')
       await turn.begin(callId, files)
     } catch {
       res.sendStatus(403)
@@ -170,13 +173,7 @@ router.all(
     const contextId = req.params.contextId
     const integrationId = req.params.integrationId
     const context = contexts.get(contextId)
-    if (
-      !context ||
-      (integrationId &&
-        (!context.integrationIds.has(integrationId) ||
-          !context.fileChanges?.token ||
-          req.get('x-zen-assistant-bridge-token') !== context.fileChanges.token))
-    ) {
+    if (!context || (integrationId && !context.integrationIds.has(integrationId))) {
       res.status(404).json({ error: 'Assistant MCP context not found or expired' })
       return
     }
@@ -185,13 +182,27 @@ router.all(
     const sessionId = req.headers['mcp-session-id'] as string | undefined
     let entry = sessionId ? sessions.get(sessionId) : undefined
 
-    if (sessionId && (entry?.contextId !== contextId || entry.integrationId !== integrationId)) {
+    if (
+      sessionId &&
+      (sessionId.startsWith('pending:') || entry?.contextId !== contextId || entry.integrationId !== integrationId)
+    ) {
       res.status(404).json({ error: 'Assistant MCP session not found' })
       return
     }
     if (!entry) {
+      if (req.method !== 'POST' || !isInitializeRequest(req.body)) {
+        res.sendStatus(400)
+        return
+      }
       entry = await createSessionEntry(contextId, context, integrationId)
-      await entry.server.connect(entry.transport)
+      try {
+        if (contexts.get(contextId) === context) await entry.server.connect(entry.transport)
+        if (contexts.get(contextId) !== context) throw Error('Expired context')
+      } catch {
+        await Promise.allSettled([entry.transport.close(), entry.server.close()])
+        res.sendStatus(contexts.get(contextId) === context ? 500 : 401)
+        return
+      }
     }
 
     if (req.method === 'POST') {

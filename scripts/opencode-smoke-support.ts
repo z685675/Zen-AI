@@ -8,21 +8,53 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 
+import { captureScope } from '../src/main/services/accountScope'
 import { OpenCodeClient, type OpenCodeEvent } from '../src/main/services/agents/services/opencode/client'
 import {
   buildOpenCodeEnvironment,
   OPENCODE_VERSION,
   type OpenCodeConfig
 } from '../src/main/services/agents/services/opencode/config'
+import type { TransportEvent } from '../src/main/services/agents/services/opencode/gateway'
 import {
   prepareOpenCodeOfflineConfig,
   registerOpenCodeCompletionGuard
 } from '../src/main/services/agents/services/opencode/offline'
+import { makeWireConfig, takeBinding } from '../src/main/services/agents/services/opencode/runtimeSecrets'
 import {
   assertNoHostOpenCodeConfig,
   verifyOpenCodeConfigSources
 } from '../src/main/services/agents/services/opencode/startup'
 import { newOpenCodeMessageId } from '../src/main/services/agents/services/opencode/turnInput'
+import { admitRoot, beginRoot } from '../src/main/services/agents/turnContext'
+
+export async function smokeGateway(
+  config: OpenCodeConfig,
+  signal: AbortSignal,
+  record: TransportEvent = () => {},
+  sessionId = 'fixture',
+  dailyModel?: string,
+  cache = false
+) {
+  const { createOpenCodeGateway } = await import('../src/main/services/agents/services/opencode/gateway')
+  const scope = await captureScope({ sessionId })
+  const binding = takeBinding(config, scope)
+  assert.equal(new URL(binding.baseURL).hostname, '127.0.0.1')
+  const gateway = await createOpenCodeGateway({
+    binding,
+    record,
+    dailyModel,
+    approvedModels: Object.keys(config.providers['zen-selected'].models),
+    session: cache ? { sessionId, modelId: binding.model } : undefined
+  })
+  const wire = makeWireConfig(config, gateway, {
+    bearer: (p) => 'fixture-' + (typeof p === 'string' ? p : 'integration'),
+    revoke: () => {}
+  })
+  assert(!binding.apiKey || !JSON.stringify(wire).includes(binding.apiKey))
+  assert(!JSON.stringify(wire).includes('fixture-application-secret'))
+  return { ...gateway, wire, open: () => gateway.beginTurn(beginRoot(admitRoot(sessionId), scope, signal)) }
+}
 
 export function smokeArguments() {
   const args = process.argv.slice(2).filter((arg) => arg !== '--')
@@ -60,6 +92,7 @@ export async function startSmokeRuntime(options: {
   resources?: string
   config: OpenCodeConfig
   signal: AbortSignal
+  fileBridge?: { url: string; token: string }
   environment?: NodeJS.ProcessEnv
   toolBinDir?: string
   temporaryDirectory?: string
@@ -75,6 +108,7 @@ export async function startSmokeRuntime(options: {
     resources ? path.join(resources, 'opencode-runtime') : path.resolve(__dirname, '../resources/opencode-runtime')
   )
   registerOpenCodeCompletionGuard(config, plugin, {
+    ...(options.fileBridge ? { fileBridge: options.fileBridge } : {}),
     subagentConcurrency: options.subagentConcurrency ?? 2,
     subagentTurnLimit: options.subagentTurnLimit ?? 16
   })

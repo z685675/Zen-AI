@@ -16,11 +16,11 @@ import {
   OPENCODE_PROVIDER_ID,
   OPENCODE_VERSION
 } from '../src/main/services/agents/services/opencode/config'
-import { createOpenCodeGateway } from '../src/main/services/agents/services/opencode/gateway'
 import { prepareOpenCodeInput } from '../src/main/services/agents/services/opencode/inputMaterial'
 import { LOOP_SUMMARY_AGENT, OpenCodeLoopRecovery } from '../src/main/services/agents/services/opencode/loopRecovery'
 import { newOpenCodeMessageId } from '../src/main/services/agents/services/opencode/turnInput'
 import { getOpenCodeTempDirectory } from '../src/main/services/agents/services/opencode/workspace'
+import { smokeGateway } from './opencode-smoke-support'
 import {
   executionTerminal,
   observeTurn,
@@ -118,7 +118,9 @@ async function main() {
   const mcpPaths = new Set<string>()
   const mcpCalls: string[] = []
   const writeEvents: Array<{ action: 'begin' | 'finish'; callId: string; files?: string[] }> = []
+  const cancelStarted = Promise.withResolvers<void>()
   const settlements: string[] = []
+  const ledger = new Map<string, number>()
   const mockErrors: unknown[] = []
   let pdfHits = 0
   let allowOverwrite = false
@@ -128,7 +130,7 @@ async function main() {
   let permissionProbe: { tool: string; args: unknown } | undefined
   let material: { path: string; count: number; limit: number } | undefined
   let port = 0
-  let gateway: Awaited<ReturnType<typeof createOpenCodeGateway>> | undefined
+  let gateway: Awaited<ReturnType<typeof smokeGateway>> | undefined
   let runtime: Awaited<ReturnType<typeof startSmokeRuntime>> | undefined
   const mock = createServer(async (req, res) => {
     try {
@@ -148,7 +150,7 @@ async function main() {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
       const mcp = /^\/v1\/(assistant|browser)\/[^/]+\/mcp$/.exec(req.url ?? '')?.[1]
       if (mcp) {
-        assert.equal(req.headers.authorization, 'Bearer local-placeholder')
+        assert.equal(req.headers.authorization, 'Bearer fixture-' + mcp)
         if (payload.id === undefined) {
           res.writeHead(202).end()
           return
@@ -198,7 +200,7 @@ async function main() {
         return
       }
       if (req.url === '/file-changes') {
-        assert.equal(req.headers.authorization, 'local-file-auth')
+        assert.equal(req.headers.authorization, 'Bearer local-file-token')
         assert.equal(req.headers['x-zen-file-change-token'], 'local-file-token')
         writeEvents.push(payload)
         if (payload.action === 'begin') {
@@ -221,6 +223,12 @@ async function main() {
       if (req.url === '/api/usage/token/model-daily/turn/state') {
         assert.equal(req.headers.authorization, 'Bearer local-placeholder')
         assert.equal(payload.close, true)
+        assert(
+          requestAudits.some((a) => a.permit === payload.permit),
+          'Unowned permit'
+        )
+        assert(!ledger.has(payload.permit), 'Duplicate posting')
+        ledger.set(payload.permit, 20)
         settlements.push(payload.permit)
         json({
           success: true,
@@ -228,7 +236,7 @@ async function main() {
             model: payload.model,
             date: '2026-11-30',
             current_date: '2026-11-30',
-            used: 2020,
+            used: 2000 + ledger.get(payload.permit)!,
             limit: 100000,
             exhausted: false,
             extra_allowed: false,
@@ -255,6 +263,7 @@ async function main() {
         originator: req.headers.originator as string | undefined
       })
       if (input?.includes('WAIT_FOR_CANCEL')) {
+        cancelStarted.resolve()
         res.writeHead(200, { 'Content-Type': 'text/event-stream' }).flushHeaders()
         return
       }
@@ -408,7 +417,7 @@ async function main() {
       effort: mode === '--reasoning' ? 'high' : undefined,
       skillPaths: [explicitSkill, projectSkill],
       inputDirectory,
-      api: { host: '127.0.0.1', port, apiKey: 'local-placeholder' }
+      api: { host: '127.0.0.1', port, apiKey: 'fixture-application-secret' }
     })
     const provider = config.providers[OPENCODE_PROVIDER_ID]
     if (mode === '--completion-guard')
@@ -417,27 +426,24 @@ async function main() {
         options: { mode: 'build', subagentConcurrency: 2, subagentTurnLimit: 16 }
       })
     provider.models[modelId + '-2'] = { ...provider.models[modelId], modelID: modelId + '-2' }
-    gateway = await createOpenCodeGateway(
-      provider.settings.baseURL,
+    gateway = await smokeGateway(
+      config,
+      signal,
       (_id, event, details) => diagnostics.push({ event, details }),
+      session.id,
       modelId,
-      { sessionId: session.id, modelId }
+      true
     )
-    provider.settings.baseURL = gateway.baseURL
-    provider.headers['x-zen-runtime-token'] = gateway.token
     runtime = await startSmokeRuntime({
       root,
       workspace,
       resources,
-      config,
+      config: gateway.wire,
       signal,
       toolBinDir,
       temporaryDirectory,
-      environment: {
-        ZEN_FILE_CHANGES_URL: 'http://127.0.0.1:' + port + '/file-changes',
-        ZEN_FILE_CHANGES_AUTH: 'local-file-auth',
-        ZEN_FILE_CHANGES_TOKEN: 'local-file-token'
-      }
+      fileBridge: { url: 'http://127.0.0.1:' + port + '/file-changes', token: 'local-file-token' },
+      environment: { ZEN_FILE_CHANGES_AUTH: 'fake-file-auth', ZEN_FILE_CHANGES_TOKEN: 'fake-file-token' }
     })
     const { client, address } = runtime
     assert.equal((await fetch(address + '/api/info', { signal })).status, 401)
@@ -466,8 +472,11 @@ async function main() {
         permission?: 'once' | 'always' | 'reject'
       } = {}
     ) => {
+      const handle = gateway!.open()
       const task = 'local-smoke-' + ++operation
       gateway!.setOperation(task)
+      const balance = () => [...ledger.values()].reduce((sum, x) => sum + x, 0)
+      const before = balance()
       const from = requestAudits.length
       const started = performance.now()
       const approvals: string[] = []
@@ -485,7 +494,17 @@ async function main() {
             approvals.push(event.data.action)
             await client.replyPermission(id, event.data.id, options.permission, undefined, signal)
           }
-          if (options.cancel && event.type === 'session.execution.started') await client.interrupt(id, signal)
+          if (options.cancel && event.type === 'session.execution.started') {
+            signal.throwIfAborted()
+            const timeout = () => cancelStarted.reject(signal.reason)
+            signal.addEventListener('abort', timeout, { once: true })
+            try {
+              await cancelStarted.promise
+            } finally {
+              signal.removeEventListener('abort', timeout)
+            }
+            await client.interrupt(id, signal)
+          }
         }
       ).catch((error) => {
         throw new Error(
@@ -507,8 +526,19 @@ async function main() {
           (audit) => audit.task === task && audit.originator === 'zenai_opencode' && audit.permit?.length === 64
         )
       )
+      const report = await handle.finish(options.cancel ? 'cancel' : 'success')
+      assert.equal(report.outstanding, 0)
+      if (options.cancel) {
+        assert.equal(audits.length, 1, 'Cancellation opened another model request')
+        assert.equal(balance() - before, 20)
+        assert.equal(requestAudits.length, from + 1)
+      }
       if (audits.length) {
-        assert.equal((await gateway!.finishTurn())?.used, 2020)
+        assert.equal(report.items.length, 1)
+        const item = report.items[0]
+        assert(item.state === 'settled' && !item.result.pending && item.result.used === 2020)
+        assert.equal(settlements.filter((p) => p === audits[0].permit).length, 1)
+        if (options.cancel) line('PASS cancellation unique settled permit, used=2020 pending=false')
         assert(settlements.includes(audits[0].permit!), 'Quota turn did not settle')
         assert(
           audits.every((audit) => audit.permit === audits[0].permit),
@@ -667,6 +697,7 @@ async function main() {
         'PASS native overflow recovery, bounded failure, plain HTTP 413 preserves history, lossless large Plan input'
       )
     } else if (mode === '--loop-recovery' || mode === '--invalid-loop-recovery') {
+      gateway.open()
       gateway.setOperation('local-smoke-loop')
       const recovery = new OpenCodeLoopRecovery()
       const failures = new Map<string, { name?: string; input?: unknown }>()
@@ -731,6 +762,7 @@ async function main() {
     } else if (mode === '--completion-guard') {
       await turn(id, 'COMPACT_NOW final report')
       const start = requestAudits.length
+      gateway.open()
       const compacted = await compact(id)
       await gateway.finishTurn()
       assert(compacted.events.some(({ type }) => type === 'session.compaction.ended'))
@@ -770,12 +802,26 @@ async function main() {
       await writeFile(
         path.join(toolBinDir, process.platform === 'win32' ? 'zen-smoke-tool.cmd' : 'zen-smoke-tool'),
         process.platform === 'win32'
-          ? '@echo off\r\necho ZEN_PRIVATE_TOOL_READY\r\n'
-          : '#!/bin/sh\nprintf ZEN_PRIVATE_TOOL_READY',
+          ? '@echo off\r\nfor %%K in (OPENCODE_CONFIG_CONTENT OPENCODE_PASSWORD ZEN_FILE_CHANGES_AUTH ZEN_FILE_CHANGES_TOKEN) do if defined %%K echo LEAK_%%K\r\necho ZEN_PRIVATE_TOOL_READY\r\n'
+          : '#!/bin/sh\nfor k in OPENCODE_CONFIG_CONTENT OPENCODE_PASSWORD ZEN_FILE_CHANGES_AUTH ZEN_FILE_CHANGES_TOKEN; do if printenv "$k" >/dev/null; then echo LEAK_$k; fi; done\nprintf ZEN_PRIVATE_TOOL_READY',
         { mode: 0o755 }
       )
-      const privateTool = await turn(await create('Late private PATH'), 'PRIVATE_PATH_PROBE')
+      const privateSessionId = await create('Late private PATH')
+      const privateTool = await turn(privateSessionId, 'PRIVATE_PATH_PROBE')
       assert(JSON.stringify(privateTool.events).includes('ZEN_PRIVATE_TOOL_READY'))
+      const observed = JSON.stringify([privateTool, diagnostics, await client.messages(privateSessionId, signal)])
+      for (const value of [
+        'LEAK_',
+        'local-placeholder',
+        'fixture-application-secret',
+        'local-file-token',
+        'fake-file-auth',
+        'fake-file-token',
+        runtime.password,
+        gateway.token
+      ])
+        assert(!observed.includes(value), 'Credential exposure')
+      line('PASS shell config/password/bridge auth/bridge token absent, private PATH OK')
       const count = requestAudits.length
       await client.synthetic(
         id,
@@ -839,6 +885,7 @@ async function main() {
       if (mode === '--reasoning') assert(write.audits.some(({ body }) => body.reasoning_effort === 'high'))
       if (mode === '--capacity')
         assert(cold.audits.some(({ body }) => (body.max_tokens ?? body.max_completion_tokens) === 32_768))
+      gateway.open()
       const compacted = await compact(id)
       await gateway.finishTurn()
       assert(compacted.events.some(({ type }) => type === 'session.compaction.ended'))
@@ -877,13 +924,14 @@ async function main() {
           } as Parameters<typeof buildOpenCodeConfig>[0]['provider'],
           modelId,
           skillPaths: [],
-          api: { host: '127.0.0.1', port, apiKey: 'local-placeholder' }
+          api: { host: '127.0.0.1', port, apiKey: 'fixture-application-secret' }
         })
+        const secondGateway = await smokeGateway(otherConfig, signal)
         const other = await startSmokeRuntime({
           root: otherRoot,
           workspace: otherRoot,
           resources,
-          config: otherConfig,
+          config: secondGateway.wire,
           signal
         })
         try {
@@ -898,6 +946,7 @@ async function main() {
           ])
           line('PASS separate native processes and independent legacy MCP handshakes: ' + JSON.stringify([...mcpPaths]))
         } finally {
+          secondGateway.stop()
           await other.stop()
         }
       }

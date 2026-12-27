@@ -11,6 +11,7 @@ import { getProxyEnvironment } from '@main/services/proxy/nodeProxy'
 import { findExecutableInEnv, getBinaryPath, isBinaryExists } from '@main/utils/process'
 import { app, net, session } from 'electron'
 
+import { buildSanitizedSubprocessEnv } from '../subprocessEnv'
 import {
   MANAGED_PYTHON_PACKAGES,
   MANAGED_PYTHON_PROFILE_VERSION,
@@ -139,33 +140,7 @@ function buildSanitizedExecutionEnv(
   rootDir: string,
   sourceEnv: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
-  const allowedKeys = [
-    'APPDATA',
-    'COMSPEC',
-    'HOME',
-    'HOMEDRIVE',
-    'HOMEPATH',
-    'LANG',
-    'LC_ALL',
-    'LOCALAPPDATA',
-    'PATH',
-    'Path',
-    'SYSTEMDRIVE',
-    'SYSTEMROOT',
-    'TEMP',
-    'TMP',
-    'TMPDIR',
-    'USERPROFILE',
-    'WINDIR'
-  ]
-  const env: NodeJS.ProcessEnv = {}
-
-  for (const key of allowedKeys) {
-    if (sourceEnv[key] !== undefined) {
-      env[key] = sourceEnv[key]
-    }
-  }
-
+  const env = buildSanitizedSubprocessEnv(sourceEnv, 'python')
   const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH'
   env[pathKey] = [runtime.binDir, env[pathKey]].filter(Boolean).join(path.delimiter)
   env.VIRTUAL_ENV = runtime.environmentDir
@@ -183,8 +158,7 @@ function buildProvisioningEnv(
   options: { pythonInstallMirror?: string; nativeTls?: boolean } = {}
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...getProxyEnvironment(process.env),
+    ...buildSanitizedSubprocessEnv(process.env, 'python', getProxyEnvironment(process.env)),
     UV_CACHE_DIR: paths.cacheDir,
     UV_MANAGED_PYTHON: '1',
     UV_NO_PROGRESS: '1',

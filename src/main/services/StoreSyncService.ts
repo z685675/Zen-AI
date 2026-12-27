@@ -18,6 +18,7 @@ import { IpcChannel } from '@shared/IpcChannel'
 import type { StoreSyncAction } from '@types'
 import { BrowserWindow, ipcMain } from 'electron'
 
+import { invalidateApiServerProvidersCacheForAction } from './ReduxService'
 import { handleVisionOcrStoreAction } from './vision/visionOcrLifecycle'
 
 /**
@@ -138,6 +139,7 @@ export class StoreSyncService {
    */
   private broadcastToOtherWindows(sourceWindowId: number, action: StoreSyncAction): void {
     handleVisionOcrStoreAction(action)
+    invalidateApiServerProvidersCacheForAction(action.type)
 
     // Add metadata to indicate this action came from sync
     const syncAction = {

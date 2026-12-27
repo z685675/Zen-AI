@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { config } from '../../config'
 import { authMiddleware } from '../auth'
+import { registerLegacyRuntime, requireRuntimeAuth } from '../runtimeAuth'
 
 // Mock the config module
 vi.mock('../../config', () => ({
@@ -373,4 +374,19 @@ describe('authMiddleware', () => {
       expect(next).not.toHaveBeenCalled()
     })
   })
+})
+
+it.each(['codex', 'dsh'] as const)('requires explicit %s registration before using legacy auth', async (owner) => {
+  const next = vi.fn()
+  const unregister = registerLegacyRuntime(owner, owner)
+  const req = { params: { contextId: owner }, header: () => 'key' } as unknown as Request
+  const res = { status: vi.fn().mockReturnThis(), end: vi.fn() } as unknown as Response
+  vi.mocked(config.get).mockResolvedValue({ apiKey: 'key' } as Awaited<ReturnType<typeof config.get>>)
+  const auth = requireRuntimeAuth('browser', authMiddleware)
+  await auth(req, res, next)
+  expect(next).toHaveBeenCalledOnce()
+  unregister()
+  await auth(req, res, next)
+  expect(res.status).toHaveBeenCalledWith(401)
+  expect(next).toHaveBeenCalledOnce()
 })

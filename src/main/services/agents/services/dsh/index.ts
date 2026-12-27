@@ -17,6 +17,7 @@ import {
   stopDshSession
 } from '../../../dshPreview/runtime'
 import type { AgentServiceInterface, AgentStream, AgentThinkingOptions } from '../../interfaces/AgentStreamInterface'
+import { admitRoot, watchTurnAuthorization } from '../../turnContext'
 import { failAgentStreamBeforeStart } from '../claudecode/preflight'
 import { promptForToolApproval } from '../claudecode/tool-permissions'
 import { createTaskDeadline } from '../opencode/taskDeadline'
@@ -41,12 +42,22 @@ export default class DshService implements AgentServiceInterface {
       assertDshPreviewUnlocked()
       if (getDshPreviewRuntimeStatus().state !== 'ready')
         throw new Error('Prepare the DeepSeek Harness preview in Settings before sending a message.')
+      const turn = thinkingOptions?.turn ?? admitRoot(session.id)
       const model = await validateModelId(session.model)
       if (!model.valid || !model.provider || !model.modelId)
         throw new Error('Selected model is unavailable; configure a valid Provider/model')
       stream.settled = new Promise<void>((ready) => setImmediate(ready))
         .then(() =>
-          this.run(stream, prompt, session, model.provider!, model.modelId!, abortController, thinkingOptions, images)
+          this.run(
+            stream,
+            prompt,
+            session,
+            model.provider!,
+            model.modelId!,
+            abortController,
+            { ...thinkingOptions, turn },
+            images
+          )
         )
         .catch((error) => {
           stream.emit('data', { type: 'error', error })
@@ -101,6 +112,7 @@ export default class DshService implements AgentServiceInterface {
       const owned = runtime
       void owned?.call('session/cancel').catch(() => stopDshSession(session.id, owned))
     }
+    const unwatch = watchTurnAuthorization(session.id, abortController)
     signal.addEventListener('abort', cancel, { once: true })
     const heartbeat = setInterval(() => {
       touchAssistantMcpContext(session.id)
@@ -117,7 +129,8 @@ export default class DshService implements AgentServiceInterface {
         signal,
         () => runtime?.call('session/skills'),
         options?.effort,
-        options?.diagnosticId
+        options?.diagnosticId,
+        options?.turn
       )
       signal.throwIfAborted()
       runtime = await getDshRuntime(prepared.config, signal)
@@ -234,6 +247,7 @@ export default class DshService implements AgentServiceInterface {
     } finally {
       closing = true
       clearInterval(heartbeat)
+      unwatch()
       signal.removeEventListener('abort', cancel)
       for (const controller of approvals.values()) controller.abort()
       deadline.dispose()

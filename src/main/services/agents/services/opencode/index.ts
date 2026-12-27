@@ -9,6 +9,7 @@ import { beginDesktopMcpTurn, touchDesktopMcpContext } from '@main/apiServer/rou
 import { validateModelId } from '@main/apiServer/utils'
 import { DESKTOP_APPROVAL_TOOLS } from '@main/mcpServers/desktop/toolFilter'
 import { recordMainDiagnostic } from '@main/services/DiagnosticEvidenceService'
+import { getVisionOcrAuthorizationGeneration } from '@main/services/vision/visionOcrLifecycle'
 import { t } from '@main/utils/locales'
 import type { OpenCodeUsageObservation } from '@shared/agents/opencodeDiagnostics'
 import { getOpenCodeAgentMode } from '@shared/agents/opencodeMode'
@@ -19,15 +20,15 @@ import { shouldShowModelDailyQuotaNotice } from '@shared/utils/modelDailyQuotaTu
 import type { GetAgentSessionResponse } from '@types'
 import type { TextStreamPart } from 'ai'
 
+import { assertCurrent } from '../../../accountScope'
 import type { AgentServiceInterface, AgentStream, AgentThinkingOptions } from '../../interfaces/AgentStreamInterface'
+import { admitRoot, beginRoot, bindNativeMessage, watchTurnAuthorization } from '../../turnContext'
 import { automationInstructions, getAutomationProfile } from '../automation/profile'
 import { failAgentStreamBeforeStart } from '../claudecode/preflight'
 import { promptForToolApproval } from '../claudecode/tool-permissions'
 import { openCodeCompactionFailure } from './compactionGuard'
 import { OPENCODE_VERSION } from './config'
 import { resolveOpenCodeContext } from './context'
-import { getVisionOcrAuthorizationGeneration } from '@main/services/vision/visionOcrLifecycle'
-
 import { prepareOpenCodeInput } from './inputMaterial'
 import {
   getOpenCodeSharedInstructions,
@@ -64,6 +65,7 @@ export default class OpenCodeService implements AgentServiceInterface {
     const stream = new EventEmitter() as AgentStream
     if (!session.accessible_paths[0])
       return failAgentStreamBeforeStart(stream, new Error('No accessible workspace for new assistant'))
+    const turn = thinkingOptions?.turn ?? admitRoot(session.id)
     const visionAuthorizationGeneration = getVisionOcrAuthorizationGeneration()
     const modelInfo = await validateModelId(session.model)
     if (!modelInfo.valid || !modelInfo.provider || !modelInfo.modelId)
@@ -84,7 +86,7 @@ export default class OpenCodeService implements AgentServiceInterface {
           modelInfo.modelId!,
           abortController,
           visionAuthorizationGeneration,
-          thinkingOptions,
+          { ...thinkingOptions, turn },
           images
         )
       )
@@ -105,6 +107,7 @@ export default class OpenCodeService implements AgentServiceInterface {
     options?: AgentThinkingOptions,
     images?: Array<{ data: string; media_type: string }>
   ) {
+    let observedClose = false
     const signal = abortController.signal
     const eventController = new AbortController()
     const permissionSignal = AbortSignal.any([signal, eventController.signal])
@@ -264,6 +267,7 @@ export default class OpenCodeService implements AgentServiceInterface {
       eventController.abort(signal.reason)
       runtime?.stop(signal.reason instanceof Error ? 'task-aborted' : 'user-cancelled')
     }
+    const unwatch = watchTurnAuthorization(session.id, abortController)
     signal.addEventListener('abort', cancel, { once: true })
     const retryStarted = { at: 0 }
     let retryTimeout: ReturnType<typeof setTimeout> | undefined
@@ -274,6 +278,11 @@ export default class OpenCodeService implements AgentServiceInterface {
     }
     let desktopTurn: ReturnType<typeof beginDesktopMcpTurn>
     const heartbeat = setInterval(() => {
+      try {
+        runtime?.renewCapabilities?.()
+      } catch {
+        runtime?.stop('authorization-expired')
+      }
       touchAssistantMcpContext(session.id)
       touchBrowserMcpContext(session.id)
       touchDesktopMcpContext(session.id)
@@ -294,6 +303,7 @@ export default class OpenCodeService implements AgentServiceInterface {
       let { usableInput } = resolveOpenCodeContext(
         provider.models.find((model) => model.id === modelId) ?? { id: modelId }
       )
+      if (options?.turn) assertCurrent(options.turn.stamp)
       runtime = await prepareOpenCodeRuntime(session, signal, {
         provider,
         modelId,
@@ -398,6 +408,10 @@ export default class OpenCodeService implements AgentServiceInterface {
       if (first.done || first.value.type !== 'server.connected')
         throw new Error('OpenCode event stream handshake failed')
       const messageId = newOpenCodeMessageId()
+      if (!options?.turn) throw Error('Missing trusted turn admission')
+      const turn = beginRoot(options.turn, runtime.scope, signal)
+      bindNativeMessage(turn, nativeId, messageId)
+      runtime.beginTurn(turn)
       if (build) runtime.beginVisionOcrTurn?.(prompt, signal)
       if (!getAutomationProfile(session) && getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan')
         runtime.beginFileChanges?.(messageId, session.accessible_paths, signal)
@@ -477,7 +491,8 @@ export default class OpenCodeService implements AgentServiceInterface {
           if (routing.screenSize) await runtime!.configureTurn(nativeId!, 'build', signal)
           routing = getOpenCodeTurnRouting('', false)
           return prepareText(text)
-        }
+        },
+        turn
       )
       let awaitingNativeRun = false
       let idlePending = false
@@ -1045,11 +1060,15 @@ export default class OpenCodeService implements AgentServiceInterface {
         emit({ type: 'text-end', id, providerMetadata: { text: { value: text } } })
       }
       await runtime?.finishFileChanges?.()
+      observedClose = true
       const quotaResult = await runtime?.finishTurn?.()
       signal.throwIfAborted()
-      if (quotaResult && shouldShowModelDailyQuotaNotice(quotaResult)) {
-        emit({ type: 'raw', rawValue: { type: 'model_daily_quota', results: [quotaResult] } })
-      }
+      if (runtime?.scope) assertCurrent(runtime.scope)
+      const results =
+        quotaResult?.items.flatMap((item) =>
+          item.state === 'settled' && shouldShowModelDailyQuotaNotice(item.result) ? [item.result] : []
+        ) ?? []
+      if (results.length) emit({ type: 'raw', rawValue: { type: 'model_daily_quota', results } })
       runtime?.flushDiagnostic()
       const diagnostics = publishDiagnostics('completed')
       emit({
@@ -1124,12 +1143,13 @@ export default class OpenCodeService implements AgentServiceInterface {
       clearTimeout(retryTimeout)
       clearInterval(heartbeat)
       eventController.abort('turn finished')
+      unwatch()
       signal.removeEventListener('abort', cancel)
       runtime?.setProgressListener(undefined)
       runtime?.setDeliveryListener?.(undefined)
       try {
         if (desktopTurn) await desktopTurn.finish().catch(() => logger.warn('Desktop MCP turn cleanup failed'))
-        await runtime?.finishTurn?.()
+        if (!observedClose) await runtime?.finishTurn?.()
       } finally {
         runtime?.release()
       }

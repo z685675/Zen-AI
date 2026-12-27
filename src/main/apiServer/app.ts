@@ -10,6 +10,7 @@ import { LONG_POLL_TIMEOUT_MS } from './config/timeouts'
 import { authMiddleware } from './middleware/auth'
 import { errorHandler } from './middleware/error'
 import { setupOpenAPIDocumentation } from './middleware/openapi'
+import { requireRuntimeAuth } from './middleware/runtimeAuth'
 import { agentsRoutes } from './routes/agents'
 import { assistantMcpRoutes } from './routes/assistant-mcp'
 import { browserMcpRoutes } from './routes/browser-mcp'
@@ -172,6 +173,17 @@ app.use('/:provider/v1/messages', authMiddleware, extendMessagesTimeout, message
 
 // API v1 routes with auth
 const apiRouter: express.Router = express.Router()
+// Match the same paths as the routers. No application-key fallback for scoped contexts.
+apiRouter.all('/assistant/:contextId/mcp', requireRuntimeAuth('assistant', authMiddleware))
+apiRouter.all('/assistant/:contextId/integrations/:integrationId/mcp', (req, res, next) =>
+  requireRuntimeAuth({ integrationId: req.params.integrationId })(req, res, next)
+)
+apiRouter.post('/assistant/:contextId/file-changes', requireRuntimeAuth('file-change'))
+apiRouter.all('/browser/:contextId/mcp', requireRuntimeAuth('browser', authMiddleware))
+apiRouter.all('/desktop/:contextId/mcp', requireRuntimeAuth('desktop'))
+apiRouter.use('/assistant', assistantMcpRoutes)
+apiRouter.use('/browser', browserMcpRoutes)
+apiRouter.use('/desktop', desktopMcpRoutes)
 apiRouter.use(authMiddleware)
 // Mount routes
 apiRouter.use('/chat', chatRoutes)
@@ -248,9 +260,6 @@ apiRouter.use(
 apiRouter.use('/channels', channelsRouter)
 apiRouter.use('/tasks', tasksRouter)
 apiRouter.use('/claw', clawMcpRoutes)
-apiRouter.use('/assistant', assistantMcpRoutes)
-apiRouter.use('/browser', browserMcpRoutes)
-apiRouter.use('/desktop', desktopMcpRoutes)
 apiRouter.use('/knowledge-bases', knowledgeRoutes)
 app.use('/v1', apiRouter)
 

@@ -5,10 +5,10 @@ import * as path from 'node:path'
 import { loggerService } from '@logger'
 import { configManager } from '@main/services/ConfigManager'
 import { getCachedModelAvailability } from '@main/services/ModelAvailabilityService'
+import { invalidateVisionOcrSession } from '@main/services/vision/visionOcrLifecycle'
 import { toAsarUnpackedPath } from '@main/utils'
 import { parsePluginMetadata, parseSkillMetadata } from '@main/utils/markdownParser'
 import type { FolderAttachmentChange, FolderAttachmentResult } from '@shared/agents/folderAttachments'
-import { invalidateVisionOcrSession } from '@main/services/vision/visionOcrLifecycle'
 import { DEFAULT_DSH_AGENT_ID, DEFAULT_OPENCODE_AGENT_ID, isNewAssistantAgentId } from '@shared/config/agents'
 import { isZenManagedApiHost } from '@shared/config/zenProvider'
 import type { AgentPersistedMessage, SlashCommand, UpdateSessionResponse } from '@types'
@@ -860,6 +860,7 @@ export class SessionService extends BaseService {
             updated_at: new Date().toISOString()
           })
           .where(target)
+        invalidateVisionOcrSession(id)
       }
       return result
     } finally {
@@ -1113,6 +1114,7 @@ export class SessionService extends BaseService {
         updated_at: new Date().toISOString()
       })
       .where(and(eq(sessionsTable.agent_id, agentId), inArray(sessionsTable.id, inheritedSessionIds)))
+    for (const id of inheritedSessionIds) invalidateVisionOcrSession(id)
 
     logger.info('Synchronized inherited session workspaces for agent', {
       agentId,

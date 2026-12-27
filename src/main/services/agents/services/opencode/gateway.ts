@@ -13,13 +13,17 @@ import {
 } from '@shared/utils/modelDailyQuotaTurn'
 import { stableHash } from '@shared/utils/stableHash'
 
+import { assertCurrent } from '../../../accountScope'
 import { managedApiFetch } from '../../../modelTransport/apiFetch'
 import { modelApiTransport } from '../../../modelTransport/transport'
 import { VisionOcrError } from '../../../vision/visionOcrError'
 import type { VisionOcrCredentials, VisionTurnRunner } from '../../../vision/visionOcrService'
+import type { TurnContext } from '../../turnContext'
 import { OpenCodeDailyQuota } from './dailyQuota'
+import { type GatewayBinding, matchEndpoint, upstreamHeaders } from './runtimeSecrets'
 import { ToolArgumentAuditScope, type ToolArgumentWireAudit } from './toolArgumentAudit'
 import { ToolInputProgress } from './toolInputProgress'
+import { TurnClose } from './turnClose'
 import { OpenCodeUsageObserver } from './usageObservation'
 
 export type TransportEvent = (operationId: string | undefined, event: string, details: Record<string, unknown>) => void
@@ -65,15 +69,32 @@ function rememberUnsupportedKey(scope: string, error: string) {
  * Reuses Zen's proxy-aware fetch and attaches per-turn diagnostics without
  * restarting OpenCode or writing provider credentials into project files.
  */
-export async function createOpenCodeGateway(
-  baseURL: string,
-  record: TransportEvent,
-  dailyModel?: string,
-  session?: CacheSession,
+export type GatewayOptions = {
+  binding: GatewayBinding
+  approvedModels?: readonly string[]
+  record: TransportEvent
+  dailyModel?: string
+  session?: CacheSession
   visionCredentials?: () => VisionOcrCredentials | undefined
-) {
+}
+export async function createOpenCodeGateway({
+  binding,
+  approvedModels,
+  record,
+  dailyModel,
+  session,
+  visionCredentials
+}: GatewayOptions) {
+  const { baseURL } = binding
+  assertCurrent(binding.scope)
   const target = new URL(baseURL)
-  if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password)
+  if (
+    !['http:', 'https:'].includes(target.protocol) ||
+    target.username ||
+    target.password ||
+    target.search ||
+    target.hash
+  )
     throw new Error('Unsupported new assistant Provider address')
   const token = randomBytes(32).toString('hex')
   const affinity = session ? 'zen-' + stableHash(session.sessionId + '|' + session.modelId) : undefined
@@ -85,10 +106,70 @@ export async function createOpenCodeGateway(
         .digest('hex')
         .slice(0, 32)
     : undefined
-  const active = new Set<AbortController>()
-  const activePermits = new Map<string, number>()
-  const deferredClosers = new Map<string, () => Promise<unknown>>()
-  const quotas = new Map<string, OpenCodeDailyQuota>()
+  type Round = {
+    ctx: TurnContext
+    close: TurnClose
+    active: Set<AbortController>
+    quotas: Map<string, OpenCodeDailyQuota>
+  }
+  let current: Round | undefined
+  const pendingCloses = new Set<TurnClose>()
+  const beginTurn = (ctx: TurnContext) => {
+    assertCurrent(binding.scope)
+    assertCurrent(ctx.scope)
+    ctx.signal.throwIfAborted()
+    if (
+      stopped ||
+      current?.close.open ||
+      ctx.scope.ownerKey !== binding.scope.ownerKey ||
+      ctx.scope.sessionId !== binding.scope.sessionId ||
+      ctx.sessionId !== binding.scope.sessionId ||
+      ctx.deadlineAt <= Date.now()
+    )
+      throw Error('Invalid gateway turn')
+    const active = new Set<AbortController>()
+    const close = new TurnClose(
+      ctx.turnId,
+      (reason) => {
+        for (const controller of active) controller.abort(reason)
+        active.clear()
+      },
+      ctx.deadlineAt
+    )
+    const abort = () => close.abort('Cancelled')
+    ctx.signal.addEventListener('abort', abort, { once: true })
+    const deadline = setTimeout(abort, Math.min(2147483647, ctx.deadlineAt - Date.now()))
+    deadline.unref()
+    turnGeneration++
+    visionTurnOpen = false
+    current = { ctx, close, active, quotas: new Map() }
+    pendingCloses.add(close)
+    const diagnosticId = operationId
+    void close.done.then((report) => {
+      for (const controller of active) controller.abort('Turn closed')
+      active.clear()
+      if (report.items.length)
+        emit(diagnosticId, 'quota-close-complete', {
+          turnId: report.turnId,
+          states: report.items.map((item) => item.state)
+        })
+      clearTimeout(deadline)
+      ctx.signal.removeEventListener('abort', abort)
+      pendingCloses.delete(close)
+    })
+    return close
+  }
+  const check = (round: Round) => {
+    assertCurrent(round.ctx.scope)
+    if (
+      stopped ||
+      round !== current ||
+      !round.close.open ||
+      round.ctx.signal.aborted ||
+      Date.now() >= round.ctx.deadlineAt
+    )
+      throw Error('Expired turn')
+  }
   let turnGeneration = 0
   let visionTurnOpen = false
   let visionAdmission = new AbortController()
@@ -97,66 +178,42 @@ export async function createOpenCodeGateway(
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     return isRoutableApiRequest(url, init?.method) ? managedApiFetch(input, init) : fetch(input, init)
   }
-  const releasePermit = (permit?: string) => {
-    if (!permit) return
-    const remaining = (activePermits.get(permit) ?? 1) - 1
-    if (remaining > 0) {
-      activePermits.set(permit, remaining)
-      return
-    }
-    activePermits.delete(permit)
-    const deferred = deferredClosers.get(permit)
-    if (deferred) {
-      deferredClosers.delete(permit)
-      void deferred()
-    }
-  }
-  const acquirePermit = async (headers: Headers, signal: AbortSignal) => {
+  const acquirePermit = async (round: Round, headers: Headers, signal: AbortSignal, quotaModel = dailyModel) => {
+    check(round)
+    signal.throwIfAborted()
+    const quotas = round.quotas
     const key =
       headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
       headers.get('x-api-key') ||
       headers.get('x-goog-api-key')
-    if (!dailyModel || !key) return {}
-    const scope = createHash('sha256').update(key).digest('hex')
+    if (!quotaModel || !key) return {}
+    const scope = quotaModel + ':' + createHash('sha256').update(key).digest('hex')
     let quota = quotas.get(scope)
     if (!quota) {
-      quota = new OpenCodeDailyQuota(baseURL, dailyModel, quotaFetch)
+      quota = new OpenCodeDailyQuota(baseURL, quotaModel, quotaFetch)
       quotas.set(scope, quota)
     }
     const pending = quota.getPermit(headers, signal)
-    // Admission allocates the permit before returning its promise. Reserve the
-    // in-flight slot in the same turn of the event loop as that allocation.
-    if (!signal.aborted && quota.currentPermit) {
-      const permit = quota.currentPermit
-      activePermits.set(permit, (activePermits.get(permit) ?? 0) + 1)
+    const allocated = quota.currentPermit
+    const release = allocated
+      ? round.close.retain(allocated, () => (quota.currentPermit === allocated ? quota.detachReceipt() : undefined))
+      : undefined
+    try {
+      const permit = await pending
+      if (permit) {
+        headers.set('X-Zen-Model-Turn', permit)
+        headers.set(MODEL_DAILY_TURN_MODE_HEADER, MODEL_DAILY_TURN_INLINE_MODE)
+      }
+      return { quota, permit, release }
+    } catch (error) {
+      release?.()
+      throw error
     }
-    const permit = await pending
-    if (permit) {
-      headers.set('X-Zen-Model-Turn', permit)
-      headers.set(MODEL_DAILY_TURN_MODE_HEADER, MODEL_DAILY_TURN_INLINE_MODE)
-    }
-    return { quota, permit }
   }
-  const finishTurn = async () => {
-    visionTurnOpen = false
-    turnGeneration++
-    const turns = [...quotas.values()]
-    quotas.clear()
-    const results = await Promise.all(
-      turns.map((quota) => {
-        const permit = quota.currentPermit
-        if (permit && (activePermits.get(permit) ?? 0) > 0) {
-          const close = quota.detachForDeferredClose()
-          if (close) {
-            deferredClosers.set(permit, close)
-            return undefined
-          }
-        }
-        return quota.finish()
-      })
-    )
-    return results.find(Boolean)
-  }
+  const finishTurn = async (reason: Parameters<TurnClose['finish']>[0] = 'success', waitMs?: number) =>
+    current?.close.finish(reason, waitMs)
+  const waitForPendingQuotaCloses = (ms: number) =>
+    Promise.all([...pendingCloses].filter((c) => !c.open).map((c) => c.wait(ms)))
   const blockVisionTurn = (generation: number, admission: AbortController) => {
     if (generation === turnGeneration) visionTurnOpen = false
     admission.abort(new VisionOcrError('turn_invalid'))
@@ -165,15 +222,18 @@ export async function createOpenCodeGateway(
     const generation = turnGeneration
     const admission = visionAdmission
     return async (key, externalSignal, run) => {
-      if (stopped || !visionTurnOpen || generation !== turnGeneration) throw new VisionOcrError('turn_invalid')
+      const round = current
+      if (!round || !round.close.open || stopped || !visionTurnOpen || generation !== turnGeneration)
+        throw new VisionOcrError('turn_invalid')
       const controller = new AbortController()
-      active.add(controller)
+      round.active.add(controller)
       const signal = AbortSignal.any([controller.signal, externalSignal, admission.signal])
-      let permit: string | undefined
+      let release: (() => void) | undefined
       try {
         const credentials = new Headers({ Authorization: `Bearer ${key}` })
-        const result = await acquirePermit(credentials, signal)
-        permit = result.permit
+        const result = await acquirePermit(round, credentials, signal)
+        release = result.release
+        check(round)
         const headers = new Headers()
         for (const name of ['X-Zen-Model-Turn', MODEL_DAILY_TURN_MODE_HEADER]) {
           const value = credentials.get(name)
@@ -190,8 +250,8 @@ export async function createOpenCodeGateway(
         }
         throw error
       } finally {
-        releasePermit(permit)
-        active.delete(controller)
+        release?.()
+        round.active.delete(controller)
       }
     }
   }
@@ -209,12 +269,19 @@ export async function createOpenCodeGateway(
   }
   audit = newAudit(undefined)
   const server = createServer(async (req, res) => {
-    if (req.headers['x-zen-runtime-token'] !== token) {
+    const round = current
+    try {
+      assertCurrent(binding.scope)
+    } catch {
+      res.writeHead(401).end()
+      return
+    }
+    if (!round || !round.close.open || stopped || req.headers['x-zen-runtime-token'] !== token) {
       res.writeHead(401).end()
       return
     }
     const controller = new AbortController()
-    active.add(controller)
+    round.active.add(controller)
     const id = operationId
     const transportRequestId = randomUUID()
     const toolAudit = audit.wire(transportRequestId)
@@ -226,6 +293,7 @@ export async function createOpenCodeGateway(
     let started = Date.now()
     const phase = 'provider'
     let upstreamStatus: number | undefined
+    let release: (() => void) | undefined
     let activePermit: string | undefined
     let usageObserver: OpenCodeUsageObserver | undefined
     let bodyComplete = false
@@ -235,75 +303,70 @@ export async function createOpenCodeGateway(
     let toolInputCharacters = 0
     let lastToolInputAt: string | undefined
     const activity = () => ({ receivedBytes, lastDataAt, lastForwardedAt, toolInputCharacters, lastToolInputAt })
-    const upstream = new URL(req.url || '/', target.origin)
-    const requestUrl = `${upstream.origin}${upstream.pathname}`
-    if (upstream.origin !== target.origin || !upstream.pathname.startsWith(target.pathname.replace(/\/$/, '') + '/')) {
-      active.delete(controller)
+    let upstream: URL
+    try {
+      upstream = new URL(req.url || '/', target.origin)
+      if (req.method !== 'POST' || !matchEndpoint(binding, target, upstream) || req.headers['content-encoding'])
+        throw Error('Unexpected provider endpoint')
+    } catch {
+      round.active.delete(controller)
       res.writeHead(400).end()
       return
     }
+    const requestUrl = upstream.origin + upstream.pathname
     const abort = () => {
       if (!res.writableFinished) controller.abort('Native client disconnected')
     }
+    const stopReading = () => {
+      if (!req.complete) req.destroy()
+    }
+    controller.signal.addEventListener('abort', stopReading, { once: true })
     req.once('aborted', abort)
     res.once('close', abort)
     try {
-      const headers = new Headers()
-      for (const [name, value] of Object.entries(req.headers)) {
-        if (
-          [
-            'host',
-            'connection',
-            'content-length',
-            'transfer-encoding',
-            'x-zen-runtime-token',
-            'x-zen-model-turn',
-            'x-zen-model-turn-mode',
-            'x-zen-task-id',
-            'x-zen-session-id',
-            'x-zen-diagnostic-operation'
-          ].includes(name) ||
-          value === undefined
-        )
-          continue
-        headers.set(name, Array.isArray(value) ? value.join(', ') : value)
-      }
+      assertCurrent(binding.scope)
+      const headers = upstreamHeaders(binding, req, visionCredentials?.()?.current().key)
       if (affinity) headers.set('X-Zen-Session-Id', affinity)
       if (id) headers.set('X-Zen-Diagnostic-Operation', id)
       headers.set('X-Zen-Task-Id', requestTaskId)
-      const nativeCredential = visionCredentials?.()?.current().key
-      if (nativeCredential) {
-        for (const name of ['x-api-key', 'x-goog-api-key']) {
-          if (headers.has(name)) headers.set(name, nativeCredential)
+      let payload: Buffer = await buffer(boundedBody(req, toolAudit))
+      let quotaModel = dailyModel
+      if (dailyModel) {
+        const model = payload.length ? JSON.parse(payload.toString('utf8')).model : undefined
+        if (binding.protocol !== 'google' && model !== binding.model && !approvedModels?.includes(model)) {
+          res.writeHead(400).end('Unapproved model')
+          return
         }
-        if (headers.has('authorization')) headers.set('authorization', `Bearer ${nativeCredential}`)
+        if (binding.protocol !== 'google') quotaModel = model
       }
-      const { quota, permit } = await acquirePermit(headers, controller.signal)
+      assertCurrent(binding.scope)
+      controller.signal.throwIfAborted()
+      const { quota, permit, release: done } = await acquirePermit(round, headers, controller.signal, quotaModel)
+      release = done
+      check(round)
       activePermit = permit
       started = Date.now()
       transport('request-started', {
         runtime: 'opencode',
-        url: upstream.href,
+        url: requestUrl,
         method: req.method,
         contentEncoding: headers.get('content-encoding') || 'identity'
       })
-      let body = req.method === 'GET' || req.method === 'HEAD' ? undefined : boundedBody(req, toolAudit)
       let injected = false
       if (
         key &&
         scope &&
         !unsupportedKeys.has(scope) &&
-        body &&
-        req.method === 'POST' &&
-        /^\/v1\/(?:responses|chat\/completions)\/?$/.test(upstream.pathname) &&
-        headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json' &&
-        !headers.has('content-encoding')
+        ['openai', 'openai-compatible'].includes(binding.protocol) &&
+        headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json'
       ) {
-        const original = await buffer(body)
-        const payload = withPromptCacheKey(original, key)
+        const original = payload
+        payload = withPromptCacheKey(original, key)
         injected = payload !== original
-        body = Readable.from([payload])
       }
+      assertCurrent(binding.scope)
+      controller.signal.throwIfAborted()
+      const body = Readable.from([payload])
       const response = await modelApiTransport.fetch(
         upstream,
         {
@@ -332,7 +395,7 @@ export async function createOpenCodeGateway(
       })
       transport('headers-received', {
         runtime: 'opencode',
-        url: upstream.href,
+        url: requestUrl,
         status: response.status,
         requestId,
         traceId: response.headers.get('x-zen-trace-id'),
@@ -425,8 +488,9 @@ export async function createOpenCodeGateway(
       } catch {
         /* Observations must not interrupt transport cleanup. */
       }
-      releasePermit(activePermit)
-      active.delete(controller)
+      release?.()
+      round.active.delete(controller)
+      controller.signal.removeEventListener('abort', stopReading)
       req.off('aborted', abort)
       res.off('close', abort)
     }
@@ -435,7 +499,9 @@ export async function createOpenCodeGateway(
   return {
     baseURL: `http://127.0.0.1:${port}${target.pathname.replace(/\/$/, '')}`,
     token,
+    beginTurn,
     finishTurn,
+    waitForPendingQuotaCloses,
     captureVisionTurn,
     beginVisionTurn: () => {
       turnGeneration++
@@ -455,8 +521,7 @@ export async function createOpenCodeGateway(
     },
     stop: () => {
       stopped = true
-      void finishTurn()
-      for (const controller of active) controller.abort('Runtime stopped')
+      for (const close of pendingCloses) void close.finish('stop', 0)
       server.closeAllConnections()
       server.close()
     }

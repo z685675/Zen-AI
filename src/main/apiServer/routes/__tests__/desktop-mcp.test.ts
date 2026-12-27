@@ -14,6 +14,8 @@ import type { WebContents } from 'electron'
 import express from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { captureScope } from '../../../services/accountScope'
+import { issueRuntimeCapabilities, requireRuntimeAuth } from '../../middleware/runtimeAuth'
 import { browserMcpRoutes, cleanupBrowserMcpContext, registerBrowserMcpContext } from '../browser-mcp'
 import {
   beginDesktopMcpTurn,
@@ -500,4 +502,28 @@ describe('Desktop MCP route and policy gateway', () => {
     expect(mocks.callTool).not.toHaveBeenCalled()
     await turn.finish()
   })
+})
+
+it('refuses assistant credentials at the desktop boundary', async () => {
+  const caps = issueRuntimeCapabilities({ scope: await captureScope({}), runtimeId: 'test', contextId: 'ctx' }, [
+    'assistant',
+    'desktop'
+  ])
+  const status = vi.fn().mockReturnValue({ end: vi.fn() })
+  const next = vi.fn()
+  const call = (token: string) =>
+    requireRuntimeAuth('desktop')(
+      {
+        params: { contextId: 'ctx' },
+        socket: { remoteAddress: '127.0.0.1' },
+        get: (k: string) => (k === 'authorization' ? 'Bearer ' + token : undefined)
+      } as never,
+      { status } as never,
+      next
+    )
+  call(caps.bearer('assistant'))
+  expect(status).toHaveBeenCalledWith(401)
+  call(caps.bearer('desktop'))
+  expect(next).toHaveBeenCalledOnce()
+  caps.revoke()
 })

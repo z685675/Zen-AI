@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { captureScope } from '../../../../accountScope'
+
 const mocks = vi.hoisted(() => ({
   getProcess: vi.fn(),
   permission: vi.fn(),
@@ -1020,6 +1022,8 @@ client.request = request
 client.events = events
 
 const runtime = {
+  scope: await captureScope({ sessionId: fixture.id }),
+  beginTurn: vi.fn(),
   session: vi.fn(async () => 'native'),
   setDiagnosticOperation: vi.fn(),
   setProgressListener:
@@ -1540,7 +1544,7 @@ describe('OpenCode adapter turn lifecycle', () => {
       extra_allowed: false,
       pending: false
     }
-    runtime.finishTurn.mockResolvedValue(result)
+    runtime.finishTurn.mockResolvedValue({ turnId: 'one', items: [{ state: 'settled', result }], outstanding: 0 })
     const events = await run()
     const notice = events.findIndex(
       (event: any) => event.type === 'chunk' && event.chunk?.rawValue?.type === 'model_daily_quota'

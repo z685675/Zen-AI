@@ -12,6 +12,8 @@ import { getOpenCodeAgentMode } from '@shared/agents/opencodeMode'
 import packs from '@shared/config/skill-packs.lock.json'
 import type { GetAgentSessionResponse, Provider } from '@types'
 
+import { assertCurrent, onScopeInvalidated, scopeStamp } from '../../../accountScope'
+import { rememberRuntimeProvider } from '../../../vision/visionOcrLifecycle'
 import { SkillRepository } from '../../skills/SkillRepository'
 import { prepareAutomationSession } from '../automation/bridge'
 import { getAutomationProfile } from '../automation/profile'
@@ -21,6 +23,7 @@ import { getOpenCodeInputDirectory } from './workspace'
 
 // Keep a session prefix stable even across idle process recycling and model switches.
 const profiles = new Map<string, string>()
+onScopeInvalidated(() => profiles.clear())
 export async function prepareOpenCodeRuntime(
   session: GetAgentSessionResponse,
   signal: AbortSignal,
@@ -36,11 +39,14 @@ export async function prepareOpenCodeRuntime(
     visionOcrPolicy?: { offlineOnly?: boolean; uploadAllowed?: boolean }
   }
 ) {
+  const lease = scopeStamp(session.id)
   const authorizationGeneration = options?.visionAuthorizationGeneration ?? getVisionOcrAuthorizationGeneration()
   session = await prepareAutomationSession(session)
   const model = options?.provider ? options : await validateModelId(session.model)
   if (!model.provider || !model.modelId || !session.accessible_paths[0])
     throw new Error('New assistant model/workspace unavailable')
+  assertCurrent(lease)
+  rememberRuntimeProvider({ ...model.provider })
   await modelCapacityService.getSnapshot()
   const automation = getAutomationProfile(session)
   const build = !automation && getOpenCodeAgentMode(session.configuration?.permission_mode) !== 'plan'
@@ -132,6 +138,7 @@ export async function prepareOpenCodeRuntime(
   const limits = config.providers['zen-selected'].models[model.modelId].limit
   options?.onInputBudget?.(limits.input - config.compaction.buffer)
   const visionModel = model.provider.models.find((candidate) => candidate.id === model.modelId)
+  assertCurrent(lease)
   const runtime = await getOpenCodeProcess(
     session.id,
     session.accessible_paths[0],
@@ -153,9 +160,11 @@ export async function prepareOpenCodeRuntime(
       : undefined
   )
   if (!automation && runtime.profileSnapshot === undefined) {
-    const snapshot = profiles.get(session.id) ?? (await readProfile().catch(() => ''))
-    profiles.delete(session.id)
-    profiles.set(session.id, snapshot)
+    const profileKey = JSON.stringify([session.id, runtime.scope?.ownerKey, lease.generation, lease.revision])
+    const snapshot = profiles.get(profileKey) ?? (await readProfile().catch(() => ''))
+    assertCurrent(lease)
+    profiles.delete(profileKey)
+    profiles.set(profileKey, snapshot)
     if (profiles.size > 256) profiles.delete(profiles.keys().next().value!)
     runtime.profileSnapshot = snapshot
   }
